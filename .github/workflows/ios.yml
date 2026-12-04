@@ -117,6 +117,8 @@ jobs:
           # 隐藏状态栏
           plutil -replace UIStatusBarHidden -bool YES $PLIST
           plutil -replace UIViewControllerBasedStatusBarAppearance -bool NO $PLIST
+          # ProMotion 机型允许 120fps（只在动画时才会提高刷新率，静止时不耗电）
+          plutil -replace CADisableMinimumFrameDurationOnPhone -bool YES $PLIST
           # 不含加密功能（免去上架问答，侧载也无影响）
           plutil -replace ITSAppUsesNonExemptEncryption -bool NO $PLIST
           # 图标：Xcode 14+ 支持只提供一张 1024×1024 的图标，其余尺寸自动生成

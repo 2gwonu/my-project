@@ -473,7 +473,7 @@ class GameController extends ChangeNotifier {
   void _startClock() {
     if (_runningSince != null || game.isWon || !_appActive) return;
     _runningSince = DateTime.now();
-    _ticker ??= Timer.periodic(const Duration(milliseconds: 250), (_) => _tick());
+    _ticker ??= Timer.periodic(const Duration(seconds: 1), (_) => _tick());
   }
 
   void _stopClock() {
@@ -489,8 +489,8 @@ class GameController extends ChangeNotifier {
   void _tick() {
     if (_runningSince == null) return;
     final ms = _accumulatedMs + DateTime.now().difference(_runningSince!).inMilliseconds;
-    // 只在显示的秒数变化时通知界面，避免无谓的重绘。
-    if (ms ~/ 1000 != elapsedMs.value ~/ 1000) elapsedMs.value = ms;
+    // 每秒只唤醒一次，只刷新顶栏的时间文字。
+    elapsedMs.value = ms;
   }
 
   /// App 前后台切换：退到后台时暂停计时并存档。

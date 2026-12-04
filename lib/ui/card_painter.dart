@@ -10,6 +10,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../app/settings.dart';
 import '../engine/card.dart';
+import 'glyphs.dart';
 
 /// 牌面外观选项。
 @immutable
@@ -104,28 +105,6 @@ void drawSuit(Canvas canvas, int suit, Rect rect, Color color) {
   canvas.restore();
 }
 
-final Map<String, TextPainter> _textCache = {};
-
-TextPainter _text(String s, double size, Color color, {FontWeight weight = FontWeight.w800}) {
-  final key = '$s|${size.toStringAsFixed(2)}|${color.toARGB32()}|${weight.value}';
-  return _textCache.putIfAbsent(key, () {
-    return TextPainter(
-      text: TextSpan(
-        text: s,
-        style: TextStyle(
-          fontSize: size,
-          fontWeight: weight,
-          color: color,
-          height: 1.0,
-          letterSpacing: s.length > 1 ? -size * 0.08 : 0,
-          fontFeatures: const [FontFeature.tabularFigures()],
-        ),
-      ),
-      textDirection: TextDirection.ltr,
-    )..layout();
-  });
-}
-
 /// 牌的圆角半径：约为牌宽的 10%。
 double cardRadius(double w) => w * 0.1;
 
@@ -151,30 +130,28 @@ class CardFacePainter extends CustomPainter {
     );
 
     final color = suitColor(suit, style.fourColor);
-    // 左上角：点数 + 花色并排一行。
-    double fs = style.cornerFontSize(w);
-    var label = _text(rankLabel(rank), fs, color);
+    // 左上角：点数 + 花色并排一行（点数用矢量字形，不依赖系统字体）。
+    final label = rankLabel(rank);
+    double capH = style.cornerFontSize(w) * 0.8; // 字高
     final x0 = w * 0.07;
-    final y0 = w * 0.05;
+    final y0 = w * 0.06;
     // 「10」较宽：放不下时按比例缩小一点，保证点数和花色在一行里。
-    final need = label.width + w * 0.04 + fs * 0.78 * 0.9;
+    double need = measureRank(label, capH) + w * 0.04 + capH * 0.95;
     final avail = w - x0 * 2;
-    if (need > avail) {
-      fs = fs * avail / need;
-      label = _text(rankLabel(rank), fs, color);
-    }
-    label.paint(canvas, Offset(x0, y0 - fs * 0.06));
-    final sSize = fs * 0.78;
-    drawSuit(canvas, suit, Rect.fromLTWH(x0 + label.width + w * 0.04, y0 + fs * 0.08, sSize * 0.9, sSize), color);
+    if (need > avail) capH *= avail / need;
+    final labelW = drawRank(canvas, label, Offset(x0, y0), capH, color);
+    final sSize = capH * 1.0;
+    drawSuit(canvas, suit, Rect.fromLTWH(x0 + labelW + w * 0.04, y0, sSize * 0.9, sSize), color);
 
     // 中间：数字牌一个大花色，J/Q/K 大字母 + 花色。
     final cx = w / 2;
     final cy = h * 0.6;
     if (rank >= 11) {
-      final big = _text(rankLabel(rank), w * 0.48, color, weight: FontWeight.w700);
-      big.paint(canvas, Offset(cx - big.width / 2, cy - big.height * 0.62));
+      final bigH = w * 0.36;
+      final bigW = measureRank(label, bigH);
+      drawRank(canvas, label, Offset(cx - bigW / 2, cy - bigH * 0.75), bigH, color);
       final s = w * 0.2;
-      drawSuit(canvas, suit, Rect.fromCenter(center: Offset(cx, cy + w * 0.34), width: s * 0.9, height: s), color);
+      drawSuit(canvas, suit, Rect.fromCenter(center: Offset(cx, cy + w * 0.3), width: s * 0.9, height: s), color);
     } else {
       final s = rank == 1 ? w * 0.56 : w * 0.46;
       drawSuit(canvas, suit, Rect.fromCenter(center: Offset(cx, cy + w * 0.02), width: s * 0.9, height: s), color);
@@ -186,13 +163,10 @@ class CardFacePainter extends CustomPainter {
 }
 
 void _paintBase(Canvas canvas, RRect rrect, Color color) {
-  // 轻微投影
-  canvas.drawRRect(
-    rrect.shift(const Offset(0, 0.8)),
-    Paint()
-      ..color = const Color(0x40000000)
-      ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 1.2),
-  );
+  // 轻微投影：用两层半透明圆角矩形代替模糊滤镜，
+  // 效果相近，但 GPU 开销小得多（动画时每帧要画上百张牌）。
+  canvas.drawRRect(rrect.shift(const Offset(0, 1.2)), Paint()..color = const Color(0x1F000000));
+  canvas.drawRRect(rrect.shift(const Offset(0, 0.6)), Paint()..color = const Color(0x26000000));
   canvas.drawRRect(rrect, Paint()..color = color);
 }
 
