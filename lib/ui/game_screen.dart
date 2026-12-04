@@ -1,0 +1,522 @@
+/// 游戏主界面：顶栏 + 牌桌 + 提示文字 + 胜利动画。
+library;
+
+import 'package:material_ui/material_ui.dart';
+import 'package:flutter/semantics.dart';
+import 'package:flutter/services.dart';
+
+import '../app/game_controller.dart';
+import '../app/settings.dart';
+import '../engine/difficulty.dart';
+import 'board_layout.dart' show kMinTouch;
+import 'board_view.dart';
+import 'card_sprite.dart';
+import 'help_page.dart';
+import 'new_game_dialog.dart';
+import 'settings_page.dart';
+import 'stats_page.dart';
+import 'victory.dart';
+
+/// 牌桌背景：绿色毛毡（中间亮四周暗）、深蓝、深色夜间。
+BoxDecoration tableDecoration(TableBackground bg) {
+  switch (bg) {
+    case TableBackground.greenFelt:
+      return const BoxDecoration(
+        gradient: RadialGradient(
+          radius: 1.1,
+          colors: [Color(0xFF2E8A55), Color(0xFF1C6A3E), Color(0xFF0E4126)],
+          stops: [0, 0.55, 1],
+        ),
+      );
+    case TableBackground.deepBlue:
+      return const BoxDecoration(
+        gradient: RadialGradient(
+          radius: 1.1,
+          colors: [Color(0xFF24508F), Color(0xFF163563), Color(0xFF0A1A35)],
+          stops: [0, 0.55, 1],
+        ),
+      );
+    case TableBackground.night:
+      return const BoxDecoration(
+        gradient: RadialGradient(
+          radius: 1.1,
+          colors: [Color(0xFF2B2D31), Color(0xFF1C1D20), Color(0xFF101112)],
+          stops: [0, 0.6, 1],
+        ),
+      );
+  }
+}
+
+String formatTime(int ms) {
+  final s = ms ~/ 1000;
+  final h = s ~/ 3600;
+  final m = (s % 3600) ~/ 60;
+  final sec = s % 60;
+  String two(int v) => v.toString().padLeft(2, '0');
+  return h > 0 ? '$h:${two(m)}:${two(sec)}' : '${two(m)}:${two(sec)}';
+}
+
+class GameScreen extends StatefulWidget {
+  final GameController controller;
+  const GameScreen({super.key, required this.controller});
+
+  @override
+  State<GameScreen> createState() => _GameScreenState();
+}
+
+class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
+  GameController get c => widget.controller;
+  final AnimationHub hub = AnimationHub();
+  bool _celebrating = false;
+  bool _victoryDialogOpen = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    c.addListener(_onControllerChanged);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (c.isFirstLaunch) {
+        c.markLaunched();
+        _openNewGame(firstLaunch: true);
+      }
+      _onControllerChanged();
+    });
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    c.removeListener(_onControllerChanged);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final active = state == AppLifecycleState.resumed;
+    if (!active) hub.cancelInteraction?.call();
+    c.setAppActive(active);
+  }
+
+  bool _victoryPending = false;
+
+  void _onControllerChanged() {
+    if (c.victory == null || c.victoryShown) return;
+    if (_celebrating || _victoryDialogOpen || _victoryPending) return;
+    final reduce = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    if (reduce) {
+      _showVictoryDialog();
+      return;
+    }
+    // 等收牌动画播完再开始庆祝。
+    _victoryPending = true;
+    Future.delayed(const Duration(milliseconds: 900), () {
+      _victoryPending = false;
+      if (mounted && c.victory != null && !c.victoryShown) setState(() => _celebrating = true);
+    });
+  }
+
+  Future<void> _showVictoryDialog() async {
+    if (_victoryDialogOpen || c.victory == null) return;
+    _victoryDialogOpen = true;
+    final info = c.victory!;
+    c.markVictoryShown();
+    final again = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => VictoryDialog(info: info),
+    );
+    _victoryDialogOpen = false;
+    if (again == true && mounted) {
+      hub.finishAll();
+      c.newGame();
+    }
+  }
+
+  // ───────────────────────── 操作 ─────────────────────────
+
+  Future<bool> _confirmAbandon() async {
+    if (!c.gameInProgress) return true;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('开始新游戏？'),
+        content: const Text('当前这局还没有完成，开新局会算作一局失败。'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('继续本局')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('开新局')),
+        ],
+      ),
+    );
+    return ok == true;
+  }
+
+  Future<void> _openNewGame({bool firstLaunch = false}) async {
+    final choice = await showDialog<NewGameChoice>(
+      context: context,
+      barrierDismissible: !firstLaunch,
+      builder: (_) => NewGameDialog(initialSuits: c.suitCount, initialLevel: c.level),
+    );
+    if (choice == null || !mounted) return;
+    if (!firstLaunch && !await _confirmAbandon()) return;
+    hub.finishAll();
+    c.newGame(suits: choice.suits, newLevel: choice.level);
+  }
+
+  void _undo() {
+    hub.finishAll();
+    if (!c.canUndo && c.undosLeft == 0) {
+      c.showToast('本局撤销次数已用完');
+      c.feedback.error();
+      return;
+    }
+    c.undo();
+  }
+
+  void _hint() {
+    hub.finishAll();
+    c.showHint();
+  }
+
+  Future<void> _openMenu() async {
+    final action = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.tag),
+              title: Text('局号：${c.game.seed}'),
+              subtitle: Text('${c.modeText}（点按复制局号）'),
+              onTap: () => Navigator.pop(ctx, 'copy'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.replay),
+              title: const Text('重玩本局'),
+              onTap: () => Navigator.pop(ctx, 'replay'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.dialpad),
+              title: const Text('输入局号开局'),
+              onTap: () => Navigator.pop(ctx, 'seed'),
+            ),
+            const Divider(height: 1),
+            ListTile(
+              leading: const Icon(Icons.bar_chart),
+              title: const Text('统计'),
+              onTap: () => Navigator.pop(ctx, 'stats'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.settings),
+              title: const Text('设置'),
+              onTap: () => Navigator.pop(ctx, 'settings'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.help_outline),
+              title: const Text('玩法说明'),
+              onTap: () => Navigator.pop(ctx, 'help'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (!mounted || action == null) return;
+    switch (action) {
+      case 'copy':
+        await Clipboard.setData(ClipboardData(text: '${c.game.seed}'));
+        c.showToast('已复制局号 ${c.game.seed}');
+      case 'replay':
+        if (await _confirmAbandon()) {
+          hub.finishAll();
+          c.replay();
+        }
+      case 'seed':
+        await _enterSeed();
+      case 'stats':
+        await Navigator.push(context, MaterialPageRoute(builder: (_) => StatsPage(controller: c)));
+      case 'settings':
+        await Navigator.push(context, MaterialPageRoute(builder: (_) => SettingsPage(controller: c)));
+      case 'help':
+        await Navigator.push(context, MaterialPageRoute(builder: (_) => const HelpPage()));
+    }
+  }
+
+  Future<void> _enterSeed() async {
+    final text = TextEditingController();
+    final seed = await showDialog<int>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('输入局号开局'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            TextField(
+              controller: text,
+              autofocus: true,
+              keyboardType: TextInputType.number,
+              inputFormatters: [FilteringTextInputFormatter.digitsOnly, LengthLimitingTextInputFormatter(9)],
+              decoration: const InputDecoration(hintText: '例如 12345678'),
+              onSubmitted: (v) => Navigator.pop(ctx, int.tryParse(v)),
+            ),
+            const SizedBox(height: 8),
+            Text('花色：${SuitMode.label(c.suitCount)}。局号在某个等级的池子里时按该等级开局，否则按经典随机。',
+                style: Theme.of(ctx).textTheme.bodySmall),
+          ],
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, int.tryParse(text.text)), child: const Text('开局')),
+        ],
+      ),
+    );
+    if (seed == null || !mounted) return;
+    if (!await _confirmAbandon()) return;
+    hub.finishAll();
+    final level = c.startWithSeed(seed);
+    c.showToast('局号 $seed · ${modeLabel(c.suitCount, level)}');
+  }
+
+  // ───────────────────────── 构建 ─────────────────────────
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: c,
+      builder: (context, _) {
+        return Scaffold(
+          body: DecoratedBox(
+            decoration: tableDecoration(c.settings.background),
+            child: SafeArea(
+              child: Stack(
+                children: [
+                  Column(
+                    children: [
+                      _TopBar(
+                        controller: c,
+                        onUndo: _undo,
+                        onHint: _hint,
+                        onNewGame: () => _openNewGame(),
+                        onMenu: _openMenu,
+                      ),
+                      Expanded(child: BoardView(controller: c, hub: hub)),
+                    ],
+                  ),
+                  _Toast(controller: c),
+                  if (_celebrating)
+                    Positioned.fill(
+                      child: Celebration(
+                        foundationSets: c.game.foundations,
+                        fourColor: c.settings.fourColor,
+                        onDone: () {
+                          setState(() => _celebrating = false);
+                          _showVictoryDialog();
+                        },
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// 顶栏：左边模式/分数/步数/时间，右边撤销、提示、新游戏、菜单（左手模式对调）。
+class _TopBar extends StatelessWidget {
+  final GameController controller;
+  final VoidCallback onUndo;
+  final VoidCallback onHint;
+  final VoidCallback onNewGame;
+  final VoidCallback onMenu;
+
+  const _TopBar({
+    required this.controller,
+    required this.onUndo,
+    required this.onHint,
+    required this.onNewGame,
+    required this.onMenu,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final c = controller;
+    const textStyle = TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w600, height: 1.2);
+    final info = Expanded(
+      child: Padding(
+        padding: const EdgeInsets.only(left: 16, right: 8),
+        child: Column(
+          crossAxisAlignment: c.settings.leftHanded ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Text(c.modeText, style: textStyle.copyWith(fontSize: 14), maxLines: 1, overflow: TextOverflow.ellipsis),
+            ValueListenableBuilder<int>(
+              valueListenable: c.elapsedMs,
+              // 窄屏时整体缩小，保证分数、步数、用时都能完整显示。
+              builder: (context, ms, _) => FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: c.settings.leftHanded ? Alignment.centerRight : Alignment.centerLeft,
+                child: Text(
+                  '分数 ${c.game.score}  步数 ${c.game.moves}  用时 ${formatTime(ms)}',
+                  style: textStyle.copyWith(
+                    color: Colors.white70,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                  maxLines: 1,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+    final undoLeft = c.undosLeft;
+    final hintLeft = c.hintsLeft;
+    final buttons = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        _BarButton(
+          icon: Icons.undo,
+          label: '撤销',
+          badge: undoLeft == null ? null : '$undoLeft',
+          enabled: c.canUndo,
+          onTap: onUndo,
+        ),
+        if (c.hintAvailable)
+          _BarButton(
+            icon: Icons.lightbulb_outline,
+            label: '提示',
+            badge: hintLeft == null ? null : '$hintLeft',
+            enabled: c.canHint || c.hint != null,
+            onTap: onHint,
+          ),
+        _BarButton(icon: Icons.add_box_outlined, label: '新游戏', onTap: onNewGame),
+        _BarButton(icon: Icons.menu, label: '菜单', onTap: onMenu),
+        const SizedBox(width: 4),
+      ],
+    );
+    return SizedBox(
+      height: 50,
+      child: Row(
+        children: c.settings.leftHanded ? [const SizedBox(width: 12), buttons, info] : [info, buttons],
+      ),
+    );
+  }
+}
+
+class _BarButton extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final String? badge;
+  final bool enabled;
+  final VoidCallback onTap;
+  const _BarButton({required this.icon, required this.label, required this.onTap, this.badge, this.enabled = true});
+
+  @override
+  Widget build(BuildContext context) {
+    final color = enabled ? Colors.white : Colors.white38;
+    return Semantics(
+      button: true,
+      enabled: enabled,
+      label: badge == null ? label : '$label，剩余 $badge 次',
+      excludeSemantics: true,
+      child: InkResponse(
+        onTap: onTap,
+        radius: 26,
+        child: SizedBox(
+          width: kMinTouch + 2,
+          height: kMinTouch + 4,
+          child: Stack(
+            alignment: Alignment.center,
+            children: [
+              Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(icon, color: color, size: 22),
+                  Text(label, style: TextStyle(color: color, fontSize: 9.5, height: 1.1)),
+                ],
+              ),
+              if (badge != null)
+                Positioned(
+                  right: 4,
+                  top: 2,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+                    decoration: BoxDecoration(
+                      color: enabled ? const Color(0xFFE0A526) : Colors.grey,
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Text(badge!, style: const TextStyle(color: Colors.black, fontSize: 10, fontWeight: FontWeight.bold)),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 底部弹出的短提示文字，2 秒后消失。
+class _Toast extends StatefulWidget {
+  final GameController controller;
+  const _Toast({required this.controller});
+
+  @override
+  State<_Toast> createState() => _ToastState();
+}
+
+class _ToastState extends State<_Toast> {
+  String? _text;
+  int _serial = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.controller.toast.addListener(_onToast);
+  }
+
+  @override
+  void dispose() {
+    widget.controller.toast.removeListener(_onToast);
+    super.dispose();
+  }
+
+  void _onToast() {
+    final t = widget.controller.toast.value;
+    if (t == null) return;
+    final s = ++_serial;
+    setState(() => _text = t);
+    SemanticsService.sendAnnouncement(View.of(context), t, TextDirection.ltr);
+    Future.delayed(const Duration(milliseconds: 2200), () {
+      if (mounted && s == _serial) setState(() => _text = null);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Positioned(
+      left: 24,
+      right: 24,
+      bottom: 90,
+      child: IgnorePointer(
+        child: AnimatedOpacity(
+          opacity: _text == null ? 0 : 1,
+          duration: const Duration(milliseconds: 180),
+          child: Center(
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+              decoration: BoxDecoration(color: const Color(0xE6202020), borderRadius: BorderRadius.circular(20)),
+              child: Text(_text ?? '', style: const TextStyle(color: Colors.white, fontSize: 14), textAlign: TextAlign.center),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}

@@ -1,0 +1,153 @@
+# 用 GitHub 的 macOS 机器编译 iOS 安装包（不签名），上传为 Artifact，
+# 下载后用 Sideloadly + 免费 Apple ID 安装。
+#
+# 流程：
+#   1. test 任务（Linux，便宜）：生成/检查局号池 → 静态检查 → 运行测试
+#      测试失败不会阻止生成 ipa，但会在日志和 Summary 里列出失败项。
+#   2. build 任务（macOS）：flutter create 生成 ios 文件夹 → 设置名称和图标
+#      → flutter build ios --release --no-codesign → 打包成 .ipa → 上传
+
+name: iOS 编译
+
+on:
+  push:
+    branches: ['**']
+  workflow_dispatch:
+    inputs:
+      regenerate_deals:
+        description: '强制重新生成局号池（约 30 分钟）'
+        type: boolean
+        default: false
+
+env:
+  # 固定 Flutter 版本，保证每次编译结果一致；想升级时改这里。
+  FLUTTER_VERSION: '3.50.1'
+
+jobs:
+  test:
+    name: 局号池 + 测试
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+
+      - name: 安装依赖
+        run: flutter pub get
+
+      - name: 生成局号池 assets/deals.json
+        # 仓库里已有的 deals.json 版本相同、数量够时会直接跳过。
+        # 有总时间上限（--minutes），凑不够时循环补足，不会卡住或失败。
+        run: |
+          dart compile exe tool/generate_deals.dart -o gen_deals
+          ./gen_deals --minutes 30 ${{ github.event.inputs.regenerate_deals == 'true' && '--force' || '' }}
+
+      - name: 上传局号池
+        uses: actions/upload-artifact@v4
+        with:
+          name: deals
+          path: assets/deals.json
+
+      - name: 静态检查（flutter analyze）
+        continue-on-error: true
+        run: flutter analyze
+
+      - name: 运行测试（flutter test）
+        id: tests
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -o pipefail
+          flutter test --reporter expanded 2>&1 | tee test-output.txt
+
+      - name: 测试结果汇总
+        if: always()
+        shell: bash
+        run: |
+          if [ "${{ steps.tests.outcome }}" = "success" ]; then
+            echo "## ✅ 全部测试通过" >> "$GITHUB_STEP_SUMMARY"
+            echo "全部测试通过"
+          else
+            echo "## ❌ 有测试失败（不影响生成 ipa）" >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+            grep -E "\[E\]|Expected:|Actual:|Failing tests|test/.*\.dart" test-output.txt | head -n 80 >> "$GITHUB_STEP_SUMMARY" || true
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+            echo "::error title=测试失败::有测试没有通过，失败项如下（完整输出见「运行测试」步骤）"
+            grep -E "\[E\]" test-output.txt | sed 's/^/::error::/' || true
+          fi
+
+  build:
+    name: 编译 iOS（不签名）
+    needs: test
+    if: ${{ !cancelled() }}
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 下载局号池
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: deals
+          path: assets
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+
+      - name: 生成图标和音效
+        run: |
+          flutter pub get
+          dart run tool/generate_assets.dart
+
+      - name: 生成 ios 文件夹（flutter create）
+        run: flutter create --platforms=ios --org com.example.spidersolitaire --project-name spider_solitaire .
+
+      - name: 设置 App 名称、全屏、图标
+        run: |
+          PLIST=ios/Runner/Info.plist
+          plutil -replace CFBundleDisplayName -string "蜘蛛纸牌" $PLIST
+          plutil -replace CFBundleName -string "蜘蛛纸牌" $PLIST
+          # 隐藏状态栏
+          plutil -replace UIStatusBarHidden -bool YES $PLIST
+          plutil -replace UIViewControllerBasedStatusBarAppearance -bool NO $PLIST
+          # 不含加密功能（免去上架问答，侧载也无影响）
+          plutil -replace ITSAppUsesNonExemptEncryption -bool NO $PLIST
+          # 图标：Xcode 14+ 支持只提供一张 1024×1024 的图标，其余尺寸自动生成
+          ICON_DIR=ios/Runner/Assets.xcassets/AppIcon.appiconset
+          rm -rf $ICON_DIR
+          mkdir -p $ICON_DIR
+          cp assets/icon/icon.png $ICON_DIR/icon-1024.png
+          cat > $ICON_DIR/Contents.json <<'JSON'
+          {
+            "images" : [
+              { "filename" : "icon-1024.png", "idiom" : "universal", "platform" : "ios", "size" : "1024x1024" }
+            ],
+            "info" : { "author" : "xcode", "version" : 1 }
+          }
+          JSON
+          echo "---- Info.plist ----"
+          plutil -p $PLIST
+
+      - name: 编译（flutter build ios --release --no-codesign）
+        run: flutter build ios --release --no-codesign
+
+      - name: 打包 .ipa
+        run: |
+          mkdir -p Payload
+          cp -R build/ios/iphoneos/Runner.app Payload/
+          zip -qry spider_solitaire.ipa Payload
+          ls -lh spider_solitaire.ipa
+
+      - name: 上传 ipa
+        uses: actions/upload-artifact@v4
+        with:
+          name: spider_solitaire-ipa
+          path: spider_solitaire.ipa
+          retention-days: 30

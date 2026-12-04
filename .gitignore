@@ -1,0 +1,25 @@
+# Flutter / Dart
+.dart_tool/
+.packages
+.pub-cache/
+.pub/
+build/
+.flutter-plugins
+.flutter-plugins-dependencies
+.metadata
+*.iml
+.idea/
+.vscode/
+
+# ios 文件夹由 GitHub Actions 里的 flutter create 生成，不放进仓库
+ios/
+android/
+web/
+macos/
+linux/
+windows/
+
+# 编译产物
+*.ipa
+Payload/
+gen_deals

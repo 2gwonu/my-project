@@ -1,0 +1,9 @@
+analyzer:
+  exclude:
+    - build/**
+include: package:flutter_lints/flutter.yaml
+
+linter:
+  rules:
+    # 测试里用 S/H/C/D 作为花色常量名
+    constant_identifier_names: false
