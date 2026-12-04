@@ -1,6 +1,7 @@
 /// 求解器与评分程序（纯 Dart）。
 ///
 /// * [greedyPlayout]：随机贪心 AI 玩一局，返回是否胜利、步数和进度。
+/// * [searchPlayout]：「短视搜索 AI」玩一局：每段只想很少几步，还会随机失误。
 /// * [rateDeal]：对一个局号模拟多次，得到胜率与平均步数。
 /// * [solveDeal]：限时搜索求解器（带去重的最佳优先深度搜索），确认牌局有解。
 library;
@@ -75,20 +76,50 @@ class DealRating {
   const DealRating(this.seed, this.winRate, this.avgSteps, this.avgProgress);
 }
 
-/// 对一个局号用随机贪心 AI 模拟 [runs] 次。
+/// 「短视搜索 AI」的思考量：两次发牌之间最多想多少个局面。
+///
+/// 只靠随机贪心的话，双色、四色几乎从不获胜，胜率全是 0，没法分档。
+/// 所以双色、四色改用一个「会想几步、但想得很少、还会随机失误」的 AI：
+/// 思考量越小越容易输，取值让它在不同牌局上的胜率拉得开。
+/// 单色时随机贪心的胜率已经分布在 0%~98%，继续用随机贪心。
+const Map<int, int> kRaterStageNodes = {2: 100, 4: 300};
+
+/// 短视搜索 AI 的随机失误幅度（加在局面评估上的随机数范围）。
+const int kRaterNoise = 60;
+
+/// 短视搜索 AI 玩一局（基于 [solveState]，但思考量很小、只走一条路、评估带随机误差）。
+/// 进度不在这里计算（由随机贪心另外统计，用于胜率相同时排序）。
+PlayoutResult searchPlayout(CompactState initial, SeededRandom rng, {required int stageNodes, int noise = kRaterNoise}) {
+  final r = solveState(
+    initial,
+    stageNodes: stageNodes,
+    branch: 1,
+    maxNodes: stageNodes * 30,
+    timeLimit: const Duration(seconds: 30),
+    rng: rng,
+    noise: noise,
+  );
+  return PlayoutResult(r.solved, r.solutionLength, r.solved ? 1.0 : 0.0);
+}
+
+/// 对一个局号模拟 [runs] 次：
+/// * 胜率：单色用随机贪心 AI；双色、四色用短视搜索 AI（见 [kRaterStageNodes]）；
+/// * 平均进度：始终用随机贪心 AI 统计（收牌数和翻开的牌），胜率相同时用它排序。
 DealRating rateDeal(int seed, int suitCount, {int runs = 200}) {
   final initial = CompactState.fromGame(GameState.newGame(seed, suitCount));
   final rng = SeededRandom(seed ^ 0x5A5A5A5A);
+  final stage = kRaterStageNodes[suitCount];
   int wins = 0;
   int winSteps = 0;
   double progress = 0;
   for (int i = 0; i < runs; i++) {
-    final r = greedyPlayout(initial, rng);
+    final g = greedyPlayout(initial, rng);
+    progress += g.progress;
+    final r = stage == null ? g : searchPlayout(initial, rng, stageNodes: stage);
     if (r.won) {
       wins++;
       winSteps += r.steps;
     }
-    progress += r.progress;
   }
   return DealRating(
     seed,
@@ -174,7 +205,11 @@ SolveResult solveState(
   int stageNodes = 3000,
   int branch = 3,
   Duration timeLimit = const Duration(seconds: 6),
+  SeededRandom? rng,
+  int noise = 0,
 }) {
+  // [rng] 和 [noise]：给局面评估加上 0~noise 的随机数，模拟「会失误的玩家」（评分用）；
+  // 求解时不加，结果可复现。
   final watch = Stopwatch()..start();
   int nodes = 0;
   bool aborted = false;
@@ -215,7 +250,8 @@ SolveResult solveState(
           return true;
         }
         // 深度惩罚很小，只用于在评估相同时偏向更短的路线。
-        heap.push(_Node(t, node.depth + 1, t.evaluate() - (node.depth + 1 - depth)));
+        final jitter = rng != null && noise > 0 ? rng.nextInt(noise) : 0;
+        heap.push(_Node(t, node.depth + 1, t.evaluate() - (node.depth + 1 - depth) + jitter));
       }
     }
     if (start.stockLeft == 0) return false;

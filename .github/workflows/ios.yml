@@ -44,7 +44,7 @@ jobs:
         # 有总时间上限（--minutes），凑不够时循环补足，不会卡住或失败。
         run: |
           dart compile exe tool/generate_deals.dart -o gen_deals
-          ./gen_deals --minutes 30 ${{ github.event.inputs.regenerate_deals == 'true' && '--force' || '' }}
+          ./gen_deals --minutes 45 ${{ github.event.inputs.regenerate_deals == 'true' && '--force' || '' }}
 
       - name: 上传局号池
         uses: actions/upload-artifact@v4

@@ -61,6 +61,16 @@ void main() {
     expect(p.steps, greaterThan(0));
   });
 
+  test('双色评分用短视搜索 AI：可复现，且在简单局上能赢', () {
+    final a = rateDeal(123, 2, runs: 10);
+    final b = rateDeal(123, 2, runs: 10);
+    expect(a.winRate, b.winRate);
+    expect(a.avgSteps, b.avgSteps);
+    // 简单档的第一个局号：短视搜索 AI 至少能赢一部分。
+    final easy = ((suits['2'] as Map)['easy'] as List).first as int;
+    expect(rateDeal(easy, 2, runs: 20).winRate, greaterThan(0));
+  });
+
   test('求解器能解开一个简单的残局', () {
     final g = GameState.custom(
       layout: [
