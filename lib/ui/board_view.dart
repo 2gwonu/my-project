@@ -645,7 +645,7 @@ class BoardViewState extends State<BoardView> with SingleTickerProviderStateMixi
     final entries = <int, Widget>{};
     final order = <int>[];
 
-    Widget sprite(PlayingCard card, Rect rect, {String? label, VoidCallback? onTap}) {
+    Widget sprite(PlayingCard card, Rect rect, {String? label, VoidCallback? onTap, bool dimmed = false}) {
       final dragged = dragIds.contains(card.id);
       return CardSprite(
         key: ValueKey('${c.gameSerial}_${card.id}'),
@@ -661,21 +661,27 @@ class BoardViewState extends State<BoardView> with SingleTickerProviderStateMixi
         dragScale: c.settings.dragScale,
         shakeSerial: _shakeIds.contains(card.id) ? _shakeSerial : 0,
         reduceMotion: reduce,
+        dimmed: dimmed && !dragged,
         semanticLabel: label,
         onSemanticTap: onTap,
       );
     }
 
     // 牌桌上的牌
+    final dim = c.settings.dimBlocked;
     for (int col = 0; col < kColumnCount; col++) {
       final cards = g.columns[col];
+      // 这一列能整串拿起的牌从 runStart 开始，上面的正面牌被压住了，显示变暗。
+      final runStart = dim ? g.movableRunStart(col) : 0;
       for (int i = 0; i < cards.length; i++) {
         final card = cards[i];
         final label = card.faceUp ? '${card.spokenName}，第 ${col + 1} 列' : '背面牌';
         final colCopy = col;
         final iCopy = i;
         entries[card.id] = sprite(card, L.cardRect(col, i),
-            label: label, onTap: card.faceUp ? () => _handleTap(CardHit(colCopy, iCopy)) : null);
+            label: label,
+            onTap: card.faceUp ? () => _handleTap(CardHit(colCopy, iCopy)) : null,
+            dimmed: card.faceUp && i < runStart);
         order.add(card.id);
       }
     }

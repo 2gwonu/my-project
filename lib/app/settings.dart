@@ -44,6 +44,9 @@ class Settings {
 
   /// 简单等级里可走的牌自动发光（默认关闭：只有按「提示」才提示）。
   bool autoGlow;
+
+  /// 被压住、暂时拿不起来的正面牌变暗。
+  bool dimBlocked;
   bool dragScale;
   bool twoFingerUndo;
   bool leftHanded;
@@ -58,6 +61,7 @@ class Settings {
     this.dragSensitivity = DragSensitivity.medium,
     this.tapToMove = true,
     this.autoGlow = false,
+    this.dimBlocked = true,
     this.dragScale = true,
     this.twoFingerUndo = true,
     this.leftHanded = false,
@@ -73,6 +77,7 @@ class Settings {
         'drag': dragSensitivity.name,
         'tapToMove': tapToMove,
         'autoGlow': autoGlow,
+        'dimBlocked': dimBlocked,
         'dragScale': dragScale,
         'twoFingerUndo': twoFingerUndo,
         'leftHanded': leftHanded,
@@ -91,6 +96,7 @@ class Settings {
       dragSensitivity: pick(DragSensitivity.values, j['drag'], DragSensitivity.medium),
       tapToMove: j['tapToMove'] as bool? ?? true,
       autoGlow: j['autoGlow'] as bool? ?? false,
+      dimBlocked: j['dimBlocked'] as bool? ?? true,
       dragScale: j['dragScale'] as bool? ?? true,
       twoFingerUndo: j['twoFingerUndo'] as bool? ?? true,
       leftHanded: j['leftHanded'] as bool? ?? false,

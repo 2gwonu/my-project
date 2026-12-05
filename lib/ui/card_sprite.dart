@@ -82,6 +82,9 @@ class CardSprite extends StatefulWidget {
   /// 晃动序号：变成新的非零值时晃一下。
   final int shakeSerial;
   final bool reduceMotion;
+
+  /// 被压住、暂时拿不起来：牌面变暗。
+  final bool dimmed;
   final AnimationHub hub;
 
   /// VoiceOver 朗读文字和单击动作。
@@ -102,6 +105,7 @@ class CardSprite extends StatefulWidget {
     this.dragScale = true,
     this.shakeSerial = 0,
     this.reduceMotion = false,
+    this.dimmed = false,
     this.semanticLabel,
     this.onSemanticTap,
   });
@@ -284,6 +288,26 @@ class CardSpriteState extends State<CardSprite> with TickerProviderStateMixin {
           ..scaleByDouble(scale, scale, 1, 1)
           ..translateByDouble(-w / 2, -h / 2, 0, 1);
         Widget child = showFace ? face : back;
+        if (showFace) {
+          // 变暗：盖一层半透明的深色（淡入淡出，不重画牌面）。
+          child = Stack(children: [
+            child,
+            Positioned.fill(
+              child: IgnorePointer(
+                child: AnimatedOpacity(
+                  opacity: widget.dimmed ? 1 : 0,
+                  duration: Duration(milliseconds: widget.reduceMotion ? 0 : 200),
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: const Color(0x4D1A2A22),
+                      borderRadius: BorderRadius.circular(cardRadius(w)),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ]);
+        }
         if (dragging) {
           // 拿起时阴影加深
           child = DecoratedBox(

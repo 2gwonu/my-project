@@ -60,6 +60,12 @@ class SettingsPage extends StatelessWidget {
                 onChanged: (v) => set((s) => s.autoGlow = v),
               ),
               SwitchListTile(
+                title: const Text('拿不起来的牌变暗'),
+                subtitle: const Text('被不同花色或不连续的牌压住的正面牌显示得暗一些'),
+                value: s.dimBlocked,
+                onChanged: (v) => set((s) => s.dimBlocked = v),
+              ),
+              SwitchListTile(
                 title: const Text('拖动时放大牌'),
                 value: s.dragScale,
                 onChanged: (v) => set((s) => s.dragScale = v),
