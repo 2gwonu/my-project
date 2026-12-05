@@ -108,7 +108,13 @@ void main() {
       foundationSets: 7,
       suitCount: 4,
     ), newLevel: Level.master);
+    // 界面靠通知得知胜利：胜利判断出来之后必须再通知一次。
+    bool notifiedWithVictory = false;
+    c.addListener(() {
+      if (c.victory != null) notifiedWithVictory = true;
+    });
     expect(c.move(1, 0, 0), isTrue);
+    expect(notifiedWithVictory, isTrue);
     final v = c.victory!;
     expect(v.baseScore, 500 - 1 + 100);
     expect(v.multiplier, 4 * 3);

@@ -456,6 +456,9 @@ class GameController extends ChangeNotifier {
       suggestUpgrade: rec.suggestUpgrade,
     );
     feedback.win();
+    // 胜利是在通知界面「牌动了」之后才判断出来的，这里要再通知一次，
+    // 否则界面不知道已经赢了，胜利画面不会出现。
+    notifyListeners();
   }
 
   void markVictoryShown() {

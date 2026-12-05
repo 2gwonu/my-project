@@ -267,6 +267,36 @@ void main() {
       ]);
       expect(tapDestinations(g, 0, 1), [3, 1, 2]);
     });
+
+    test('单击目标排序：同花色时接到更长的同花色串上', () {
+      final g = GameState.custom(layout: [
+        [down(C, 2), up(S, 8)],
+        [up(S, 9)], // 单张 ♠9
+        [up(S, 11), up(S, 10), up(S, 9)], // ♠J♠10♠9 长串
+        for (int i = 0; i < 7; i++) [up(D, 2)],
+      ]);
+      expect(tapDestinations(g, 0, 1), [2, 1]);
+    });
+
+    test('单击目标排序：不同花色时接到排好的长串上，原地兜圈子排最后', () {
+      final g = GameState.custom(layout: [
+        [up(H, 10), up(S, 9)], // ♠9 已经接在 ♥10 上
+        [up(D, 10)], // 单张 ♦10
+        [up(S, 12), up(C, 11), up(D, 10)], // 下面已排好的长串
+        [down(C, 2), down(C, 3), up(C, 10)], // 压着背面牌
+        for (int i = 0; i < 6; i++) [up(D, 2)],
+      ]);
+      // 都是「原地兜圈子」：仍按长串优先、少压背面牌排序。
+      expect(tapDestinations(g, 0, 1), [2, 1, 3]);
+      final g2 = GameState.custom(layout: [
+        [down(H, 2), up(S, 9)],
+        [up(D, 10)],
+        [up(S, 12), up(C, 11), up(D, 10)],
+        [down(C, 2), down(C, 3), up(C, 10)],
+        for (int i = 0; i < 6; i++) [up(D, 2)],
+      ]);
+      expect(tapDestinations(g2, 0, 1), [2, 1, 3]);
+    });
   });
 
   group('存档与随机对局', () {

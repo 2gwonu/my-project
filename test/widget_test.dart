@@ -12,6 +12,7 @@ import 'package:spider_solitaire/engine/game_state.dart';
 import 'package:spider_solitaire/main.dart';
 import 'package:spider_solitaire/ui/board_view.dart';
 import 'package:spider_solitaire/ui/card_sprite.dart';
+import 'package:spider_solitaire/ui/victory.dart';
 
 const S = Suit.spade, H = Suit.heart, C = Suit.club, D = Suit.diamond;
 
@@ -250,6 +251,31 @@ void main() {
     await settle(tester);
     expect(colLabels(c, 2), ['D4*', 'S8']);
     expect(c.game.moves, 0);
+    await finish(tester, c);
+  });
+
+  testWidgets('收完最后一组：出现庆祝动画，然后弹出胜利窗口', (tester) async {
+    final c = await pumpGame(tester);
+    c.debugLoad(
+      GameState.custom(
+        layout: [
+          [(S, 13, true)],
+          [for (int r = 12; r >= 1; r--) (S, r, true)],
+          for (int i = 0; i < 8; i++) [(H, 2, true)],
+        ],
+        foundationSets: 7,
+      ),
+      newLevel: Level.normal,
+    );
+    await settle(tester);
+    expect(c.move(1, 0, 0), isTrue);
+    await tester.pump(const Duration(milliseconds: 1700));
+    await tester.pump();
+    expect(find.byType(Celebration), findsOneWidget);
+    for (int i = 0; i < 300 && find.byType(VictoryDialog).evaluate().isEmpty; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(find.byType(VictoryDialog), findsOneWidget);
     await finish(tester, c);
   });
 }

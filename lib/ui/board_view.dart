@@ -105,6 +105,13 @@ class BoardViewState extends State<BoardView> with SingleTickerProviderStateMixi
   Map<int, CardMotion> _eventMotions = {};
   List<int> _topIds = [];
 
+  // ── 收牌 / 撤销收牌：按起飞时间调整叠放顺序 ──
+  // 还没起飞的牌保持原来的叠放顺序；起飞的牌依次移到最上层。
+  // 这样收牌时 A 先飞、K 最后落在最上面，牌堆里的 K 不会提前盖住其他牌（不会闪一下）。
+  List<int> _seqWaiting = [];
+  List<int> _seqLaunched = [];
+  final List<Timer> _seqTimers = [];
+
   // ── 提示高亮淡出 ──
   late final AnimationController _hintFade;
   int _lastHintSerial = -1;
@@ -121,6 +128,7 @@ class BoardViewState extends State<BoardView> with SingleTickerProviderStateMixi
   @override
   void dispose() {
     _longPressTimer?.cancel();
+    _cancelSeq();
     _hintFade.dispose();
     _dragOffset.dispose();
     _overlay.dispose();
@@ -198,15 +206,50 @@ class BoardViewState extends State<BoardView> with SingleTickerProviderStateMixi
     _dropFrom.clear();
     _eventMotions = m;
     // 本次移动的牌画在最上层（收牌时 A 先飞，K 最后在最上面）。
+    // 收牌：牌堆里从下到上是 K … A（collected 里是 A … K，A 先飞）；
+    // 撤销收牌：完成区里从下到上是 A … K（uncollected 里是 K … A，K 先飞）。
+    _cancelSeq();
+    final waiting = <int>[
+      for (final s in e.collected) ...s.reversed,
+      for (final s in e.uncollected) ...s.reversed,
+    ];
+    final launchOrder = <int>[
+      for (final s in e.collected) ...s,
+      for (final s in e.uncollected) ...s,
+    ];
+    final seqSet = waiting.toSet();
+    _seqWaiting = waiting;
+    _seqLaunched = [];
+    final delayScale = _reduceMotion ? 0.4 : 1.0;
+    for (final id in launchOrder) {
+      final delay = (m[id]?.delay ?? Duration.zero) * delayScale;
+      if (delay <= Duration.zero) {
+        _launch(id);
+      } else {
+        _seqTimers.add(Timer(delay, () {
+          if (!mounted) return;
+          setState(() => _launch(id));
+        }));
+      }
+    }
     _topIds = [
       // 开局：按发牌顺序叠放，后发的牌在上面
       if (e.type == GameEventType.newGame)
         ...(m.entries.toList()..sort((a, b) => a.value.delay.compareTo(b.value.delay))).map((x) => x.key),
-      ...e.movedIds,
-      for (final s in e.uncollected) ...s,
-      for (final s in e.collected) ...s,
+      ...e.movedIds.where((id) => !seqSet.contains(id)),
     ];
     if (e.type != GameEventType.move || !e.fromDrag) _selected = null;
+  }
+
+  void _launch(int id) {
+    if (_seqWaiting.remove(id)) _seqLaunched.add(id);
+  }
+
+  void _cancelSeq() {
+    for (final t in _seqTimers) {
+      t.cancel();
+    }
+    _seqTimers.clear();
   }
 
   /// 收牌：13 张从 A 开始依次飞向完成区。
@@ -702,7 +745,7 @@ class BoardViewState extends State<BoardView> with SingleTickerProviderStateMixi
     }
 
     // 刚移动的牌画在上层，正在拖动的牌画在最上层。
-    final top = _topIds.where(entries.containsKey).toList();
+    final top = [..._topIds, ..._seqWaiting, ..._seqLaunched].where(entries.containsKey).toList();
     final topSet = top.toSet();
     final base = order.where((id) => !topSet.contains(id) && !dragIds.contains(id));
     final dragOrder = order.where(dragIds.contains);

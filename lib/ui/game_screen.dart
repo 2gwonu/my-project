@@ -108,9 +108,9 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
       _showVictoryDialog();
       return;
     }
-    // 等收牌动画播完再开始庆祝。
+    // 等收牌动画播完再开始庆祝（发牌时收牌最慢，约 1.5 秒）。
     _victoryPending = true;
-    Future.delayed(const Duration(milliseconds: 900), () {
+    Future.delayed(const Duration(milliseconds: 1600), () {
       _victoryPending = false;
       if (mounted && c.victory != null && !c.victoryShown) {
         setState(() => _celebrating = true);
