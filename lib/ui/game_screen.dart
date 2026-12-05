@@ -1,6 +1,9 @@
 /// 游戏主界面：顶栏 + 牌桌 + 提示文字 + 胜利动画。
 library;
 
+import 'dart:math' as math;
+import 'dart:ui' show ImageFilter;
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
@@ -323,8 +326,8 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
         return Scaffold(
           body: DecoratedBox(
             decoration: tableDecoration(c.settings.background),
-            // 底部不留安全区：工具栏背景一直延伸到屏幕底边（和 iOS 标签栏一样），
-            // 由工具栏自己在主屏幕指示条上方留出空间。
+            // 底部不留安全区：工具栏是悬浮在牌桌上的「液态玻璃」胶囊，
+            // 自己在主屏幕指示条上方留出空间；牌桌给它让出位置。
             child: SafeArea(
               bottom: false,
               child: Stack(
@@ -333,17 +336,27 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
                     children: [
                       _TopBar(controller: c),
                       Expanded(
-                        child: BoardView(controller: c, hub: hub),
-                      ),
-                      _BottomBar(
-                        controller: c,
-                        onUndo: _undo,
-                        onHint: _hint,
-                        onDeal: _deal,
-                        onNewGame: () => _openNewGame(),
-                        onMenu: _openMenu,
+                        child: Padding(
+                          padding: EdgeInsets.only(
+                            bottom: bottomBarSpace(context),
+                          ),
+                          child: BoardView(controller: c, hub: hub),
+                        ),
                       ),
                     ],
+                  ),
+                  Positioned(
+                    left: 0,
+                    right: 0,
+                    bottom: 0,
+                    child: _BottomBar(
+                      controller: c,
+                      onUndo: _undo,
+                      onHint: _hint,
+                      onDeal: _deal,
+                      onNewGame: () => _openNewGame(),
+                      onMenu: _openMenu,
+                    ),
                   ),
                   _Toast(controller: c),
                   if (_celebrating)
@@ -470,27 +483,80 @@ class _BottomBar extends StatelessWidget {
       _BarButton(icon: Icons.add_box_outlined, label: '新游戏', onTap: onNewGame),
       _BarButton(icon: Icons.menu, label: '菜单', onTap: onMenu),
     ];
-    // 按 iOS 标签栏的样式：按钮区 50pt 高，下面是主屏幕指示条的安全区，
-    // 背景一直铺到屏幕底边；顶部一条细分隔线。
-    final inset = MediaQuery.paddingOf(context).bottom;
-    return DecoratedBox(
-      decoration: const BoxDecoration(
-        color: Color(0x40000000),
-        border: Border(top: BorderSide(color: Color(0x26FFFFFF), width: 0.5)),
-      ),
-      child: Padding(
-        padding: EdgeInsets.only(bottom: inset),
-        child: SizedBox(
-          height: kBottomBarHeight,
-          child: Row(children: [for (final b in buttons) Expanded(child: b)]),
+    // 「液态玻璃」风格（参考 iOS 26 的悬浮标签栏）：
+    // 圆角胶囊悬浮在牌桌上，背后的内容被模糊并提高饱和度，
+    // 表面一层由亮到暗的白色渐变，边缘一圈高光细线，外面一层柔和阴影。
+    const radius = BorderRadius.all(Radius.circular(kBottomBarHeight / 2));
+    return Padding(
+      padding: EdgeInsets.fromLTRB(14, 0, 14, bottomBarGap(context)),
+      child: DecoratedBox(
+        decoration: const BoxDecoration(
+          borderRadius: radius,
+          boxShadow: [
+            BoxShadow(
+              color: Color(0x40000000),
+              blurRadius: 24,
+              offset: Offset(0, 8),
+            ),
+          ],
+        ),
+        child: ClipRRect(
+          borderRadius: radius,
+          child: BackdropFilter(
+            filter: ImageFilter.compose(
+              outer: const ColorFilter.matrix(_saturate),
+              inner: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+            ),
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                borderRadius: radius,
+                gradient: const LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [
+                    Color(0x38FFFFFF),
+                    Color(0x14FFFFFF),
+                    Color(0x1AFFFFFF),
+                  ],
+                  stops: [0, 0.55, 1],
+                ),
+                border: Border.all(color: const Color(0x4DFFFFFF), width: 0.8),
+              ),
+              child: SizedBox(
+                height: kBottomBarHeight,
+                child: Row(
+                  children: [for (final b in buttons) Expanded(child: b)],
+                ),
+              ),
+            ),
+          ),
         ),
       ),
     );
   }
 }
 
-/// 底部工具栏按钮区的高度（不含主屏幕指示条的安全区）。
-const double kBottomBarHeight = 50;
+/// 底部玻璃工具栏的高度。
+const double kBottomBarHeight = 60;
+
+/// 玻璃工具栏底边离屏幕底边的距离：在主屏幕指示条上方，
+/// 和 iOS 26 的悬浮标签栏差不多；没有指示条的机型留 10pt。
+double bottomBarGap(BuildContext context) {
+  final inset = MediaQuery.paddingOf(context).bottom;
+  return inset > 0 ? math.max(10, inset - 12) : 10;
+}
+
+/// 牌桌底部要给玻璃工具栏让出的高度（含上方 8pt 间距）。
+double bottomBarSpace(BuildContext context) =>
+    kBottomBarHeight + bottomBarGap(context) + 8;
+
+/// 提高饱和度 1.5 倍的颜色矩阵（玻璃背后的颜色更鲜亮一些）。
+const List<double> _saturate = [
+  1.393, -0.357, -0.036, 0, 0, //
+  -0.107, 1.143, -0.036, 0, 0, //
+  -0.107, -0.357, 1.464, 0, 0, //
+  0, 0, 0, 1, 0, //
+];
 
 class _BarButton extends StatefulWidget {
   final IconData icon;
@@ -641,7 +707,7 @@ class _ToastState extends State<_Toast> {
       left: 24,
       right: 24,
       // 在底部工具栏上方一点。
-      bottom: kBottomBarHeight + MediaQuery.paddingOf(context).bottom + 20,
+      bottom: bottomBarSpace(context) + 12,
       child: IgnorePointer(
         child: AnimatedOpacity(
           opacity: _text == null ? 0 : 1,
