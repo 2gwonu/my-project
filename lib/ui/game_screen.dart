@@ -8,7 +8,6 @@ import 'package:flutter/services.dart';
 import '../app/game_controller.dart';
 import '../app/settings.dart';
 import '../engine/difficulty.dart';
-import 'board_layout.dart' show kMinTouch;
 import 'board_view.dart';
 import 'card_sprite.dart';
 import 'help_page.dart';
@@ -113,7 +112,9 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
     _victoryPending = true;
     Future.delayed(const Duration(milliseconds: 900), () {
       _victoryPending = false;
-      if (mounted && c.victory != null && !c.victoryShown) setState(() => _celebrating = true);
+      if (mounted && c.victory != null && !c.victoryShown) {
+        setState(() => _celebrating = true);
+      }
     });
   }
 
@@ -144,8 +145,14 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
         title: const Text('开始新游戏？'),
         content: const Text('当前这局还没有完成，开新局会算作一局失败。'),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('继续本局')),
-          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('开新局')),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('继续本局'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('开新局'),
+          ),
         ],
       ),
     );
@@ -156,7 +163,8 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
     final choice = await showDialog<NewGameChoice>(
       context: context,
       barrierDismissible: !firstLaunch,
-      builder: (_) => NewGameDialog(initialSuits: c.suitCount, initialLevel: c.level),
+      builder: (_) =>
+          NewGameDialog(initialSuits: c.suitCount, initialLevel: c.level),
     );
     if (choice == null || !mounted) return;
     if (!firstLaunch && !await _confirmAbandon()) return;
@@ -177,6 +185,11 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
   void _hint() {
     hub.finishAll();
     c.showHint();
+  }
+
+  void _deal() {
+    hub.finishAll();
+    c.deal();
   }
 
   Future<void> _openMenu() async {
@@ -236,11 +249,20 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
       case 'seed':
         await _enterSeed();
       case 'stats':
-        await Navigator.push(context, MaterialPageRoute(builder: (_) => StatsPage(controller: c)));
+        await Navigator.push(
+          context,
+          MaterialPageRoute(builder: (_) => StatsPage(controller: c)),
+        );
       case 'settings':
-        await Navigator.push(context, MaterialPageRoute(builder: (_) => SettingsPage(controller: c)));
+        await Navigator.push(
+          context,
+          MaterialPageRoute(builder: (_) => SettingsPage(controller: c)),
+        );
       case 'help':
-        await Navigator.push(context, MaterialPageRoute(builder: (_) => const HelpPage()));
+        await Navigator.push(
+          context,
+          MaterialPageRoute(builder: (_) => const HelpPage()),
+        );
     }
   }
 
@@ -258,18 +280,29 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
               controller: text,
               autofocus: true,
               keyboardType: TextInputType.number,
-              inputFormatters: [FilteringTextInputFormatter.digitsOnly, LengthLimitingTextInputFormatter(9)],
+              inputFormatters: [
+                FilteringTextInputFormatter.digitsOnly,
+                LengthLimitingTextInputFormatter(9),
+              ],
               decoration: const InputDecoration(hintText: '例如 12345678'),
               onSubmitted: (v) => Navigator.pop(ctx, int.tryParse(v)),
             ),
             const SizedBox(height: 8),
-            Text('花色：${SuitMode.label(c.suitCount)}。局号在某个等级的池子里时按该等级开局，否则按经典随机。',
-                style: Theme.of(ctx).textTheme.bodySmall),
+            Text(
+              '花色：${SuitMode.label(c.suitCount)}。局号在某个等级的池子里时按该等级开局，否则按经典随机。',
+              style: Theme.of(ctx).textTheme.bodySmall,
+            ),
           ],
         ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
-          FilledButton(onPressed: () => Navigator.pop(ctx, int.tryParse(text.text)), child: const Text('开局')),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, int.tryParse(text.text)),
+            child: const Text('开局'),
+          ),
         ],
       ),
     );
@@ -295,14 +328,18 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
                 children: [
                   Column(
                     children: [
-                      _TopBar(
+                      _TopBar(controller: c),
+                      Expanded(
+                        child: BoardView(controller: c, hub: hub),
+                      ),
+                      _BottomBar(
                         controller: c,
                         onUndo: _undo,
                         onHint: _hint,
+                        onDeal: _deal,
                         onNewGame: () => _openNewGame(),
                         onMenu: _openMenu,
                       ),
-                      Expanded(child: BoardView(controller: c, hub: hub)),
                     ],
                   ),
                   _Toast(controller: c),
@@ -327,18 +364,74 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
   }
 }
 
-/// 顶栏：左边模式/分数/步数/时间，右边撤销、提示、新游戏、菜单（左手模式对调）。
+/// 顶栏：模式、分数、步数、用时。
 class _TopBar extends StatelessWidget {
+  final GameController controller;
+  const _TopBar({required this.controller});
+
+  @override
+  Widget build(BuildContext context) {
+    final c = controller;
+    const textStyle = TextStyle(
+      color: Colors.white,
+      fontSize: 13,
+      fontWeight: FontWeight.w600,
+      height: 1.2,
+    );
+    final info = Padding(
+      padding: const EdgeInsets.only(left: 16, right: 8),
+      child: Column(
+        crossAxisAlignment: c.settings.leftHanded
+            ? CrossAxisAlignment.end
+            : CrossAxisAlignment.start,
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Text(
+            c.modeText,
+            style: textStyle.copyWith(fontSize: 14),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+          ValueListenableBuilder<int>(
+            valueListenable: c.elapsedMs,
+            // 窄屏时整体缩小，保证分数、步数、用时都能完整显示。
+            builder: (context, ms, _) => FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: c.settings.leftHanded
+                  ? Alignment.centerRight
+                  : Alignment.centerLeft,
+              child: Text(
+                '分数 ${c.game.score}  步数 ${c.game.moves}  用时 ${formatTime(ms)}',
+                style: textStyle.copyWith(
+                  color: Colors.white70,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+                maxLines: 1,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+    return SizedBox(height: 44, width: double.infinity, child: info);
+  }
+}
+
+/// 底部工具栏：撤销、提示、发牌、新游戏、菜单。
+/// 提示只在按下「提示」按钮时出现，不会自己弹出来。
+class _BottomBar extends StatelessWidget {
   final GameController controller;
   final VoidCallback onUndo;
   final VoidCallback onHint;
+  final VoidCallback onDeal;
   final VoidCallback onNewGame;
   final VoidCallback onMenu;
 
-  const _TopBar({
+  const _BottomBar({
     required this.controller,
     required this.onUndo,
     required this.onHint,
+    required this.onDeal,
     required this.onNewGame,
     required this.onMenu,
   });
@@ -346,65 +439,38 @@ class _TopBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = controller;
-    const textStyle = TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w600, height: 1.2);
-    final info = Expanded(
-      child: Padding(
-        padding: const EdgeInsets.only(left: 16, right: 8),
-        child: Column(
-          crossAxisAlignment: c.settings.leftHanded ? CrossAxisAlignment.end : CrossAxisAlignment.start,
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Text(c.modeText, style: textStyle.copyWith(fontSize: 14), maxLines: 1, overflow: TextOverflow.ellipsis),
-            ValueListenableBuilder<int>(
-              valueListenable: c.elapsedMs,
-              // 窄屏时整体缩小，保证分数、步数、用时都能完整显示。
-              builder: (context, ms, _) => FittedBox(
-                fit: BoxFit.scaleDown,
-                alignment: c.settings.leftHanded ? Alignment.centerRight : Alignment.centerLeft,
-                child: Text(
-                  '分数 ${c.game.score}  步数 ${c.game.moves}  用时 ${formatTime(ms)}',
-                  style: textStyle.copyWith(
-                    color: Colors.white70,
-                    fontFeatures: const [FontFeature.tabularFigures()],
-                  ),
-                  maxLines: 1,
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
     final undoLeft = c.undosLeft;
     final hintLeft = c.hintsLeft;
-    final buttons = Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        _BarButton(
-          icon: Icons.undo,
-          label: '撤销',
-          badge: undoLeft == null ? null : '$undoLeft',
-          enabled: c.canUndo,
-          onTap: onUndo,
-        ),
-        if (c.hintAvailable)
-          _BarButton(
-            icon: Icons.lightbulb_outline,
-            label: '提示',
-            badge: hintLeft == null ? null : '$hintLeft',
-            enabled: c.canHint || c.hint != null,
-            onTap: onHint,
-          ),
-        _BarButton(icon: Icons.add_box_outlined, label: '新游戏', onTap: onNewGame),
-        _BarButton(icon: Icons.menu, label: '菜单', onTap: onMenu),
-        const SizedBox(width: 4),
-      ],
-    );
-    return SizedBox(
-      height: 50,
-      child: Row(
-        children: c.settings.leftHanded ? [const SizedBox(width: 12), buttons, info] : [info, buttons],
+    final buttons = <Widget>[
+      _BarButton(
+        icon: Icons.undo,
+        label: '撤销',
+        badge: undoLeft == null ? null : '$undoLeft',
+        enabled: c.canUndo,
+        onTap: onUndo,
       ),
+      if (c.hintAvailable)
+        _BarButton(
+          icon: Icons.lightbulb_outline,
+          label: '提示',
+          badge: hintLeft == null ? null : '$hintLeft',
+          enabled: c.canHint || c.hint != null,
+          onTap: onHint,
+        ),
+      _BarButton(
+        icon: Icons.style_outlined,
+        label: '发牌',
+        badge: '${c.game.dealsLeft}',
+        enabled: c.game.dealsLeft > 0 && !c.game.isWon,
+        onTap: onDeal,
+      ),
+      _BarButton(icon: Icons.add_box_outlined, label: '新游戏', onTap: onNewGame),
+      _BarButton(icon: Icons.menu, label: '菜单', onTap: onMenu),
+    ];
+    return Container(
+      height: 58,
+      color: const Color(0x33000000),
+      child: Row(children: [for (final b in buttons) Expanded(child: b)]),
     );
   }
 }
@@ -415,7 +481,13 @@ class _BarButton extends StatelessWidget {
   final String? badge;
   final bool enabled;
   final VoidCallback onTap;
-  const _BarButton({required this.icon, required this.label, required this.onTap, this.badge, this.enabled = true});
+  const _BarButton({
+    required this.icon,
+    required this.label,
+    required this.onTap,
+    this.badge,
+    this.enabled = true,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -427,31 +499,48 @@ class _BarButton extends StatelessWidget {
       excludeSemantics: true,
       child: InkResponse(
         onTap: onTap,
-        radius: 26,
+        radius: 30,
         child: SizedBox(
-          width: kMinTouch + 2,
-          height: kMinTouch + 4,
+          height: 56,
           child: Stack(
             alignment: Alignment.center,
             children: [
               Column(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  Icon(icon, color: color, size: 22),
-                  Text(label, style: TextStyle(color: color, fontSize: 9.5, height: 1.1)),
+                  Icon(icon, color: color, size: 26),
+                  const SizedBox(height: 2),
+                  Text(
+                    label,
+                    style: TextStyle(color: color, fontSize: 12, height: 1.1),
+                  ),
                 ],
               ),
               if (badge != null)
                 Positioned(
-                  right: 4,
+                  left: 0,
+                  right: 0,
                   top: 2,
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
-                    decoration: BoxDecoration(
-                      color: enabled ? const Color(0xFFE0A526) : Colors.grey,
-                      borderRadius: BorderRadius.circular(8),
+                  child: Align(
+                    alignment: const Alignment(0.55, 0),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 4,
+                        vertical: 1,
+                      ),
+                      decoration: BoxDecoration(
+                        color: enabled ? const Color(0xFFE0A526) : Colors.grey,
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Text(
+                        badge!,
+                        style: const TextStyle(
+                          color: Colors.black,
+                          fontSize: 10,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
                     ),
-                    child: Text(badge!, style: const TextStyle(color: Colors.black, fontSize: 10, fontWeight: FontWeight.bold)),
                   ),
                 ),
             ],
@@ -511,8 +600,15 @@ class _ToastState extends State<_Toast> {
           child: Center(
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-              decoration: BoxDecoration(color: const Color(0xE6202020), borderRadius: BorderRadius.circular(20)),
-              child: Text(_text ?? '', style: const TextStyle(color: Colors.white, fontSize: 14), textAlign: TextAlign.center),
+              decoration: BoxDecoration(
+                color: const Color(0xE6202020),
+                borderRadius: BorderRadius.circular(20),
+              ),
+              child: Text(
+                _text ?? '',
+                style: const TextStyle(color: Colors.white, fontSize: 14),
+                textAlign: TextAlign.center,
+              ),
             ),
           ),
         ),

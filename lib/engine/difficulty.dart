@@ -59,7 +59,7 @@ enum Level {
   String get description {
     switch (this) {
       case Level.easy:
-        return '简单：牌局最容易，可走的牌会发光，空列时也能发牌';
+        return '简单：牌局最容易，空列时也能发牌';
       case Level.normal:
         return '普通：标准规则，撤销与提示不限';
       case Level.hard:

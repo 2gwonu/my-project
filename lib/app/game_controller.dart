@@ -187,8 +187,8 @@ class GameController extends ChangeNotifier {
 
   String get modeText => modeLabel(suitCount, level);
 
-  /// 简单等级里需要发光引导的牌。
-  Set<int> get glowIds => level.glowGuide && !game.isWon ? glowCardIds(game) : const {};
+  /// 简单等级里需要发光引导的牌（设置里打开「自动发光提示」才有）。
+  Set<int> get glowIds => level.glowGuide && settings.autoGlow && !game.isWon ? glowCardIds(game) : const {};
 
   // ───────────────────────── 开局 ─────────────────────────
 

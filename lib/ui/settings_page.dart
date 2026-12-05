@@ -54,6 +54,12 @@ class SettingsPage extends StatelessWidget {
                 onChanged: (v) => set((s) => s.tapToMove = v),
               ),
               SwitchListTile(
+                title: const Text('自动发光提示（仅简单等级）'),
+                subtitle: const Text('关闭时只有按「提示」按钮才会提示'),
+                value: s.autoGlow,
+                onChanged: (v) => set((s) => s.autoGlow = v),
+              ),
+              SwitchListTile(
                 title: const Text('拖动时放大牌'),
                 value: s.dragScale,
                 onChanged: (v) => set((s) => s.dragScale = v),
@@ -65,7 +71,7 @@ class SettingsPage extends StatelessWidget {
               ),
               SwitchListTile(
                 title: const Text('左手模式'),
-                subtitle: const Text('完成区和发牌堆对调，顶栏按钮靠左'),
+                subtitle: const Text('完成区和发牌堆对调'),
                 value: s.leftHanded,
                 onChanged: (v) => set((s) => s.leftHanded = v),
               ),
