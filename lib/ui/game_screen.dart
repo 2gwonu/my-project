@@ -323,7 +323,10 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
         return Scaffold(
           body: DecoratedBox(
             decoration: tableDecoration(c.settings.background),
+            // 底部不留安全区：工具栏背景一直延伸到屏幕底边（和 iOS 标签栏一样），
+            // 由工具栏自己在主屏幕指示条上方留出空间。
             child: SafeArea(
+              bottom: false,
               child: Stack(
                 children: [
                   Column(
@@ -467,15 +470,29 @@ class _BottomBar extends StatelessWidget {
       _BarButton(icon: Icons.add_box_outlined, label: '新游戏', onTap: onNewGame),
       _BarButton(icon: Icons.menu, label: '菜单', onTap: onMenu),
     ];
-    return Container(
-      height: 58,
-      color: const Color(0x33000000),
-      child: Row(children: [for (final b in buttons) Expanded(child: b)]),
+    // 按 iOS 标签栏的样式：按钮区 50pt 高，下面是主屏幕指示条的安全区，
+    // 背景一直铺到屏幕底边；顶部一条细分隔线。
+    final inset = MediaQuery.paddingOf(context).bottom;
+    return DecoratedBox(
+      decoration: const BoxDecoration(
+        color: Color(0x40000000),
+        border: Border(top: BorderSide(color: Color(0x26FFFFFF), width: 0.5)),
+      ),
+      child: Padding(
+        padding: EdgeInsets.only(bottom: inset),
+        child: SizedBox(
+          height: kBottomBarHeight,
+          child: Row(children: [for (final b in buttons) Expanded(child: b)]),
+        ),
+      ),
     );
   }
 }
 
-class _BarButton extends StatelessWidget {
+/// 底部工具栏按钮区的高度（不含主屏幕指示条的安全区）。
+const double kBottomBarHeight = 50;
+
+class _BarButton extends StatefulWidget {
   final IconData icon;
   final String label;
   final String? badge;
@@ -490,60 +507,91 @@ class _BarButton extends StatelessWidget {
   });
 
   @override
+  State<_BarButton> createState() => _BarButtonState();
+}
+
+class _BarButtonState extends State<_BarButton> {
+  bool _pressed = false;
+
+  void _setPressed(bool v) {
+    if (_pressed != v) setState(() => _pressed = v);
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final icon = widget.icon;
+    final label = widget.label;
+    final badge = widget.badge;
+    final enabled = widget.enabled;
+    final onTap = widget.onTap;
     final color = enabled ? Colors.white : Colors.white38;
     return Semantics(
       button: true,
       enabled: enabled,
       label: badge == null ? label : '$label，剩余 $badge 次',
       excludeSemantics: true,
-      child: InkResponse(
+      // 按下时变淡（iOS 的按压反馈），不用水波纹。
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTapDown: (_) => _setPressed(true),
+        onTapUp: (_) => _setPressed(false),
+        onTapCancel: () => _setPressed(false),
         onTap: onTap,
-        radius: 30,
-        child: SizedBox(
-          height: 56,
-          child: Stack(
-            alignment: Alignment.center,
-            children: [
-              Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Icon(icon, color: color, size: 26),
-                  const SizedBox(height: 2),
-                  Text(
-                    label,
-                    style: TextStyle(color: color, fontSize: 12, height: 1.1),
-                  ),
-                ],
-              ),
-              if (badge != null)
-                Positioned(
-                  left: 0,
-                  right: 0,
-                  top: 2,
-                  child: Align(
-                    alignment: const Alignment(0.55, 0),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 4,
-                        vertical: 1,
+        child: AnimatedOpacity(
+          opacity: _pressed ? 0.35 : 1,
+          duration: Duration(milliseconds: _pressed ? 0 : 150),
+          child: SizedBox(
+            height: kBottomBarHeight,
+            child: Stack(
+              alignment: Alignment.center,
+              children: [
+                Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(icon, color: color, size: 25),
+                    const SizedBox(height: 3),
+                    Text(
+                      label,
+                      style: TextStyle(
+                        color: color,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w500,
+                        height: 1.0,
                       ),
-                      decoration: BoxDecoration(
-                        color: enabled ? const Color(0xFFE0A526) : Colors.grey,
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: Text(
-                        badge!,
-                        style: const TextStyle(
-                          color: Colors.black,
-                          fontSize: 10,
-                          fontWeight: FontWeight.bold,
+                    ),
+                  ],
+                ),
+                if (badge != null)
+                  Positioned(
+                    left: 0,
+                    right: 0,
+                    top: 3,
+                    child: Align(
+                      alignment: const Alignment(0.42, 0),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 4,
+                          vertical: 1,
+                        ),
+                        decoration: BoxDecoration(
+                          color: enabled
+                              ? const Color(0xFFE0A526)
+                              : Colors.grey,
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Text(
+                          badge,
+                          style: const TextStyle(
+                            color: Colors.black,
+                            fontSize: 10,
+                            fontWeight: FontWeight.bold,
+                          ),
                         ),
                       ),
                     ),
                   ),
-                ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
@@ -592,7 +640,8 @@ class _ToastState extends State<_Toast> {
     return Positioned(
       left: 24,
       right: 24,
-      bottom: 90,
+      // 在底部工具栏上方一点。
+      bottom: kBottomBarHeight + MediaQuery.paddingOf(context).bottom + 20,
       child: IgnorePointer(
         child: AnimatedOpacity(
           opacity: _text == null ? 0 : 1,
