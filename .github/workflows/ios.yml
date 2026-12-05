@@ -140,8 +140,12 @@ jobs:
       - name: 加入原生液态玻璃工具栏（iOS 26+）
         run: |
           cp ios/Runner/AppDelegate.swift ios/Runner/AppDelegate.template.swift.bak
-          cp native/ios/AppDelegate.swift ios/Runner/AppDelegate.swift
           xcodebuild -version
+          if [ -f native/ios/AppDelegate.swift ]; then
+            cp native/ios/AppDelegate.swift ios/Runner/AppDelegate.swift
+          else
+            echo "::warning::找不到 native/ios/AppDelegate.swift，使用默认模板（Flutter 绘制的工具栏）。"
+          fi
 
       - name: 编译（flutter build ios --release --no-codesign）
         shell: bash

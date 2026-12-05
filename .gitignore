@@ -12,8 +12,8 @@ build/
 .vscode/
 
 # ios 文件夹由 GitHub Actions 里的 flutter create 生成，不放进仓库
-ios/
-android/
+/ios/
+/android/
 web/
 macos/
 linux/
