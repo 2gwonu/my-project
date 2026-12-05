@@ -96,7 +96,7 @@ class BoardLayout {
   }) {
     // 屏幕最左边缘留出边距，避免拖牌时触发系统的边缘手势。
     final availW = math.max(100.0, size.width - edgeLeft - edgeRight);
-    double gap = (availW * 0.012).clamp(2.0, 10.0);
+    double gap = (availW * 0.008).clamp(2.0, 8.0);
     double cardW = (availW - 11 * gap) / 10;
     double cardH = cardW * 1.4;
     final maxH = size.height * 0.22;

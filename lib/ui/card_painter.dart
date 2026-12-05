@@ -11,7 +11,6 @@ import 'package:material_ui/material_ui.dart';
 
 import '../app/settings.dart';
 import '../engine/card.dart';
-import 'glyphs.dart';
 
 /// 牌面外观选项。
 @immutable
@@ -28,11 +27,11 @@ class CardStyle {
   @override
   int get hashCode => Object.hash(fourColor, largeText, back);
 
-  /// 角标点数字号（约为牌宽的 33%，大字模式再放大 20%）。
-  double cornerFontSize(double cardWidth) => cardWidth * 0.33 * (largeText ? 1.2 : 1.0);
+  /// 角标点数的字高（大写字母高度，约为牌宽的 31%，大字模式再放大 15%）。
+  double cornerCapHeight(double cardWidth) => cardWidth * 0.31 * (largeText ? 1.15 : 1.0);
 
-  /// 正面牌最少要露出的高度：刚好看清角上的点数。
-  double minVisibleStrip(double cardWidth) => cardWidth * 0.06 + cornerFontSize(cardWidth) * 0.82;
+  /// 正面牌最少要露出的高度：完整露出角上的点数，下面再留一点空。
+  double minVisibleStrip(double cardWidth) => cardWidth * 0.07 + cornerCapHeight(cardWidth) + cardWidth * 0.08;
 }
 
 /// 花色颜色：黑桃/梅花深黑，红心/方块正红；四色牌面时梅花绿、方块蓝。
@@ -113,6 +112,49 @@ void drawSuit(Canvas canvas, int suit, Rect rect, Color color) {
   canvas.drawPath(unit.transform(m), Paint()..color = color..isAntiAlias = true);
 }
 
+/// 系统粗体数字的大写字母高度约为字号的 0.71。
+const double _capRatio = 0.71;
+
+/// 点数字体；为空时用系统字体。只在测试截图时设置。
+@visibleForTesting
+String? debugRankFontFamily;
+
+/// 排好版的点数文字（按 文字/字高/颜色 缓存，避免每次重绘都重新排版）。
+final Map<(String, int, int), TextPainter> _rankCache = {};
+
+TextPainter _rankPainter(String text, double capH, Color color) {
+  final key = (text, (capH * 100).round(), color.toARGB32());
+  return _rankCache.putIfAbsent(key, () {
+    if (_rankCache.length > 400) _rankCache.clear();
+    final fontSize = capH / _capRatio;
+    return TextPainter(
+      text: TextSpan(
+        text: text,
+        style: TextStyle(
+          fontSize: fontSize,
+          fontFamily: debugRankFontFamily,
+          fontWeight: FontWeight.w700,
+          color: color,
+          height: 1.0,
+          // 「10」两个数字靠紧一点，和单个字母宽度更接近。
+          letterSpacing: text.length > 1 ? -fontSize * 0.06 : 0,
+        ),
+      ),
+      textDirection: TextDirection.ltr,
+      maxLines: 1,
+    )..layout();
+  });
+}
+
+/// 用系统字体画点数，[capTopLeft] 是大写字母顶端的左上角，[capH] 是字高。
+/// 返回文字宽度。
+double _drawRankText(Canvas canvas, String text, Offset capTopLeft, double capH, Color color) {
+  final tp = _rankPainter(text, capH, color);
+  final baseline = tp.computeDistanceToActualBaseline(TextBaseline.alphabetic);
+  tp.paint(canvas, Offset(capTopLeft.dx, capTopLeft.dy + capH - baseline));
+  return tp.width;
+}
+
 /// 牌的圆角半径：约为牌宽的 10%。
 double cardRadius(double w) => w * 0.1;
 
@@ -138,26 +180,27 @@ class CardFacePainter extends CustomPainter {
     );
 
     final color = suitColor(suit, style.fourColor);
-    // 左上角：点数 + 花色并排一行（点数用矢量字形，不依赖系统字体）。
+    // 左上角：点数 + 花色并排一行。点数用系统字体（iPhone 上是苹方/SF），
+    // 小字号下也清晰锐利。
     final label = rankLabel(rank);
-    double capH = style.cornerFontSize(w) * 0.8; // 字高
-    final x0 = w * 0.07;
-    final y0 = w * 0.06;
+    double capH = style.cornerCapHeight(w);
+    final x0 = w * 0.06;
+    final y0 = w * 0.07;
     // 「10」较宽：放不下时按比例缩小一点，保证点数和花色在一行里。
-    double need = measureRank(label, capH) + w * 0.04 + capH * 0.95;
-    final avail = w - x0 * 2;
+    final gapX = w * 0.03;
+    final need = _rankPainter(label, capH, color).width + gapX + capH * 0.9;
+    final avail = w - x0 * 1.6;
     if (need > avail) capH *= avail / need;
-    final labelW = drawRank(canvas, label, Offset(x0, y0), capH, color);
-    final sSize = capH * 1.0;
-    drawSuit(canvas, suit, Rect.fromLTWH(x0 + labelW + w * 0.04, y0, sSize * 0.9, sSize), color);
+    final labelW = _drawRankText(canvas, label, Offset(x0, y0), capH, color);
+    drawSuit(canvas, suit, Rect.fromLTWH(x0 + labelW + gapX, y0, capH * 0.9, capH), color);
 
     // 中间：数字牌一个大花色，J/Q/K 大字母 + 花色。
     final cx = w / 2;
     final cy = h * 0.6;
     if (rank >= 11) {
       final bigH = w * 0.36;
-      final bigW = measureRank(label, bigH);
-      drawRank(canvas, label, Offset(cx - bigW / 2, cy - bigH * 0.75), bigH, color);
+      final bigW = _rankPainter(label, bigH, color).width;
+      _drawRankText(canvas, label, Offset(cx - bigW / 2, cy - bigH * 0.75), bigH, color);
       final s = w * 0.2;
       drawSuit(canvas, suit, Rect.fromCenter(center: Offset(cx, cy + w * 0.3), width: s * 0.9, height: s), color);
     } else {
