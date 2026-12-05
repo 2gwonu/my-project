@@ -5,6 +5,8 @@
 /// 叠在一起只露一条时也能看清。
 library;
 
+import 'dart:typed_data';
+
 import 'package:flutter/painting.dart';
 
 /// 字形宽度（以字高为 1）。
@@ -126,12 +128,17 @@ double drawRank(Canvas canvas, String text, Offset topLeft, double height, Color
   final y = topLeft.dy + stroke / 2;
   for (int i = 0; i < text.length; i++) {
     final ch = text[i];
-    final path = _cache.putIfAbsent(ch, () => _glyph(ch));
-    canvas.save();
-    canvas.translate(x, y);
-    canvas.scale(inner, inner);
-    canvas.drawPath(path, paint..strokeWidth = stroke / inner);
-    canvas.restore();
+    final unit = _cache.putIfAbsent(ch, () => _glyph(ch));
+    // 换算成实际像素坐标再画（不用 canvas.scale 放大），
+    // 否则 iOS 的 Impeller 会按单位坐标细分曲线和圆头，放大后变成锯齿/马赛克。
+    final m = Float64List(16)
+      ..[0] = inner
+      ..[5] = inner
+      ..[10] = 1
+      ..[12] = x
+      ..[13] = y
+      ..[15] = 1;
+    canvas.drawPath(unit.transform(m), paint);
     x += glyphWidth(ch) * inner;
     if (i < text.length - 1) x += _spacing * inner;
   }

@@ -5,6 +5,7 @@
 library;
 
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:material_ui/material_ui.dart';
 
@@ -96,13 +97,20 @@ Path suitPath(int suit) {
 final Map<int, Path> _suitPathCache = {};
 
 /// 在 [rect] 里画一个花色符号。
+///
+/// 先把单位大小的路径换算成实际像素坐标再画，不用 canvas.scale 放大：
+/// iOS 的 Impeller 渲染器按画布坐标细分曲线，把很小的路径放大几十倍后
+/// 边缘会变成锯齿/马赛克。
 void drawSuit(Canvas canvas, int suit, Rect rect, Color color) {
-  final path = _suitPathCache.putIfAbsent(suit, () => suitPath(suit));
-  canvas.save();
-  canvas.translate(rect.left, rect.top);
-  canvas.scale(rect.width, rect.height);
-  canvas.drawPath(path, Paint()..color = color..isAntiAlias = true);
-  canvas.restore();
+  final unit = _suitPathCache.putIfAbsent(suit, () => suitPath(suit));
+  final m = Float64List(16)
+    ..[0] = rect.width
+    ..[5] = rect.height
+    ..[10] = 1
+    ..[12] = rect.left
+    ..[13] = rect.top
+    ..[15] = 1;
+  canvas.drawPath(unit.transform(m), Paint()..color = color..isAntiAlias = true);
 }
 
 /// 牌的圆角半径：约为牌宽的 10%。

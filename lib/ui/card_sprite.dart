@@ -272,10 +272,15 @@ class CardSpriteState extends State<CardSprite> with TickerProviderStateMixin {
         }
         final dragging = drag != null;
         final scale = dragging && widget.dragScale && !widget.reduceMotion ? 1.05 : 1.0;
-        final m = Matrix4.identity()
-          ..translateByDouble(offset.dx + w / 2, offset.dy + h / 2, 0, 1)
-          ..setEntry(3, 2, 0.0015)
-          ..rotateY(angle)
+        // 只有翻牌途中才用 3D 透视；平时只做平移/缩放，
+        // 避免带透视的变换让牌面被当作贴图缩放，看起来发虚。
+        final m = Matrix4.identity()..translateByDouble(offset.dx + w / 2, offset.dy + h / 2, 0, 1);
+        if (angle != 0) {
+          m
+            ..setEntry(3, 2, 0.0015)
+            ..rotateY(angle);
+        }
+        m
           ..scaleByDouble(scale, scale, 1, 1)
           ..translateByDouble(-w / 2, -h / 2, 0, 1);
         Widget child = showFace ? face : back;
