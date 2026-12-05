@@ -137,8 +137,29 @@ jobs:
           echo "---- Info.plist ----"
           plutil -p $PLIST
 
+      - name: 加入原生液态玻璃工具栏（iOS 26+）
+        run: |
+          cp ios/Runner/AppDelegate.swift ios/Runner/AppDelegate.template.swift.bak
+          cp native/ios/AppDelegate.swift ios/Runner/AppDelegate.swift
+          xcodebuild -version
+
       - name: 编译（flutter build ios --release --no-codesign）
-        run: flutter build ios --release --no-codesign
+        shell: bash
+        run: |
+          if flutter build ios --release --no-codesign 2>&1 | tee build-native.log; [ "${PIPESTATUS[0]}" -eq 0 ]; then
+            echo "原生液态玻璃工具栏：已编译进去" >> "$GITHUB_STEP_SUMMARY"
+          else
+            # 原生部分编译失败时退回默认模板，保证仍然能出 ipa（使用 Flutter 自己画的玻璃工具栏）。
+            echo "::warning::原生液态玻璃工具栏编译失败，已退回 Flutter 绘制的工具栏。错误见下方日志。"
+            {
+              echo "## ⚠️ 原生液态玻璃工具栏编译失败（已退回 Flutter 绘制的工具栏，ipa 照常生成）"
+              echo '```'
+              grep -E "error:|AppDelegate.swift" build-native.log | head -40
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            cp ios/Runner/AppDelegate.template.swift.bak ios/Runner/AppDelegate.swift
+            flutter build ios --release --no-codesign
+          fi
 
       - name: 打包 .ipa
         run: |

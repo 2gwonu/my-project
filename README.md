@@ -73,6 +73,7 @@
 | **生成 ios 文件夹** / **设置 App 名称** | 整个步骤的日志 |
 | **编译（flutter build ios）** | 从第一个出现 `Error` 或 `error:` 的地方开始往下 50 行；如果有 `Xcode build done` / `Failed to build iOS app`，连同它上面 80 行一起发 |
 | **打包 .ipa** | 整个步骤的日志 |
+| 运行页面 Summary 里出现「原生液态玻璃工具栏编译失败」 | 不影响出包（已自动退回 Flutter 绘制的工具栏）。想修复的话，发 Summary 里那段 `error:` 内容 |
 
 另外请同时告诉我：日志开头 **Setup Flutter**（subosito/flutter-action）步骤里显示的 Flutter 版本号。
 
@@ -113,6 +114,8 @@ lib/
   app/           连接规则与界面：控制器、设置、统计、局号池、震动与音效
   ui/            界面：牌桌、触控、动画、各页面
   main.dart
+native/ios/
+  AppDelegate.swift    iOS 26+ 原生液态玻璃底部工具栏（编译时复制进 ios/Runner）
 tool/
   generate_deals.dart  编译前筛选局号，生成 assets/deals.json
   generate_assets.dart 生成图标（assets/icon/icon.png）和音效（assets/sounds/*.wav）

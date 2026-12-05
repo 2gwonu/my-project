@@ -9,11 +9,14 @@ import 'app/deal_pool.dart';
 import 'app/feedback.dart';
 import 'app/game_controller.dart';
 import 'ui/game_screen.dart';
+import 'ui/native_glass_bar.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   // 隐藏状态栏，全屏显示。
   await SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual, overlays: []);
+  // iOS 26+ 使用苹果原生的液态玻璃底部工具栏。
+  await NativeGlassBar.init();
   final prefs = await SharedPreferences.getInstance();
   String dealsJson;
   try {

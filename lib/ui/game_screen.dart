@@ -14,6 +14,7 @@ import '../engine/difficulty.dart';
 import 'board_view.dart';
 import 'card_sprite.dart';
 import 'help_page.dart';
+import 'native_glass_bar.dart';
 import 'new_game_dialog.dart';
 import 'settings_page.dart';
 import 'stats_page.dart';
@@ -356,6 +357,7 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
                       onDeal: _deal,
                       onNewGame: () => _openNewGame(),
                       onMenu: _openMenu,
+                      covered: _celebrating,
                     ),
                   ),
                   _Toast(controller: c),
@@ -443,6 +445,9 @@ class _BottomBar extends StatelessWidget {
   final VoidCallback onNewGame;
   final VoidCallback onMenu;
 
+  /// 被庆祝动画等盖住时为 true（原生工具栏需要主动隐藏）。
+  final bool covered;
+
   const _BottomBar({
     required this.controller,
     required this.onUndo,
@@ -450,6 +455,7 @@ class _BottomBar extends StatelessWidget {
     required this.onDeal,
     required this.onNewGame,
     required this.onMenu,
+    this.covered = false,
   });
 
   @override
@@ -457,31 +463,82 @@ class _BottomBar extends StatelessWidget {
     final c = controller;
     final undoLeft = c.undosLeft;
     final hintLeft = c.hintsLeft;
-    final buttons = <Widget>[
-      _BarButton(
-        icon: Icons.undo,
-        label: '撤销',
-        badge: undoLeft == null ? null : '$undoLeft',
-        enabled: c.canUndo,
-        onTap: onUndo,
+    // (按钮数据, Material 图标, 点击回调)
+    final specs = <(GlassBarItem, IconData, VoidCallback)>[
+      (
+        GlassBarItem(
+          id: 'undo',
+          title: '撤销',
+          symbol: 'arrow.uturn.backward',
+          enabled: c.canUndo,
+          badge: undoLeft == null ? null : '$undoLeft',
+        ),
+        Icons.undo,
+        onUndo,
       ),
       if (c.hintAvailable)
-        _BarButton(
-          icon: Icons.lightbulb_outline,
-          label: '提示',
-          badge: hintLeft == null ? null : '$hintLeft',
-          enabled: c.canHint || c.hint != null,
-          onTap: onHint,
+        (
+          GlassBarItem(
+            id: 'hint',
+            title: '提示',
+            symbol: 'lightbulb',
+            enabled: c.canHint || c.hint != null,
+            badge: hintLeft == null ? null : '$hintLeft',
+          ),
+          Icons.lightbulb_outline,
+          onHint,
         ),
-      _BarButton(
-        icon: Icons.style_outlined,
-        label: '发牌',
-        badge: '${c.game.dealsLeft}',
-        enabled: c.game.dealsLeft > 0 && !c.game.isWon,
-        onTap: onDeal,
+      (
+        GlassBarItem(
+          id: 'deal',
+          title: '发牌',
+          symbol: 'rectangle.stack',
+          enabled: c.game.dealsLeft > 0 && !c.game.isWon,
+          badge: '${c.game.dealsLeft}',
+        ),
+        Icons.style_outlined,
+        onDeal,
       ),
-      _BarButton(icon: Icons.add_box_outlined, label: '新游戏', onTap: onNewGame),
-      _BarButton(icon: Icons.menu, label: '菜单', onTap: onMenu),
+      (
+        const GlassBarItem(id: 'new', title: '新游戏', symbol: 'plus.square'),
+        Icons.add_box_outlined,
+        onNewGame,
+      ),
+      (
+        const GlassBarItem(
+          id: 'menu',
+          title: '菜单',
+          symbol: 'line.3.horizontal',
+        ),
+        Icons.menu,
+        onMenu,
+      ),
+    ];
+
+    if (NativeGlassBar.supported) {
+      // iOS 26+：苹果原生液态玻璃。这里只占位，并把位置和状态告诉原生工具栏。
+      final callbacks = {for (final s in specs) s.$1.id: s.$3};
+      NativeGlassBar.onTap = (id) => callbacks[id]?.call();
+      // 弹出对话框、菜单、设置页时，原生工具栏要隐藏（否则会盖在它们上面）。
+      final visible = !covered && (ModalRoute.of(context)?.isCurrent ?? true);
+      return Padding(
+        padding: EdgeInsets.fromLTRB(14, 0, 14, bottomBarGap(context)),
+        child: _NativeBarSlot(
+          items: [for (final s in specs) s.$1],
+          visible: visible,
+        ),
+      );
+    }
+
+    final buttons = <Widget>[
+      for (final (item, icon, onTap) in specs)
+        _BarButton(
+          icon: icon,
+          label: item.title,
+          badge: item.badge,
+          enabled: item.enabled,
+          onTap: onTap,
+        ),
     ];
     // 「液态玻璃」风格（参考 iOS 26 的悬浮标签栏）：
     // 圆角胶囊悬浮在牌桌上，背后的内容被模糊并提高饱和度，
@@ -533,6 +590,43 @@ class _BottomBar extends StatelessWidget {
         ),
       ),
     );
+  }
+}
+
+/// 原生工具栏的占位：布局完成后把自己在屏幕上的位置发给原生工具栏。
+class _NativeBarSlot extends StatefulWidget {
+  final List<GlassBarItem> items;
+  final bool visible;
+  const _NativeBarSlot({required this.items, required this.visible});
+
+  @override
+  State<_NativeBarSlot> createState() => _NativeBarSlotState();
+}
+
+class _NativeBarSlotState extends State<_NativeBarSlot> {
+  @override
+  void dispose() {
+    NativeGlassBar.hide();
+    super.dispose();
+  }
+
+  void _send() {
+    if (!mounted) return;
+    final box = context.findRenderObject() as RenderBox?;
+    if (box == null || !box.hasSize) return;
+    final frame = box.localToGlobal(Offset.zero) & box.size;
+    NativeGlassBar.update(
+      visible: widget.visible,
+      frame: frame,
+      items: widget.items,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    // 每次重建（状态变化、屏幕旋转）后都同步一次；内容没变时不会重复发送。
+    WidgetsBinding.instance.addPostFrameCallback((_) => _send());
+    return const SizedBox(height: kBottomBarHeight, width: double.infinity);
   }
 }
 
