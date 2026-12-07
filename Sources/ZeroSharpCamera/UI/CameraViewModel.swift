@@ -24,6 +24,19 @@ final class CameraViewModel: ObservableObject {
     @Published private(set) var zoom: CGFloat = 1
     /// 换镜头期间又要求了别的镜头：换完再接着换
     private var pendingLens: LensKind?
+
+    // MARK: 省电：看不见的东西不算
+    /// 风格抽屉打开（才渲染风格缩略图）
+    var thumbnailsWanted = false { didSet { if thumbnailsWanted != oldValue { pushPreviewState() } } }
+    /// 取景框被设置页挡住（暂停取景处理）
+    var previewPaused = false { didSet { if previewPaused != oldValue { pushPreviewState() } } }
+    /// 照片查看器打开：相机整个停掉（和系统相机一样），关掉后再启动
+    var viewerOpen = false {
+        didSet {
+            guard viewerOpen != oldValue, started, phase == .ready || phase == .preparing else { return }
+            if viewerOpen { camera.stop() } else { camera.start() }
+        }
+    }
     @Published var lensSwitching = false
     @Published var biasRange: ClosedRange<Float> = -2...2
     @Published var exposureBias: Float = 0 {
@@ -199,7 +212,7 @@ final class CameraViewModel: ObservableObject {
     func scenePhaseChanged(_ phase: ScenePhase) {
         guard started, self.phase == .ready || self.phase == .preparing else { return }
         switch phase {
-        case .active: camera.start()
+        case .active: if !viewerOpen { camera.start() }
         case .background: camera.stop()
         default: break
         }
@@ -393,7 +406,10 @@ final class CameraViewModel: ObservableObject {
             wbStrength: Float(settings.wbStrength),
             wbFixed: wbFixed,
             grainEnabled: settings.previewGrain,
-            calibration: settings.previewCalibration ? calibrationStore.curve(for: currentLens.calibrationKey) : nil
+            calibration: settings.previewCalibration ? calibrationStore.curve(for: currentLens.calibrationKey) : nil,
+            showHistogram: settings.showHistogram,
+            wantsThumbnails: thumbnailsWanted,
+            paused: previewPaused
         )
         camera.preview.update(state)
     }

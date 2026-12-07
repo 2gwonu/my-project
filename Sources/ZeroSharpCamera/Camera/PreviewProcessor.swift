@@ -13,6 +13,12 @@ struct PreviewState {
     var wbFixed: SIMD3<Float>? = nil
     var grainEnabled = true
     var calibration: CalibrationCurve? = nil
+    /// 显示直方图（不显示就不计算）
+    var showHistogram = true
+    /// 风格抽屉打开着（只有这时才渲染风格缩略图）
+    var wantsThumbnails = false
+    /// 取景框被完全挡住（设置页）：暂停处理
+    var paused = false
 }
 
 /// 视频线程与显示线程之间交换“最新一帧”的信箱
@@ -25,12 +31,22 @@ final class FrameMailbox {
     private let lock = NSLock()
     private var image: CIImage?
     private var version = 0
+    private var onNewFrame: (() -> Void)?
+
+    /// 有新帧时通知显示层（显示层按需绘制，不空转）
+    func setOnNewFrame(_ handler: (() -> Void)?) {
+        lock.lock()
+        onNewFrame = handler
+        lock.unlock()
+    }
 
     func put(_ newImage: CIImage) {
         lock.lock()
         image = newImage
         version &+= 1
+        let notify = onNewFrame
         lock.unlock()
+        notify?()
     }
 
     func latest() -> Frame? {
@@ -55,6 +71,8 @@ final class PreviewProcessor {
     let mailbox = FrameMailbox()
 
     private let pipeline = ImagePipeline()
+    /// 分析小图用的处理链（独立实例）
+    private let analysisPipeline = ImagePipeline()
     private let lock = NSLock()
     private var state = PreviewState()
     private var needsEVReset = false
@@ -107,6 +125,8 @@ final class PreviewProcessor {
         needsEVReset = false
         lock.unlock()
         if reset { hasEV = false }
+        // 取景框被设置页完全挡住时不处理（相机仍在运行，回来时立刻有画面）
+        if st.paused { return }
 
         frameIndex &+= 1
 
@@ -117,24 +137,31 @@ final class PreviewProcessor {
         let extent = img.extent
 
         // 反推近似场景线性数据
-        let ref = ToneCurve.previewReference
-        var scene = img
-        if let k = KernelLibrary.kernels,
-           let s = k.unrender.apply(extent: extent, arguments: [img, ref.c, ref.S, ref.G]) {
-            scene = s
-        }
+        let scene = unrender(img, extent: extent)
 
-        // 自动亮度（与成片同一算法），时间上平滑，避免闪烁
-        let autoWB = st.wbFixed == nil && st.wbStrength > 0.001
-        if (st.autoBrightness || autoWB) && (frameIndex % 4 == 0 || !hasEV) {
-            if let samples = Readback.rgbaFloat(scene, maxSide: 96, context: context) {
+        // ── 分析分支（约 5 次/秒，专业相机的常见做法）──
+        // 先在视频图上缩小到 240 像素（只是采样），再反推场景线性、读回一张小图：
+        // 自动亮度、自动白平衡、取景校准统计、直方图、风格缩略图全部用这一张小图，
+        // 不再为了统计把整条处理链在全分辨率上额外渲染。
+        var analysis: (image: CIImage, values: [Float])?
+        if frameIndex % 6 == 0 || !hasEV {
+            let d = Readback.downscaled(img, maxSide: Self.analysisSize)
+            let smallScene = unrender(d.image, extent: CGRect(x: 0, y: 0, width: d.width, height: d.height))
+            if let samples = Readback.rgbaFloat(smallScene, maxSide: Self.analysisSize, context: context) {
+                let data = samples.values.withUnsafeBufferPointer { Data(buffer: $0) }
+                let source = CIImage(bitmapData: data, bytesPerRow: samples.width * 16,
+                                     size: CGSize(width: samples.width, height: samples.height),
+                                     format: .RGBAf, colorSpace: ColorSpaces.linearP3)
+                analysis = (source, samples.values)
+
+                // 自动亮度（与成片同一算法），时间上平滑，避免闪烁
                 if st.autoBrightness,
                    let ev = AutoExposure.compute(rgba: samples.values, whiteLevel: ToneCurve.previewWhiteLevel,
                                                  contrast: ToneCurve.contrastExponent(st.look.contrast)) {
                     smoothedEV = hasEV ? smoothedEV + 0.3 * (ev - smoothedEV) : ev
                 }
                 // 自动白平衡校正（与成片同一算法），时间平滑得比亮度更慢，移动镜头时颜色不会忽闪
-                if autoWB {
+                if st.wbFixed == nil && st.wbStrength > 0.001 {
                     let wb = AutoWhiteBalance.compute(rgba: samples.values, whiteLevel: ToneCurve.previewWhiteLevel,
                                                       strength: st.wbStrength)
                     smoothedWB = hasEV ? smoothedWB + 0.18 * (wb - smoothedWB) : wb
@@ -160,35 +187,49 @@ final class PreviewProcessor {
                                     dither: true,
                                     calibration: st.calibration,
                                     wbGains: smoothedWB)
+        // 取景画面只是一份“处理配方”，真正的 GPU 渲染只在显示时做一次
         let out = pipeline.process(scene: scene, look: st.look, frame: frame)
         mailbox.put(out.image)
 
-        // 统计（约 5 次/秒）：校准用的“未校准取景帧”，以及显示用的直方图
-        if frameIndex % 6 == 0 {
-            if let pre = Readback.rgba8(out.statsImage, maxSide: 128, context: context, colorSpace: ColorSpaces.sRGB) {
-                let s = ImageStats.compute(rgba8: pre.bytes)
-                lock.lock()
-                latestStats = s
-                lock.unlock()
-            }
-            if let onHistogram,
-               let post = Readback.rgba8(out.image, maxSide: 128, context: context, colorSpace: ColorSpaces.sRGB) {
-                onHistogram(ImageStats.compute(rgba8: post.bytes).displayBins(64))
-            }
+        guard let analysis else { return }
+        // 小图走同一条处理链（不加颗粒、不抖动）：校准统计 + 直方图
+        var small = frame
+        small.grainEnabled = false
+        small.dither = false
+        let so = analysisPipeline.process(scene: analysis.image, look: st.look, frame: small)
+        if let pre = Readback.rgba8(so.statsImage, maxSide: Self.analysisSize, context: context,
+                                    colorSpace: ColorSpaces.sRGB) {
+            let s = ImageStats.compute(rgba8: pre.bytes)
+            lock.lock()
+            latestStats = s
+            lock.unlock()
+        }
+        if st.showHistogram, let onHistogram,
+           let post = Readback.rgba8(so.image, maxSide: Self.analysisSize, context: context,
+                                     colorSpace: ColorSpaces.sRGB) {
+            onHistogram(ImageStats.compute(rgba8: post.bytes).displayBins(64))
         }
 
-        // 风格列表的实时小预览（约 2 次/秒）：把小尺寸场景数据拷贝出来，交给缩略图渲染器
-        if frameIndex % 15 == 0, let cb = onThumbnailSource,
-           let tiny = Readback.rgbaFloat(scene, maxSide: 220, context: context) {
-            let data = tiny.values.withUnsafeBufferPointer { Data(buffer: $0) }
-            let source = CIImage(bitmapData: data, bytesPerRow: tiny.width * 16,
-                                 size: CGSize(width: tiny.width, height: tiny.height),
-                                 format: .RGBAf, colorSpace: ColorSpaces.linearP3)
+        // 风格缩略图：只在风格抽屉打开时更新（约 1 次/秒）
+        if st.wantsThumbnails, frameIndex % 30 == 0, let cb = onThumbnailSource {
             var f = frame
             f.grainEnabled = false
             f.dither = false
-            cb(source, f)
+            f.calibration = nil
+            cb(analysis.image, f)
         }
+    }
+
+    /// 分析小图的长边像素
+    static let analysisSize: CGFloat = 240
+
+    private func unrender(_ img: CIImage, extent: CGRect) -> CIImage {
+        let ref = ToneCurve.previewReference
+        if let k = KernelLibrary.kernels,
+           let s = k.unrender.apply(extent: extent, arguments: [img, ref.c, ref.S, ref.G]) {
+            return s
+        }
+        return img
     }
 }
 

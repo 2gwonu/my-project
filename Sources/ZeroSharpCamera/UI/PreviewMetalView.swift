@@ -19,8 +19,8 @@ struct PreviewMetalView: UIViewRepresentable {
         view.isOpaque = true
         view.backgroundColor = .black
         view.clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
-        view.preferredFramesPerSecond = 60
-        view.isPaused = false
+        // 按需绘制（苹果文档里的“显式绘制”模式）：相机来一帧才画一帧，不再每秒空转 60 次
+        view.isPaused = true
         view.enableSetNeedsDisplay = false
         view.autoResizeDrawable = true
         view.contentMode = .scaleAspectFit
@@ -29,10 +29,15 @@ struct PreviewMetalView: UIViewRepresentable {
             layer.wantsExtendedDynamicRangeContent = false
         }
         view.delegate = context.coordinator
+        context.coordinator.attach(view)
         return view
     }
 
     func updateUIView(_ uiView: MTKView, context: Context) {}
+
+    static func dismantleUIView(_ uiView: MTKView, coordinator: PreviewRenderer) {
+        coordinator.detach()
+    }
 }
 
 final class PreviewRenderer: NSObject, MTKViewDelegate {
@@ -40,6 +45,10 @@ final class PreviewRenderer: NSObject, MTKViewDelegate {
     private let ciContext: CIContext
     private let commandQueue: MTLCommandQueue?
     private var lastVersion = -1
+    private weak var view: MTKView?
+    /// 已经排了一次绘制还没执行（合并多帧通知，避免主线程排队）
+    private let pendingLock = NSLock()
+    private var drawPending = false
 
     init(mailbox: FrameMailbox, ciContext: CIContext) {
         self.mailbox = mailbox
@@ -48,8 +57,36 @@ final class PreviewRenderer: NSObject, MTKViewDelegate {
         super.init()
     }
 
+    func attach(_ view: MTKView) {
+        self.view = view
+        mailbox.setOnNewFrame { [weak self] in self?.requestDraw() }
+        requestDraw()
+    }
+
+    func detach() {
+        mailbox.setOnNewFrame(nil)
+    }
+
+    private func requestDraw() {
+        pendingLock.lock()
+        if drawPending {
+            pendingLock.unlock()
+            return
+        }
+        drawPending = true
+        pendingLock.unlock()
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.pendingLock.lock()
+            self.drawPending = false
+            self.pendingLock.unlock()
+            self.view?.draw()
+        }
+    }
+
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
         lastVersion = -1
+        requestDraw()
     }
 
     func draw(in view: MTKView) {

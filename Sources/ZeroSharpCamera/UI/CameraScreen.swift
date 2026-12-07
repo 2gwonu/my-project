@@ -44,11 +44,18 @@ struct CameraScreen: View {
         .sheet(isPresented: $showSettings) {
             SettingsView(model: model, settings: settings)
                 .preferredColorScheme(.dark)
+                // 设置页挡住取景框时暂停取景处理（相机不停，关掉设置立刻有画面）
+                .onAppear { model.previewPaused = true }
+                .onDisappear { model.previewPaused = false }
         }
         .fullScreenCover(isPresented: $showViewer) {
             PhotoViewerView(model: model)
                 .preferredColorScheme(.dark)
         }
+        // 看照片时相机整个停掉（省电、不发热），回来再启动
+        .onChange(of: showViewer) { _, open in model.viewerOpen = open }
+        // 风格缩略图只在抽屉打开时渲染
+        .onChange(of: showStyles) { _, open in model.thumbnailsWanted = open }
     }
 
     // MARK: - 主界面

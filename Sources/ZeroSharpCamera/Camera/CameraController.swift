@@ -40,6 +40,8 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     /// 跟着当前镜头的 KVO（白平衡增益、系统压力），换镜头时重建
     private var deviceObservations: [NSKeyValueObservation] = []
     private var pressureLevel: AVCaptureDevice.SystemPressureState.Level = .nominal
+    private let wbReportLock = NSLock()
+    private var lastReportedKelvin: Float = -1000
     /// 快门就绪状态（iOS 17 的 AVCapturePhotoOutputReadinessCoordinator，苹果推荐的快门按钮管理方式）
     private lazy var readiness: AVCapturePhotoOutputReadinessCoordinator = {
         let c = AVCapturePhotoOutputReadinessCoordinator(photoOutput: photoOutput)
@@ -112,7 +114,11 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         }
         session.addOutput(photoOutput)
 
-        videoOutput.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_32BGRA)]
+        // 取景流用相机原生的 YUV 4:2:0（苹果示例的默认做法）：比 BGRA 少一次颜色转换、内存带宽减半。
+        // Core Image 会按缓冲区自带的矩阵转换成 RGB，画面和以前一样。不支持时退回 BGRA。
+        let yuv = kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+        let pixelFormat = videoOutput.availableVideoPixelFormatTypes.contains(yuv) ? yuv : kCVPixelFormatType_32BGRA
+        videoOutput.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: Int(pixelFormat)]
         videoOutput.alwaysDiscardsLateVideoFrames = true
         // 取景只需要屏幕大小的画面（省电、保证 30fps）。
         // 注意顺序：必须先关掉“自动决定缓冲区尺寸”，才能设置 deliversPreviewSizedOutputBuffers，否则系统直接抛异常闪退。
@@ -551,7 +557,13 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         deviceObservations.append(device.observe(\.deviceWhiteBalanceGains, options: [.initial, .new]) { [weak self] dev, _ in
             guard let self, let cb = self.onWhiteBalanceInfo else { return }
             let tt = dev.currentTemperatureAndTint
-            if tt.temperature.isFinite && tt.tint.isFinite { cb(tt.temperature, tt.tint) }
+            guard tt.temperature.isFinite && tt.tint.isFinite else { return }
+            // 增益每帧都可能微调：色温变化超过 25K 才通知界面，避免主线程被频繁唤醒
+            self.wbReportLock.lock()
+            let changed = abs(tt.temperature - self.lastReportedKelvin) >= 25
+            if changed { self.lastReportedKelvin = tt.temperature }
+            self.wbReportLock.unlock()
+            if changed { cb(tt.temperature, tt.tint) }
         })
         deviceObservations.append(device.observe(\.systemPressureState, options: [.initial, .new]) { [weak self] dev, _ in
             guard let self else { return }

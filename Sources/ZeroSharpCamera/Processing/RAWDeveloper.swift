@@ -84,14 +84,17 @@ final class RAWDeveloper {
         var wbGains = settings.wbFixed ?? AutoWhiteBalance.identity
         var neutral = settings.wbNeutral
         let autoWB = settings.wbFixed == nil && settings.wbNeutral == nil && settings.wbStrength > 0.001
-        if settings.autoBrightness || autoWB {
-            if let small = CIRAWFilter(imageData: dng, identifierHint: "com.adobe.raw-image") {
-                Self.configure(small, settings: settings)
-                let native = small.nativeSize
-                let longSide = Float(max(native.width, native.height))
-                small.scaleFactor = min(1, 768 / max(longSide, 1))
-                small.isDraftModeEnabled = true
-                if let samples = draftSamples(small, crop: crop) {
+        // 草稿解码（小图）：自动亮度、自动白平衡、取景校准统计都用它，不再为统计额外渲染一遍全尺寸成片
+        var statsSource: CIImage?
+        if let small = CIRAWFilter(imageData: dng, identifierHint: "com.adobe.raw-image") {
+            Self.configure(small, settings: settings)
+            let native = small.nativeSize
+            let longSide = Float(max(native.width, native.height))
+            small.scaleFactor = min(1, 768 / max(longSide, 1))
+            small.isDraftModeEnabled = true
+            if let draft = draftSamples(small, crop: crop) {
+                let samples = draft.values
+                if settings.autoBrightness || autoWB {
                     if settings.autoBrightness,
                        let ev = AutoExposure.compute(rgba: samples, whiteLevel: 1.0,
                                                      contrast: ToneCurve.contrastExponent(look.contrast)) {
@@ -110,6 +113,14 @@ final class RAWDeveloper {
                         }
                     }
                 }
+                // 统计用的小图要和成片同一个白平衡
+                var source = draft
+                if let n = neutral {
+                    small.neutralTemperature = n.x
+                    small.neutralTint = n.y
+                    if let again = draftSamples(small, crop: crop) { source = again }
+                }
+                statsSource = Self.ciImage(source)
             }
         }
         if let n = neutral {
@@ -133,7 +144,14 @@ final class RAWDeveloper {
         }
 
         var stats: ImageStats?
-        if let px = Readback.rgba8(out.statsImage, maxSide: 128, context: context, colorSpace: ColorSpaces.sRGB) {
+        // 校准统计：和取景框完全相同的做法（缩小的场景数据 → 同一条处理链，不加颗粒、不抖动 → 240 像素）
+        var statsFrame = frame
+        statsFrame.grainEnabled = false
+        statsFrame.dither = false
+        if let src = statsSource,
+           let px = Readback.rgba8(pipeline.process(scene: src, look: look, frame: statsFrame).statsImage,
+                                   maxSide: PreviewProcessor.analysisSize, context: context,
+                                   colorSpace: ColorSpaces.sRGB) {
             stats = ImageStats.compute(rgba8: px.bytes)
         }
 
@@ -161,9 +179,16 @@ final class RAWDeveloper {
 
     // MARK: - RAW 白平衡求解
 
-    private func draftSamples(_ filter: CIRAWFilter, crop: CGFloat) -> [Float]? {
+    private func draftSamples(_ filter: CIRAWFilter, crop: CGFloat) -> (values: [Float], width: Int, height: Int)? {
         guard let img = filter.outputImage else { return nil }
-        return Readback.rgbaFloat(Self.centerCrop(img, factor: crop), maxSide: 512, context: context)?.values
+        return Readback.rgbaFloat(Self.centerCrop(img, factor: crop), maxSide: 512, context: context)
+    }
+
+    static func ciImage(_ s: (values: [Float], width: Int, height: Int)) -> CIImage {
+        let data = s.values.withUnsafeBufferPointer { Data(buffer: $0) }
+        return CIImage(bitmapData: data, bytesPerRow: s.width * 16,
+                       size: CGSize(width: s.width, height: s.height),
+                       format: .RGBAf, colorSpace: ColorSpaces.linearP3)
     }
 
     /// 求 RAW 白平衡（色温 K, 色调），让“灰色像素”的颜色按 AutoWhiteBalance 估计的量移动。
@@ -187,7 +212,7 @@ final class RAWDeveloper {
         func measure(_ t: Float, _ tint: Float) -> SIMD2<Float>? {
             f.neutralTemperature = t
             f.neutralTint = tint
-            guard let s = draftSamples(f, crop: crop), s.count == base.count else { return nil }
+            guard let s = draftSamples(f, crop: crop)?.values, s.count == base.count else { return nil }
             return AutoWhiteBalance.neutralCoordinates(rgba: s, weights: est.weights)
         }
         let mired0 = 1_000_000 / t0
