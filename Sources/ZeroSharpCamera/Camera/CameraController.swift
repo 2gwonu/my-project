@@ -64,6 +64,9 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
 
         videoOutput.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_32BGRA)]
         videoOutput.alwaysDiscardsLateVideoFrames = true
+        // 取景只需要屏幕大小的画面（省电、保证 30fps）。
+        // 注意顺序：必须先关掉“自动决定缓冲区尺寸”，才能设置 deliversPreviewSizedOutputBuffers，否则系统直接抛异常闪退。
+        videoOutput.automaticallyConfiguresOutputBufferDimensions = false
         videoOutput.deliversPreviewSizedOutputBuffers = true
         videoOutput.setSampleBufferDelegate(self, queue: videoQueue)
         if session.canAddOutput(videoOutput) {
