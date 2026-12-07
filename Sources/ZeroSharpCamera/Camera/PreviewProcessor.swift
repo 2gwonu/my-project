@@ -136,7 +136,18 @@ final class PreviewProcessor {
         return latestExposureKey
     }
 
-    func process(pixelBuffer: CVPixelBuffer, exposureKey: Float? = nil) {
+    /// 自动亮度，按“场景”记（= 视频画面需要的增益 + log2(这一帧的 ISO × 快门)）。
+    /// 相机自己改曝光时，下一帧立刻按新的 ISO × 快门反向补偿，取景框亮度不会先跳一下再慢慢回来。
+    private var smoothedSceneEV: Float = 0
+    /// 自动亮度的参与程度（0…1）：点按测光 / 关闭自动亮度时平滑退到 0，不会一下子跳亮跳暗
+    private var autoMix: Float = 1
+    private var lastAnalysis: TimeInterval = 0
+    private var analysisCount = 0
+
+    /// - Parameters:
+    ///   - exposureKey: 光线档位（暗处曝光修正用）
+    ///   - frameExposure: 这一帧的 ISO × 快门时间（秒）；没有时按不变处理
+    func process(pixelBuffer: CVPixelBuffer, exposureKey: Float? = nil, frameExposure: Float? = nil) {
         lock.lock()
         let st = state
         let reset = needsEVReset
@@ -158,12 +169,17 @@ final class PreviewProcessor {
         // 反推近似场景线性数据
         let scene = unrender(img, extent: extent)
 
-        // ── 分析分支（约 5 次/秒，专业相机的常见做法）──
+        // ── 分析分支（约 6 次/秒，专业相机的常见做法）──
         // 先在视频图上缩小到 240 像素（只是采样），再反推场景线性、读回一张小图：
         // 自动亮度、自动白平衡、取景校准统计、直方图、风格缩略图全部用这一张小图，
         // 不再为了统计把整条处理链在全分辨率上额外渲染。
         var analysis: (image: CIImage, values: [Float])?
-        if frameIndex % 6 == 0 || !hasEV {
+        let frameLogE = frameExposure.map { log2f(max($0, 1e-9)) } ?? 0
+        // 按时间而不是按帧数分析（约 6 次/秒）：暗处帧率降低时自动亮度也不会变慢
+        let now = ProcessInfo.processInfo.systemUptime
+        if now - lastAnalysis >= 0.16 || !hasEV {
+            lastAnalysis = now
+            analysisCount &+= 1
             let d = Readback.downscaled(img, maxSide: Self.analysisSize)
             // 高光测量：直接看相机视频流（8 位 sRGB）里有多少像素到顶
             if st.measureHighlights, let cb = onHighlightMeasurement,
@@ -180,11 +196,12 @@ final class PreviewProcessor {
                                      format: .RGBAf, colorSpace: ColorSpaces.linearP3)
                 analysis = (source, samples.values)
 
-                // 自动亮度（与成片同一算法），时间上平滑，避免闪烁
-                if st.autoBrightness,
-                   let ev = AutoExposure.compute(rgba: samples.values, whiteLevel: ToneCurve.previewWhiteLevel,
+                // 自动亮度（与成片同一算法），时间上平滑，避免闪烁。
+                // 点按测光 / 关闭自动亮度时也照常计算（只是不用），切回来时直接是当前画面的正确值
+                if let ev = AutoExposure.compute(rgba: samples.values, whiteLevel: ToneCurve.previewWhiteLevel,
                                                  contrast: ToneCurve.contrastExponent(st.look.contrast)) {
-                    smoothedEV = hasEV ? smoothedEV + 0.3 * (ev - smoothedEV) : ev
+                    let sceneEV = ev + frameLogE
+                    smoothedSceneEV = hasEV ? smoothedSceneEV + 0.4 * (sceneEV - smoothedSceneEV) : sceneEV
                 }
                 // 自动白平衡校正（与成片同一算法），时间平滑得比亮度更慢，移动镜头时颜色不会忽闪
                 if st.wbFixed == nil && st.wbStrength > 0.001 {
@@ -207,7 +224,9 @@ final class PreviewProcessor {
         // 暗处曝光修正（平滑过渡，光线变化时取景框不会跳）
         let targetOffset = exposureKey.flatMap { st.exposureOffsets?.value(at: $0) } ?? 0
         smoothedOffset += 0.15 * (targetOffset - smoothedOffset)
-        let frame = FrameParameters(autoEV: (st.autoBrightness ? smoothedEV : 0) + smoothedOffset,
+        autoMix += 0.2 * ((st.autoBrightness ? 1 : 0) - autoMix)
+        smoothedEV = smoothedSceneEV - frameLogE
+        let frame = FrameParameters(autoEV: autoMix * smoothedEV + smoothedOffset,
                                     biasEV: st.biasEV,
                                     whiteLevel: ToneCurve.previewWhiteLevel,
                                     outputGamut: .sRGB,
@@ -249,7 +268,7 @@ final class PreviewProcessor {
         }
 
         // 风格缩略图：只在风格抽屉打开时更新（约 1 次/秒）
-        if st.wantsThumbnails, frameIndex % 30 == 0, let cb = onThumbnailSource {
+        if st.wantsThumbnails, analysisCount % 6 == 0, let cb = onThumbnailSource {
             var f = frame
             f.grainEnabled = false
             f.dither = false

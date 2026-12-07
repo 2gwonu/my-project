@@ -1,6 +1,7 @@
 import AVFoundation
 import CoreImage
 import Foundation
+import ImageIO
 
 /// 相机会话：镜头探测、格式选择、关闭系统 HDR / 局部色调映射 / 防抖、Bayer RAW 拍摄、对焦测光。
 /// 所有 AVCaptureSession 操作都在 sessionQueue 上串行执行。
@@ -69,6 +70,8 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     var onShutterReady: (@Sendable (Bool) -> Void)?
     /// 高光保护当前压暗了多少（EV，≤ 0）
     var onHighlightBias: (@Sendable (Float) -> Void)?
+    /// 点按测光开始（true）/ 回到自动测光（false）
+    var onSpotMetering: (@Sendable (Bool) -> Void)?
 
     init(preview: PreviewProcessor) {
         self.preview = preview
@@ -360,6 +363,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         if f.videoSupportedFrameRateRanges.contains(where: { $0.minFrameRate <= 30 && $0.maxFrameRate >= 30 }) {
             device.activeVideoMinFrameDuration = CMTime(value: 1, timescale: 30)
         }
+        Self.capSlowestFrameRate(device)
         if device.isFocusModeSupported(.continuousAutoFocus) {
             device.focusMode = .continuousAutoFocus
         }
@@ -370,6 +374,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         let bias = min(max(currentBias + highlightGuard.bias, device.minExposureTargetBias),
                        device.maxExposureTargetBias)
         device.setExposureTargetBias(bias, completionHandler: nil)
+        onSpotMetering?(false)    // 换镜头后回到连续自动测光
     }
 
     /// 选择 RAW 格式和照片尺寸。
@@ -497,6 +502,10 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             setFocusExposure(device, point: devicePoint,
                              focus: .autoFocus, exposure: .autoExpose, monitorSubjectAreaChange: true)
             device.unlockForConfiguration()
+            // 点按 = 以这一点为准测光：高光保护和 App 的自动亮度都让开，亮度由相机对这一点的测光决定
+            highlightGuard.reset()
+            applyTotalBias()
+            onSpotMetering?(true)
         }
     }
 
@@ -591,6 +600,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
                                       focus: .continuousAutoFocus, exposure: .continuousAutoExposure,
                                       monitorSubjectAreaChange: false)
                 device.unlockForConfiguration()
+                self.onSpotMetering?(false)
             }
         })
     }
@@ -617,6 +627,13 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         })
     }
 
+    /// 暗处最低 15fps（快门最慢 1/15 秒）。默认情况下系统在很暗时会把帧率降得更低，
+    /// 取景卡顿、对焦和测光要等更多帧才能完成；手持拍照慢于 1/15 秒也容易糊。设备必须已经 lockForConfiguration。
+    private static func capSlowestFrameRate(_ device: AVCaptureDevice) {
+        guard device.activeFormat.videoSupportedFrameRateRanges.contains(where: { $0.minFrameRate <= 15 }) else { return }
+        device.activeVideoMaxFrameDuration = CMTime(value: 1, timescale: 15)
+    }
+
     /// 发热时降低取景帧率（serious → 20fps，critical → 15fps），恢复后回到 30fps。拍照画质不受影响。
     private func applySystemPressure(_ level: AVCaptureDevice.SystemPressureState.Level, to device: AVCaptureDevice) {
         guard device === deviceInput?.device, level != pressureLevel else { return }
@@ -637,7 +654,12 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         }
         let d = CMTime(value: 1, timescale: fps)
         device.activeVideoMinFrameDuration = d
-        device.activeVideoMaxFrameDuration = fps == 30 ? .invalid : d
+        if fps == 30 {
+            device.activeVideoMaxFrameDuration = .invalid
+            Self.capSlowestFrameRate(device)
+        } else {
+            device.activeVideoMaxFrameDuration = d
+        }
         device.unlockForConfiguration()
         if fps < 30 {
             onNotice?("手机较热，取景帧率已临时降低（拍照画质不受影响）")
@@ -784,6 +806,18 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
                 key = log2f(device.iso * t) - min(0, device.exposureTargetOffset)
             }
         }
-        preview.process(pixelBuffer: pixelBuffer, exposureKey: key)
+        // 这一帧实际的 ISO × 快门（帧自带的 Exif，和画面严格对应；没有时退回设备当前值）
+        var frameExposure: Float?
+        if let exif = CMGetAttachment(sampleBuffer, key: kCGImagePropertyExifDictionary,
+                                      attachmentModeOut: nil) as? [String: Any],
+           let t = (exif[kCGImagePropertyExifExposureTime as String] as? NSNumber)?.floatValue,
+           let iso = (exif[kCGImagePropertyExifISOSpeedRatings as String] as? [NSNumber])?.first?.floatValue,
+           t > 0, iso > 0 {
+            frameExposure = t * iso
+        } else if let device = (connection.inputPorts.first?.input as? AVCaptureDeviceInput)?.device {
+            let t = Float(CMTimeGetSeconds(device.exposureDuration))
+            if t > 0, device.iso > 0 { frameExposure = t * device.iso }
+        }
+        preview.process(pixelBuffer: pixelBuffer, exposureKey: key, frameExposure: frameExposure)
     }
 }

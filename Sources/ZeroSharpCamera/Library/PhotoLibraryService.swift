@@ -18,6 +18,8 @@ struct CaptureRecord: Codable {
     var wbGains: [Float]? = nil
     /// 拍摄时实际用到的 RAW 白平衡 [色温 K, 色调]（自动白平衡在 RAW 解码时求解的结果）
     var wbNeutral: [Float]? = nil
+    /// 拍摄时是点按测光（成片没有做自动亮度）；重新冲洗时保持一致
+    var spotMetered: Bool? = nil
 }
 
 final class CaptureRecordStore {
