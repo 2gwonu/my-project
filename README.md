@@ -224,27 +224,30 @@ Sources/ZeroSharpCamera/
 
 ## 五、内置的胶片风格
 
-全部来自 G'MIC 网站的胶片模拟 HaldCLUT（作者 Pat David 等，与 RawTherapee Film Simulation Collection 同源），
-8 位 64³，无损转换为 `LUTs/` 里的 .cube。文件名 = App 里显示的名字。
+App 里点取景框下方的风格名（或右下角的滤镜按钮）打开风格抽屉；每款显示通俗中文名，下面一行小字是胶片型号。
+中文名在 `Styles/FilmStyleDefaults.swift` 的 `nickname` 里改。
 
-| 类别 | App 里的名字 | 原始文件（G'MIC 分类 / 文件名） | 默认参数（颗粒 / 光晕 / 暗角 / 强度） |
+全部来自 G'MIC 网站的胶片模拟 HaldCLUT（作者 Pat David 等，与 RawTherapee Film Simulation Collection 同源），
+8 位 64³，无损转换为 `LUTs/` 里的 .cube。文件名 = 胶片型号（小字）。
+
+| 类别 | App 里的名字（胶片型号） | 原始文件（G'MIC 分类 / 文件名） | 默认参数（颗粒 / 光晕 / 暗角 / 强度） |
 |---|---|---|---|
-| 彩色负片 | Portra 160 | Negative [New] / `kodak_portra_160` | 0.22 / 0.30 / 0.10 / 85% |
-| 彩色负片 | Portra 400 | Negative [New] / `kodak_portra_400` | 0.32 / 0.35 / 0.12 / 85% |
-| 彩色负片 | Portra 800 | Negative [New] / `kodak_portra_800` | 0.45 / 0.40 / 0.14 / 85% |
-| 彩色负片 | Ektar 100 | Negative [Color] / `kodak_ektar_100` | 0.12 / 0.28 / 0.10 / 85% |
-| 彩色负片 | Pro 400H | Negative [New] / `fuji_400h` | 0.30 / 0.32 / 0.10 / 85% |
-| 彩色负片 | Superia 400 | Negative [Old] / `fuji_superia_400` | 0.40 / 0.35 / 0.12 / 85% |
-| 彩色负片 | Reala 100 | Negative [Color] / `fuji_superia_reala_100` | 0.15 / 0.28 / 0.10 / 85% |
-| 彩色负片 | Agfa Vista 200 | Negative [Color] / `agfa_vista_200` | 0.30 / 0.35 / 0.14 / 85% |
-| 彩色反转片 | Velvia 50 | Slide [Color] / `fuji_velvia_50` | 0.12 / 0.12 / 0.15 / 80% |
-| 彩色反转片 | Provia 100F | Slide [Color] / `fuji_provia_100f` | 0.15 / 0.12 / 0.12 / 85% |
-| 彩色反转片 | Astia 100F | Slide [Color] / `fuji_astia_100f` | 0.15 / 0.12 / 0.12 / 85% |
-| 彩色反转片 | Kodachrome 64 | Slide [Color] / `kodak_kodachrome_64` | 0.20 / 0.15 / 0.15 / 85% |
-| 彩色反转片 | Ektachrome 100VS | Slide [Color] / `kodak_ektachrome_100_vs` | 0.15 / 0.12 / 0.12 / 85% |
-| 黑白 | Tri-X 400 | Black and White / `kodak_tri-x_400` | 0.60 / 0.12 / 0.15 / 100% |
-| 黑白 | HP5 Plus 400 | Black and White / `ilford_hp_5_plus_400` | 0.55 / 0.12 / 0.15 / 100% |
-| 黑白 | Acros 100 | Black and White / `fuji_neopan_acros_100` | 0.35 / 0.10 / 0.12 / 100% |
+| 彩色负片 | **柔和人像**（Portra 160） | Negative [New] / `kodak_portra_160` | 0.22 / 0.30 / 0.10 / 85% |
+| 彩色负片 | **温暖人像**（Portra 400） | Negative [New] / `kodak_portra_400` | 0.32 / 0.35 / 0.12 / 85% |
+| 彩色负片 | **暖调颗粒**（Portra 800） | Negative [New] / `kodak_portra_800` | 0.45 / 0.40 / 0.14 / 85% |
+| 彩色负片 | **鲜艳风景**（Ektar 100） | Negative [Color] / `kodak_ektar_100` | 0.12 / 0.28 / 0.10 / 85% |
+| 彩色负片 | **清新日系**（Pro 400H） | Negative [New] / `fuji_400h` | 0.30 / 0.32 / 0.10 / 85% |
+| 彩色负片 | **富士日常**（Superia 400） | Negative [Old] / `fuji_superia_400` | 0.40 / 0.35 / 0.12 / 85% |
+| 彩色负片 | **真实自然**（Reala 100） | Negative [Color] / `fuji_superia_reala_100` | 0.15 / 0.28 / 0.10 / 85% |
+| 彩色负片 | **暖黄怀旧**（Agfa Vista 200） | Negative [Color] / `agfa_vista_200` | 0.30 / 0.35 / 0.14 / 85% |
+| 彩色反转片 | **浓郁风光**（Velvia 50） | Slide [Color] / `fuji_velvia_50` | 0.12 / 0.12 / 0.15 / 80% |
+| 彩色反转片 | **通透标准**（Provia 100F） | Slide [Color] / `fuji_provia_100f` | 0.15 / 0.12 / 0.12 / 85% |
+| 彩色反转片 | **柔美肤色**（Astia 100F） | Slide [Color] / `fuji_astia_100f` | 0.15 / 0.12 / 0.12 / 85% |
+| 彩色反转片 | **复古经典**（Kodachrome 64） | Slide [Color] / `kodak_kodachrome_64` | 0.20 / 0.15 / 0.15 / 85% |
+| 彩色反转片 | **高饱和**（Ektachrome 100VS） | Slide [Color] / `kodak_ektachrome_100_vs` | 0.15 / 0.12 / 0.12 / 85% |
+| 黑白 | **硬朗黑白**（Tri-X 400） | Black and White / `kodak_tri-x_400` | 0.60 / 0.12 / 0.15 / 100% |
+| 黑白 | **经典黑白**（HP5 Plus 400） | Black and White / `ilford_hp_5_plus_400` | 0.55 / 0.12 / 0.15 / 100% |
+| 黑白 | **细腻黑白**（Acros 100） | Black and White / `fuji_neopan_acros_100` | 0.35 / 0.10 / 0.12 / 100% |
 
 怎么选：日常人像街拍先试 **Portra 400**；风景蓝天 **Ektar 100**，更浓烈用 **Velvia 50**；
 柔和人像 **Astia 100F**；清新淡雅 **Pro 400H**；暖调怀旧 **Agfa Vista 200**；黑白 **Tri-X 400**（反差强）或 **Acros 100**（细腻）。
