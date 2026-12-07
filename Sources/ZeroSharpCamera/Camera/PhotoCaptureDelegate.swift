@@ -34,6 +34,8 @@ final class PhotoCaptureDelegate: NSObject, AVCapturePhotoCaptureDelegate {
     private let context: CaptureContext
     private let willCapture: () -> Void
     private let completion: (Result<CapturedRAW, Error>) -> Void
+    /// 拍完后报告实际得到的 RAW 尺寸（用于判断 ProRAW 少处理模式是否拿到了 4800 万）
+    var onRAWDimensions: ((CMVideoDimensions) -> Void)?
     private var dng: Data?
     private var captureError: Error?
 
@@ -62,6 +64,7 @@ final class PhotoCaptureDelegate: NSObject, AVCapturePhotoCaptureDelegate {
     func photoOutput(_ output: AVCapturePhotoOutput,
                      didFinishCaptureFor resolvedSettings: AVCaptureResolvedPhotoSettings,
                      error: Error?) {
+        if dng != nil { onRAWDimensions?(resolvedSettings.rawPhotoDimensions) }
         if let dng {
             completion(.success(CapturedRAW(dng: dng, context: context)))
         } else {

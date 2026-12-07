@@ -26,6 +26,9 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     private var proRAWPreferred = false
     /// 当前实际使用的是 ProRAW（只有主摄、且设备支持时才会是 true）
     private var proRAWActive = false
+    /// ProRAW 先用“最少处理”优先级（.speed）拍：系统多帧合成最少。
+    /// 如果这台手机在 .speed 下只给 1200 万，就记住，之后改用系统要求的最高画质优先级。
+    private var proRAWNeedsQuality = UserDefaults.standard.bool(forKey: "proRAW48NeedsQuality")
 
     var onReady: (@Sendable ([LensOption], ClosedRange<Float>, LensKind) -> Void)?
     var onLensChanged: (@Sendable (LensKind, Bool, ClosedRange<Float>) -> Void)?
@@ -34,6 +37,8 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     var onRAW: (@Sendable (Result<CapturedRAW, Error>) -> Void)?
     /// 当前拍摄格式：(是否 ProRAW, 照片像素数)
     var onCaptureInfo: (@Sendable (Bool, Int) -> Void)?
+    /// 需要告诉用户的提示
+    var onNotice: (@Sendable (String) -> Void)?
 
     init(preview: PreviewProcessor) {
         self.preview = preview
@@ -425,13 +430,18 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
                 return
             }
             // Bayer 模式：只拍单帧 Bayer RAW，不请求处理后的照片，因此不会触发 Deep Fusion / Smart HDR 等多帧合成。
-            // ProRAW 模式：4800 万需要最高画质优先级（系统会做多帧合成，无法关闭）。
+            // ProRAW 模式：先用 .speed（系统处理最少）；若这台手机因此只给 1200 万，之后改用最高画质优先级（会多帧合成）。
             let settings = AVCapturePhotoSettings(rawPixelFormatType: raw)
             let maxDims = photoOutput.maxPhotoDimensions
             if maxDims.width > 0 && maxDims.height > 0 {
                 settings.maxPhotoDimensions = maxDims
             }
-            settings.photoQualityPrioritization = proRAWActive ? photoOutput.maxPhotoQualityPrioritization : .speed
+            let triedLowProcessing = proRAWActive && !proRAWNeedsQuality
+            if proRAWActive && proRAWNeedsQuality {
+                settings.photoQualityPrioritization = photoOutput.maxPhotoQualityPrioritization
+            } else {
+                settings.photoQualityPrioritization = .speed
+            }
             if photoOutput.supportedFlashModes.contains(.off) {
                 settings.flashMode = .off
             }
@@ -452,6 +462,18 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
                     self.onRAW?(result)
                 }
             )
+            if triedLowProcessing {
+                delegate.onRAWDimensions = { [weak self] dims in
+                    guard let self else { return }
+                    let pixels = Int(dims.width) * Int(dims.height)
+                    guard pixels > 0, pixels < 40_000_000 else { return }
+                    self.sessionQueue.async {
+                        self.proRAWNeedsQuality = true
+                        UserDefaults.standard.set(true, forKey: "proRAW48NeedsQuality")
+                    }
+                    self.onNotice?("这张 ProRAW 在“最少处理”模式下只有 1200 万像素（系统限制）。之后的 ProRAW 会自动改用系统要求的最高画质模式来拿到 4800 万，这个模式会多帧合成。")
+                }
+            }
             inFlight[id] = delegate
             photoOutput.capturePhoto(with: settings, delegate: delegate)
         }

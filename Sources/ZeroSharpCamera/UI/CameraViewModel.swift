@@ -194,6 +194,11 @@ final class CameraViewModel: ObservableObject {
                 self?.rawPixels = pixels
             }
         }
+        camera.onNotice = { [weak self] message in
+            Task { @MainActor [weak self] in
+                self?.showToast(message)
+            }
+        }
         camera.onRAW = { [weak self] result in
             Task { @MainActor [weak self] in
                 self?.handleRAW(result)
