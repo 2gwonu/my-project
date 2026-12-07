@@ -50,6 +50,8 @@ struct CameraScreen: View {
 
     private var cameraUI: some View {
         VStack(spacing: 0) {
+            // 顶栏放在取景框上面（不再盖在画面上），取景框整体下移，和系统相机的布局一致
+            topBar
             GeometryReader { geo in
                 let width = min(geo.size.width, geo.size.height * 3 / 4)
                 let height = width * 4 / 3
@@ -145,7 +147,6 @@ struct CameraScreen: View {
             }
 
             VStack {
-                topBar
                 if let err = model.kernelError {
                     Text(err)
                         .font(.caption)
@@ -160,6 +161,7 @@ struct CameraScreen: View {
                     Spacer()
                 }
                 .padding(.horizontal, 12)
+                .padding(.top, 10)
                 Spacer()
                 exposureRow
                 lensSelector
@@ -195,8 +197,7 @@ struct CameraScreen: View {
         }
         .foregroundStyle(.white)
         .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .background(LinearGradient(colors: [.black.opacity(0.55), .clear], startPoint: .top, endPoint: .bottom))
+        .frame(height: 48)
     }
 
     private var exposureRow: some View {

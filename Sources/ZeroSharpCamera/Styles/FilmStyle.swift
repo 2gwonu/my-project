@@ -2,6 +2,7 @@ import Foundation
 
 enum StyleCategory: String, Codable, CaseIterable, Identifiable {
     case original
+    case digital
     case negative
     case slide
     case blackWhite
@@ -12,6 +13,7 @@ enum StyleCategory: String, Codable, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .original: return "原片"
+        case .digital: return "数码直出"
         case .negative: return "彩色负片"
         case .slide: return "彩色反转片"
         case .blackWhite: return "黑白"
@@ -22,6 +24,7 @@ enum StyleCategory: String, Codable, CaseIterable, Identifiable {
     var shortTitle: String {
         switch self {
         case .original: return "原片"
+        case .digital: return "数码"
         case .negative: return "负片"
         case .slide: return "反转"
         case .blackWhite: return "黑白"
@@ -32,10 +35,11 @@ enum StyleCategory: String, Codable, CaseIterable, Identifiable {
     var sortOrder: Int {
         switch self {
         case .original: return 0
-        case .negative: return 1
-        case .slide: return 2
-        case .blackWhite: return 3
-        case .imported: return 4
+        case .digital: return 1
+        case .negative: return 2
+        case .slide: return 3
+        case .blackWhite: return 4
+        case .imported: return 5
         }
     }
 }

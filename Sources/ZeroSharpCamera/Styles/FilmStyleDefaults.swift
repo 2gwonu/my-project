@@ -46,6 +46,12 @@ enum FilmStyleDefaults {
 
     // 负片：光晕略强；反转片：光晕弱、颗粒细；黑白：颗粒明显、光晕很弱（黑白胶片有防光晕层）
     static let presets: [Preset] = [
+        // ---------- 数码直出（不是胶片：没有颗粒、没有光晕）----------
+        // “Early iPhone.cube”是本 App 自己写的近似风格：单帧、无 HDR 的老 iPhone 直出观感
+        // （略暖、中间调有咬劲、暗部更沉、绿色偏黄绿、天空偏青），不是从真机实测得来的。
+        Preset(match: ["early iphone"], nickname: "老 iPhone 质感", category: .digital,
+               values: make(strength: 1.0, grain: 0, grainSize: 1.0, halation: 0, vignette: 0.06, skin: 0, neutral: 0)),
+
         // ---------- 彩色负片 ----------
         Preset(match: ["portra 160"], nickname: "柔和人像", category: .negative,
                values: make(strength: 0.85, grain: 0.22, grainSize: 0.90, halation: 0.30, vignette: 0.10)),
