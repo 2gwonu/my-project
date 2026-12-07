@@ -77,10 +77,8 @@ final class ImagePipeline {
 
         let totalEV = frame.autoEV + frame.biasEV + look.exposureEV
         let gain = exp2f(totalEV)
-        // 套 LUT 时中灰输出按 LUT 调整（亮度统一，见 LUTBaker.neutralMidOut），白点不变
         let curve = ToneCurve(contrast: ToneCurve.contrastExponent(look.contrast),
-                              white: frame.whiteLevel * gain,
-                              midOut: look.lut?.midOut ?? 0.18)
+                              white: frame.whiteLevel * gain)
         let halfDiag = 0.5 * hypot(extent.width, extent.height)
         let roi: CIKernelROICallback = { _, rect in rect }
 

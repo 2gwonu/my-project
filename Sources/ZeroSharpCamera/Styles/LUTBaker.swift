@@ -7,18 +7,13 @@ final class BakedLUT {
     let data: Data
     let domainMin: SIMD3<Float>
     let domainMax: SIMD3<Float>
-    /// 亮度统一：色调曲线应当把场景中灰放到的显示亮度（线性），让套完这个 LUT 后中灰仍在约 0.18。
-    /// 不套 LUT 时是 0.18。见 LUTBaker.neutralMidOut。
-    let midOut: Float
 
-    init(key: String, dimension: Int, data: Data, domainMin: SIMD3<Float>, domainMax: SIMD3<Float>,
-         midOut: Float = 0.18) {
+    init(key: String, dimension: Int, data: Data, domainMin: SIMD3<Float>, domainMax: SIMD3<Float>) {
         self.key = key
         self.dimension = dimension
         self.data = data
         self.domainMin = domainMin
         self.domainMax = domainMax
-        self.midOut = midOut
     }
 
     var hasCustomDomain: Bool {
@@ -66,60 +61,8 @@ enum LUTBaker {
                 }
             }
         }
-        let mid = neutralMidOut(out, n: n, domainMin: dmin, span: span)
         let data = out.withUnsafeBufferPointer { Data(buffer: $0) }
-        return BakedLUT(key: key, dimension: n, data: data, domainMin: lut.domainMin, domainMax: lut.domainMax,
-                        midOut: mid)
-    }
-
-    // MARK: - 亮度统一
-
-    /// 保留 LUT 自身亮度偏移的比例。0 = 完全统一到中灰，1 = 不处理。
-    /// 内置胶片 LUT 实测会让中间调亮 0.8 档（Portra 400）到暗 0.3 档（Acros）不等，
-    /// 换风格时照片忽亮忽暗、自动亮度白算了。专业调色的做法是“风格只改颜色和反差，不改曝光”；
-    /// 这里保留 1/4，留一点“Portra 通透、Velvia 浓重”的味道。
-    static let keepBrightnessShift: Float = 0.25
-
-    /// 找出“送进 LUT 的灰色要多亮，LUT 输出的中灰才正好是 0.18（显示线性）”，
-    /// 再把色调曲线的中灰输出设到那里。曲线白点不变（白还是白），所以高光、暗部的风格特征都保留，
-    /// 只是整体亮度和「原片」一致。和先压暗再套 LUT 不同，不会让高光发灰。
-    static func neutralMidOut(_ baked: [Float], n: Int, domainMin: SIMD3<Float>, span: SIMD3<Float>) -> Float {
-        func outY(_ x: Float) -> Float {
-            let e = ColorMath.linearToSRGB(x)
-            let o = sample(baked, n: n, at: (SIMD3<Float>(repeating: e) - domainMin) / span)
-            let l = SIMD3<Float>(ColorMath.srgbToLinear(max(o.x, 0)),
-                                 ColorMath.srgbToLinear(max(o.y, 0)),
-                                 ColorMath.srgbToLinear(max(o.z, 0)))
-            return ColorMath.dot3(l, ColorMath.luma709)
-        }
-        var lo: Float = 0.03, hi: Float = 0.60
-        // 输出不单调或范围异常的 LUT：不处理
-        guard outY(lo) < 0.18, outY(hi) > 0.18 else { return 0.18 }
-        for _ in 0..<32 {
-            let m = 0.5 * (lo + hi)
-            if outY(m) < 0.18 { lo = m } else { hi = m }
-        }
-        let x = 0.5 * (lo + hi)
-        let kept = 0.18 * powf(x / 0.18, 1 - keepBrightnessShift)
-        return min(max(kept, 0.09), 0.30)     // 最多修正 ±1 档
-    }
-
-    /// 在烘焙好的 RGBA 数据上做三线性采样（坐标 0…1，红色变化最快）
-    private static func sample(_ d: [Float], n: Int, at p: SIMD3<Float>) -> SIMD3<Float> {
-        let f = SIMD3<Float>(min(max(p.x, 0), 1), min(max(p.y, 0), 1), min(max(p.z, 0), 1)) * Float(n - 1)
-        let i0 = SIMD3<Int>(min(Int(f.x), n - 2), min(Int(f.y), n - 2), min(Int(f.z), n - 2))
-        let t = f - SIMD3<Float>(Float(i0.x), Float(i0.y), Float(i0.z))
-        var acc = SIMD3<Float>(repeating: 0)
-        for db in 0...1 {
-            for dg in 0...1 {
-                for dr in 0...1 {
-                    let w = (dr == 1 ? t.x : 1 - t.x) * (dg == 1 ? t.y : 1 - t.y) * (db == 1 ? t.z : 1 - t.z)
-                    let idx = 4 * ((i0.x + dr) + n * ((i0.y + dg) + n * (i0.z + db)))
-                    acc += w * SIMD3<Float>(d[idx], d[idx + 1], d[idx + 2])
-                }
-            }
-        }
-        return acc
+        return BakedLUT(key: key, dimension: n, data: data, domainMin: lut.domainMin, domainMax: lut.domainMax)
     }
 
     /// 保护：保留 LUT 带来的明暗变化，但把颜色（色相 + 饱和度）拉回到原始输入。
