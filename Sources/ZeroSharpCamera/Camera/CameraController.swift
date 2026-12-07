@@ -52,7 +52,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     private func configureSession() {
         session.beginConfiguration()
         // 不让会话自动把色彩空间改成 P3 / HLG，我们自己指定 sRGB
-        session.automaticallyConfiguresCaptureDeviceWideColor = false
+        session.automaticallyConfiguresCaptureDeviceForWideColor = false
         if session.canSetSessionPreset(.photo) { session.sessionPreset = .photo }
 
         guard session.canAddOutput(photoOutput) else {

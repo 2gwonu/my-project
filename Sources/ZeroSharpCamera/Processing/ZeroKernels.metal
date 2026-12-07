@@ -2,7 +2,7 @@
 //  ZeroKernels.metal
 //  零锐化相机 —— Core Image 自定义 Metal 内核
 //
-//  编译要求：project.yml 中 MTL_COMPILER_FLAGS = -fcikernel，MTLLINKER_FLAGS = -cikernel。
+//  编译要求：project.yml 中 MTL_COMPILER_FLAGS = MTLLINKER_FLAGS = -fcikernel。
 //  所有计算都是 32 位 float；Core Image 的中间结果按 CIContext 的 workingFormat（RGBAh 半浮点）存储，
 //  工作色彩空间为 extended linear Display P3。全程没有任何 8 位运算，也没有任何锐化 / 清晰度 / 结构增强。
 //

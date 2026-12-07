@@ -65,8 +65,8 @@ targets:
         CODE_SIGN_STYLE: Manual
         CODE_SIGN_IDENTITY: ""
         DEVELOPMENT_TEAM: ""
-        # Core Image 的 Metal 内核（Processing/ZeroKernels.metal）必须带这两个参数编译，
+        # Core Image 的 Metal 内核（Processing/ZeroKernels.metal）编译和链接都必须带 -fcikernel（新版 Xcode 链接参数 -cikernel 已废弃），
         # 否则 CIKernel(functionName:fromMetalLibraryData:) 加载会失败。
         MTL_COMPILER_FLAGS: "-fcikernel"
-        MTLLINKER_FLAGS: "-cikernel"
+        MTLLINKER_FLAGS: "-fcikernel"
         MTL_FAST_MATH: NO
