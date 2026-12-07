@@ -36,18 +36,19 @@ struct SettingsView: View {
 
                 Section {
                     Toggle("自动亮度（全局曝光校正）", isOn: $settings.autoBrightness)
-                    SettingSlider(title: "白平衡校正", value: $settings.wbStrength, range: 0...1)
+                    SettingSlider(title: "自动白平衡去偏色", value: $settings.wbStrength, range: 0...1)
                     SettingSlider(title: "亮度降噪", value: $settings.luminanceNR, range: 0...0.5)
                     SettingSlider(title: "色彩降噪", value: $settings.colorNR, range: 0...1)
                 } header: {
                     Text("成片处理")
                 } footer: {
-                    Text("始终关闭：锐化、细节增强、局部色调映射、HDR。亮度降噪越低颗粒越自然；色彩降噪用于去掉彩色噪点。\n\n白平衡校正：系统的自动白平衡在室内暖光、阴天时会故意留一点色偏，照片容易偏黄。App 会在画面里找“本来应该是灰/白”的地方，把剩下的色偏去掉一部分（只是一组全局增益，不做局部处理）。0 = 完全用拍摄时的白平衡；默认 70% 保留一点光线氛围；还想更冷/更暖用风格调节里的“色温”。")
+                    Text("始终关闭：锐化、细节增强、局部色调映射、HDR。亮度降噪越低颗粒越自然；色彩降噪用于去掉彩色噪点。\n\n自动白平衡去偏色：系统的自动白平衡在室内暖光、阴天时会故意留一点色偏，照片容易偏黄。App 会在画面里找“本来应该是灰/白”的地方，把剩下的色偏去掉一部分（只是一组全局增益，不做局部处理；找不到可信的灰色时自动减弱或不校正）。0 = 完全用拍摄时的白平衡；默认 70% 保留一点光线氛围。只在白平衡“自动”时生效；锁定、预设、手动色温请点取景框上方的 WB 按钮。")
                 }
 
                 Section {
                     Toggle("取景框显示颗粒", isOn: $settings.previewGrain)
                     Toggle("显示直方图", isOn: $settings.showHistogram)
+                    Toggle("网格线", isOn: $settings.showGrid)
                     Toggle("取景自动校准", isOn: $settings.previewCalibration)
                     HStack {
                         Text("已校准样本")

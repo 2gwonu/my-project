@@ -12,6 +12,10 @@ struct CameraScreen: View {
     @State private var focusPoint: CGPoint?
     @State private var focusToken = 0
     @State private var dragStartBias: Float?
+    @State private var panel: ControlPanel?
+
+    /// 取景框底部弹出的控制面板
+    enum ControlPanel { case exposure, whiteBalance }
 
     var body: some View {
         ZStack {
@@ -132,6 +136,10 @@ struct CameraScreen: View {
                         .onEnded { _ in dragStartBias = nil }
                 )
 
+            if settings.showGrid {
+                GridOverlay()
+            }
+
             if model.shutterFlash {
                 Color.black.opacity(0.6).allowsHitTesting(false)
             }
@@ -163,7 +171,15 @@ struct CameraScreen: View {
                 .padding(.horizontal, 12)
                 .padding(.top, 10)
                 Spacer()
-                exposureRow
+                Group {
+                    switch panel {
+                    case .some(.exposure): ExposurePanel(model: model)
+                    case .some(.whiteBalance): WhiteBalancePanel(model: model, settings: settings)
+                    case .none: EmptyView()
+                    }
+                }
+                .padding(.bottom, 8)
+                .transition(.opacity.combined(with: .move(edge: .bottom)))
                 lensSelector
                     .padding(.bottom, 10)
             }
@@ -188,32 +204,36 @@ struct CameraScreen: View {
                 .background(model.rawIsProRAW ? Color.orange.opacity(0.85) : Color.white.opacity(0.18),
                             in: RoundedRectangle(cornerRadius: 5))
             Spacer()
-            Text(model.selectedStyle.title)
-                .font(.system(size: 13, weight: .semibold))
-                .lineLimit(1)
-            Text(String(format: "%+.1f", model.exposureBias))
-                .font(.system(size: 13, weight: .semibold).monospacedDigit())
-                .foregroundStyle(model.exposureBias == 0 ? Color.white.opacity(0.7) : Color.yellow)
+            panelChip(.whiteBalance, label: "WB", value: model.wbBadge, changed: model.wbChoice != .auto)
+            panelChip(.exposure, label: "EV", value: String(format: "%+.1f", model.exposureBias),
+                      changed: model.exposureBias != 0)
         }
         .foregroundStyle(.white)
         .padding(.horizontal, 16)
         .frame(height: 48)
     }
 
-    private var exposureRow: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "sun.max").font(.system(size: 13)).foregroundStyle(.white.opacity(0.8))
-            Slider(value: $model.exposureBias, in: model.biasRange, step: 0.1)
-                .tint(.yellow)
-            Button {
-                model.exposureBias = 0
-            } label: {
-                Text("EV").font(.system(size: 12, weight: .bold))
-                    .foregroundStyle(model.exposureBias == 0 ? Color.white.opacity(0.6) : Color.yellow)
+    /// 顶栏的“白平衡 / 曝光”按钮：点一下在取景框底部打开对应面板，再点收起
+    private func panelChip(_ target: ControlPanel, label: String, value: String, changed: Bool) -> some View {
+        let open = panel == target
+        return Button {
+            UISelectionFeedbackGenerator().selectionChanged()
+            withAnimation(.easeOut(duration: 0.2)) { panel = open ? nil : target }
+        } label: {
+            HStack(spacing: 5) {
+                Text(label)
+                    .font(.system(size: 10, weight: .heavy))
+                    .foregroundStyle(open ? Color.black.opacity(0.6) : Color.white.opacity(0.55))
+                Text(value)
+                    .font(.system(size: 13, weight: .semibold).monospacedDigit())
+                    .lineLimit(1)
             }
+            .foregroundStyle(open ? Color.black : (changed ? Color.yellow : Color.white))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(open ? Color.yellow : Color.white.opacity(0.12), in: Capsule())
         }
-        .padding(.horizontal, 22)
-        .padding(.bottom, 6)
+        .buttonStyle(.plain)
     }
 
     private var lensSelector: some View {

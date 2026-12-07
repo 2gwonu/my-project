@@ -29,6 +29,12 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     /// ProRAW 先用“最少处理”优先级（.speed）拍：系统多帧合成最少。
     /// 如果这台手机在 .speed 下只给 1200 万，就记住，之后改用系统要求的最高画质优先级。
     private var proRAWNeedsQuality = UserDefaults.standard.bool(forKey: "proRAW48NeedsQuality")
+    /// 白平衡（只在 sessionQueue 访问）
+    private var deviceWB: DeviceWhiteBalance = .auto
+    /// “锁定”时记下的色温/色调：换镜头时用它，让新镜头保持同样的白平衡
+    private var lockedTT: AVCaptureDevice.WhiteBalanceTemperatureAndTintValues?
+    /// 只在视频队列访问
+    private var wbInfoCounter = 0
 
     var onReady: (@Sendable ([LensOption], ClosedRange<Float>, LensKind) -> Void)?
     var onLensChanged: (@Sendable (LensKind, Bool, ClosedRange<Float>) -> Void)?
@@ -39,6 +45,8 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     var onCaptureInfo: (@Sendable (Bool, Int) -> Void)?
     /// 需要告诉用户的提示
     var onNotice: (@Sendable (String) -> Void)?
+    /// 相机当前的白平衡（色温 K、色调），约每半秒一次
+    var onWhiteBalanceInfo: (@Sendable (Float, Float) -> Void)?
 
     init(preview: PreviewProcessor) {
         self.preview = preview
@@ -263,9 +271,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         if device.isExposureModeSupported(.continuousAutoExposure) {
             device.exposureMode = .continuousAutoExposure
         }
-        if device.isWhiteBalanceModeSupported(.continuousAutoWhiteBalance) {
-            device.whiteBalanceMode = .continuousAutoWhiteBalance
-        }
+        applyWhiteBalance(to: device, switchingLens: true)
         let bias = min(max(currentBias, device.minExposureTargetBias), device.maxExposureTargetBias)
         device.setExposureTargetBias(bias, completionHandler: nil)
     }
@@ -421,6 +427,56 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         }
     }
 
+    // MARK: - 白平衡
+
+    func setWhiteBalance(_ wb: DeviceWhiteBalance) {
+        sessionQueue.async { [self] in
+            if wb != .lockCurrent { lockedTT = nil }
+            deviceWB = wb
+            guard let device = deviceInput?.device else { return }
+            do {
+                try device.lockForConfiguration()
+            } catch {
+                return
+            }
+            applyWhiteBalance(to: device, switchingLens: false)
+            device.unlockForConfiguration()
+        }
+    }
+
+    /// 设备必须已经 lockForConfiguration。
+    private func applyWhiteBalance(to device: AVCaptureDevice, switchingLens: Bool) {
+        func auto() {
+            if device.isWhiteBalanceModeSupported(.continuousAutoWhiteBalance) {
+                device.whiteBalanceMode = .continuousAutoWhiteBalance
+            }
+        }
+        func lock(_ t: Float, _ tint: Float) -> Bool {
+            guard device.isLockingWhiteBalanceWithCustomDeviceGainsSupported else { return false }
+            device.setWhiteBalanceModeLocked(with: device.clampedGains(temperature: t, tint: tint), completionHandler: nil)
+            return true
+        }
+        switch deviceWB {
+        case .auto:
+            auto()
+        case .lockCurrent:
+            if let tt = lockedTT {
+                // 换镜头：新镜头用锁定时记下的色温/色调
+                if !lock(tt.temperature, tt.tint) { auto() }
+            } else if !switchingLens, device.isWhiteBalanceModeSupported(.locked) {
+                lockedTT = device.currentTemperatureAndTint
+                device.whiteBalanceMode = .locked   // 锁在当前增益上，画面不会跳
+            } else {
+                auto()
+            }
+        case .kelvin(let t, let tint):
+            if !lock(t, tint) {
+                auto()
+                onNotice?("这颗镜头不支持手动白平衡，已改回自动。")
+            }
+        }
+    }
+
     // MARK: - 拍摄
 
     func capture(context: CaptureContext) {
@@ -485,5 +541,15 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
                        from connection: AVCaptureConnection) {
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         preview.process(pixelBuffer: pixelBuffer)
+
+        // 约每半秒报告一次相机当前的白平衡（色温），显示在白平衡面板上
+        wbInfoCounter &+= 1
+        if wbInfoCounter % 15 == 0, let cb = onWhiteBalanceInfo,
+           let device = (connection.inputPorts.first?.input as? AVCaptureDeviceInput)?.device {
+            let tt = device.currentTemperatureAndTint
+            if tt.temperature.isFinite && tt.tint.isFinite {
+                cb(tt.temperature, tt.tint)
+            }
+        }
     }
 }

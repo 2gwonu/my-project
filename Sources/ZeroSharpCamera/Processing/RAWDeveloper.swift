@@ -11,6 +11,8 @@ struct ProcessingSettings {
     var colorNR: Float = 0.5
     var autoBrightness = true
     var wbStrength: Float = 0.7      // 自动白平衡校正强度（0 = 完全用拍摄时白平衡）
+    /// 固定的白平衡校正增益（锁定 / 预设 / 手动 / 重新冲洗时沿用原片的校正）；nil = 根据这张照片自动计算
+    var wbFixed: SIMD3<Float>? = nil
 }
 
 struct DevelopResult {
@@ -19,6 +21,8 @@ struct DevelopResult {
     let image: CGImage
     let thumbnail: CGImage?
     let stats: ImageStats?
+    /// 实际用到的白平衡校正增益（记录下来，重新冲洗时保持一致）
+    let wbGains: SIMD3<Float>
 }
 
 enum DevelopError: LocalizedError {
@@ -75,8 +79,9 @@ final class RAWDeveloper {
 
         // 自动亮度 + 自动白平衡校正：用缩小的草稿解码做统计
         var autoEV: Float = originalBaseline
-        var wbGains = SIMD3<Float>(1, 1, 1)
-        if settings.autoBrightness || settings.wbStrength > 0.001 {
+        var wbGains = settings.wbFixed ?? SIMD3<Float>(1, 1, 1)
+        let autoWB = settings.wbFixed == nil && settings.wbStrength > 0.001
+        if settings.autoBrightness || autoWB {
             if let small = CIRAWFilter(imageData: dng, identifierHint: "com.adobe.raw-image") {
                 Self.configure(small, settings: settings)
                 let native = small.nativeSize
@@ -90,8 +95,10 @@ final class RAWDeveloper {
                                                      contrast: ToneCurve.contrastExponent(look.contrast)) {
                         autoEV = ev
                     }
-                    wbGains = AutoWhiteBalance.compute(rgba: samples.values, whiteLevel: 1.0,
-                                                       strength: settings.wbStrength)
+                    if autoWB {
+                        wbGains = AutoWhiteBalance.compute(rgba: samples.values, whiteLevel: 1.0,
+                                                           strength: settings.wbStrength)
+                    }
                 }
             }
         }
@@ -131,7 +138,8 @@ final class RAWDeveloper {
             encoded = data
         }
 
-        return DevelopResult(encoded: encoded, uti: settings.fileFormat.uti, image: cg, thumbnail: thumb, stats: stats)
+        return DevelopResult(encoded: encoded, uti: settings.fileFormat.uti, image: cg, thumbnail: thumb, stats: stats,
+                             wbGains: wbGains)
     }
 
     /// 2x 镜头 = 主摄中心裁切。Bayer RAW 不包含数码变焦，所以在这里裁（成片约 300 万像素，不做插值放大）。

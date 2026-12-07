@@ -12,6 +12,8 @@ struct CaptureRecord: Codable {
     let date: Date
     /// DNG 无法作为附加资源和 JPEG 合并时，会单独存成一张照片；这里记下它的 ID，供“重新冲洗”读取
     var dngAssetID: String? = nil
+    /// 拍摄时实际用到的白平衡校正增益 [r, g, b]；重新冲洗时沿用，保证颜色和原片一致
+    var wbGains: [Float]? = nil
 }
 
 final class CaptureRecordStore {

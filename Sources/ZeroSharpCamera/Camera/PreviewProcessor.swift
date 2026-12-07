@@ -9,6 +9,8 @@ struct PreviewState {
     var crop: CGFloat = 1
     var autoBrightness = true
     var wbStrength: Float = 0.7
+    /// 固定的白平衡校正（锁定 / 预设 / 手动时）；nil = 自动计算
+    var wbFixed: SIMD3<Float>? = nil
     var grainEnabled = true
     var calibration: CalibrationCurve? = nil
 }
@@ -57,6 +59,7 @@ final class PreviewProcessor {
     private var state = PreviewState()
     private var needsEVReset = false
     private var latestStats: ImageStats?
+    private var publishedWB = SIMD3<Float>(1, 1, 1)
 
     // 以下只在视频队列访问
     private var frameIndex: UInt64 = 0
@@ -81,6 +84,13 @@ final class PreviewProcessor {
         lock.lock()
         needsEVReset = true
         lock.unlock()
+    }
+
+    /// 取景框当前正在用的白平衡校正（“锁定”时把它一起锁住）
+    var currentWBCorrection: SIMD3<Float> {
+        lock.lock()
+        defer { lock.unlock() }
+        return publishedWB
     }
 
     /// 按下快门那一刻的取景统计（未套校准曲线、未加颗粒）
@@ -115,21 +125,31 @@ final class PreviewProcessor {
         }
 
         // 自动亮度（与成片同一算法），时间上平滑，避免闪烁
-        if (st.autoBrightness || st.wbStrength > 0.001) && (frameIndex % 4 == 0 || !hasEV) {
+        let autoWB = st.wbFixed == nil && st.wbStrength > 0.001
+        if (st.autoBrightness || autoWB) && (frameIndex % 4 == 0 || !hasEV) {
             if let samples = Readback.rgbaFloat(scene, maxSide: 96, context: context) {
                 if st.autoBrightness,
                    let ev = AutoExposure.compute(rgba: samples.values, whiteLevel: ToneCurve.previewWhiteLevel,
                                                  contrast: ToneCurve.contrastExponent(st.look.contrast)) {
                     smoothedEV = hasEV ? smoothedEV + 0.3 * (ev - smoothedEV) : ev
                 }
-                // 自动白平衡校正（与成片同一算法），同样做时间平滑
-                let wb = AutoWhiteBalance.compute(rgba: samples.values, whiteLevel: ToneCurve.previewWhiteLevel,
-                                                  strength: st.wbStrength)
-                smoothedWB = hasEV ? smoothedWB + 0.3 * (wb - smoothedWB) : wb
+                // 自动白平衡校正（与成片同一算法），时间平滑得比亮度更慢，移动镜头时颜色不会忽闪
+                if autoWB {
+                    let wb = AutoWhiteBalance.compute(rgba: samples.values, whiteLevel: ToneCurve.previewWhiteLevel,
+                                                      strength: st.wbStrength)
+                    smoothedWB = hasEV ? smoothedWB + 0.18 * (wb - smoothedWB) : wb
+                }
                 hasEV = true
             }
         }
-        if st.wbStrength <= 0.001 { smoothedWB = SIMD3<Float>(1, 1, 1) }
+        if let fixed = st.wbFixed {
+            smoothedWB = fixed
+        } else if st.wbStrength <= 0.001 {
+            smoothedWB = SIMD3<Float>(1, 1, 1)
+        }
+        lock.lock()
+        publishedWB = smoothedWB
+        lock.unlock()
 
         let frame = FrameParameters(autoEV: st.autoBrightness ? smoothedEV : 0,
                                     biasEV: st.biasEV,

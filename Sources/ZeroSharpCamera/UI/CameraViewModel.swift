@@ -51,6 +51,29 @@ final class CameraViewModel: ObservableObject {
     @Published var rawIsProRAW = false
     @Published var rawPixels = 12_000_000
 
+    // MARK: 白平衡
+    /// 当前白平衡方式（每次打开 App 都从“自动”开始，免得忘了关预设）
+    @Published private(set) var wbChoice: WBChoice = .auto
+    /// 手动色温（K）/ 色调，会记住
+    @Published var manualKelvin: Float = UserDefaults.standard.object(forKey: "manualKelvin") as? Float ?? 5200 {
+        didSet {
+            guard manualKelvin != oldValue else { return }
+            UserDefaults.standard.set(manualKelvin, forKey: "manualKelvin")
+            if wbChoice == .manual { camera.setWhiteBalance(.kelvin(temperature: manualKelvin, tint: manualTint)) }
+        }
+    }
+    @Published var manualTint: Float = UserDefaults.standard.object(forKey: "manualTint") as? Float ?? 0 {
+        didSet {
+            guard manualTint != oldValue else { return }
+            UserDefaults.standard.set(manualTint, forKey: "manualTint")
+            if wbChoice == .manual { camera.setWhiteBalance(.kelvin(temperature: manualKelvin, tint: manualTint)) }
+        }
+    }
+    /// 相机当前白平衡对应的色温（系统测得的光源；锁定/预设/手动时就是设定值）
+    @Published var measuredKelvin: Float = 0
+    /// 锁定时一起锁住的 App 去偏色量
+    private var lockedCorrection: SIMD3<Float>?
+
     let settings: AppSettings
     let kernelError: String? = KernelLibrary.errorMessage
 
@@ -199,6 +222,13 @@ final class CameraViewModel: ObservableObject {
                 self?.showToast(message)
             }
         }
+        camera.onWhiteBalanceInfo = { [weak self] temperature, _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                // 变化超过 50K 才刷新界面
+                if abs(self.measuredKelvin - temperature) >= 50 { self.measuredKelvin = temperature }
+            }
+        }
         camera.onRAW = { [weak self] result in
             Task { @MainActor [weak self] in
                 self?.handleRAW(result)
@@ -215,6 +245,52 @@ final class CameraViewModel: ObservableObject {
                 self?.renderThumbnails(source: image, frame: frame)
             }
         }
+    }
+
+    // MARK: - 白平衡
+
+    func setWhiteBalance(_ choice: WBChoice) {
+        guard choice != wbChoice else { return }
+        switch choice {
+        case .auto:
+            lockedCorrection = nil
+            camera.setWhiteBalance(.auto)
+        case .locked:
+            // 相机增益锁在当前值；App 的去偏色也锁在取景框此刻的量，画面不会跳
+            lockedCorrection = settings.wbStrength > 0.001 ? camera.preview.currentWBCorrection : AutoWhiteBalance.identity
+            camera.setWhiteBalance(.lockCurrent)
+        case .preset(let p):
+            lockedCorrection = nil
+            camera.setWhiteBalance(.kelvin(temperature: p.kelvin, tint: 0))
+        case .manual:
+            lockedCorrection = nil
+            camera.setWhiteBalance(.kelvin(temperature: manualKelvin, tint: manualTint))
+        }
+        wbChoice = choice
+        pushPreviewState()
+    }
+
+    /// 非自动时使用的固定校正：锁定 = 锁住的去偏色量；预设/手动 = 不校正（完全按设定的色温）
+    var wbFixed: SIMD3<Float>? {
+        switch wbChoice {
+        case .auto: return nil
+        case .locked: return lockedCorrection ?? AutoWhiteBalance.identity
+        case .preset, .manual: return AutoWhiteBalance.identity
+        }
+    }
+
+    /// 顶栏白平衡按钮上的文字
+    var wbBadge: String {
+        switch wbChoice {
+        case .auto: return "自动"
+        case .locked: return measuredKelvin > 0 ? "锁 \(Self.kelvinText(measuredKelvin))" : "锁定"
+        case .preset(let p): return p.title
+        case .manual: return Self.kelvinText(manualKelvin)
+        }
+    }
+
+    static func kelvinText(_ k: Float) -> String {
+        "\(Int((k / 50).rounded()) * 50)K"
     }
 
     // MARK: - 风格
@@ -270,6 +346,7 @@ final class CameraViewModel: ObservableObject {
             crop: currentLens.cropFactor,
             autoBrightness: settings.autoBrightness,
             wbStrength: Float(settings.wbStrength),
+            wbFixed: wbFixed,
             grainEnabled: settings.previewGrain,
             calibration: settings.previewCalibration ? calibrationStore.curve(for: currentLens.calibrationKey) : nil
         )
@@ -347,6 +424,8 @@ final class CameraViewModel: ObservableObject {
     func shutter() {
         guard phase == .ready, !lensSwitching else { return }
         let style = selectedStyle
+        var processing = settings.processing
+        processing.wbFixed = wbFixed
         let context = CaptureContext(
             look: look(for: style, adjustments: adjustments),
             styleID: style.id,
@@ -354,7 +433,7 @@ final class CameraViewModel: ObservableObject {
             biasEV: exposureBias,
             lens: currentLens,
             previewStats: camera.preview.currentStats,
-            settings: settings.processing,
+            settings: processing,
             isMonochrome: style.isMonochrome || style.category == .blackWhite
         )
         processingCount += 1
@@ -376,10 +455,12 @@ final class CameraViewModel: ObservableObject {
                     guard let encoded = res.encoded else { throw DevelopError.encodeFailed }
                     let thumb = res.thumbnail
                     let stats = res.stats
+                    let wb = res.wbGains
                     PhotoLibraryService.save(encoded: encoded, uti: res.uti,
                                              dng: ctx.settings.saveDNG ? raw.dng : nil) { saveResult in
                         Task { @MainActor [weak self] in
-                            self?.finishCapture(saveResult: saveResult, thumbnail: thumb, stats: stats, context: ctx)
+                            self?.finishCapture(saveResult: saveResult, thumbnail: thumb, stats: stats, wbGains: wb,
+                                                context: ctx)
                         }
                     }
                 } catch {
@@ -395,7 +476,7 @@ final class CameraViewModel: ObservableObject {
     }
 
     private func finishCapture(saveResult: Result<SavedAsset, Error>, thumbnail: CGImage?,
-                               stats: ImageStats?, context: CaptureContext) {
+                               stats: ImageStats?, wbGains: SIMD3<Float>, context: CaptureContext) {
         processingCount = max(0, processingCount - 1)
         if let thumbnail { lastThumbnail = UIImage(cgImage: thumbnail) }
 
@@ -405,7 +486,8 @@ final class CameraViewModel: ObservableObject {
             records.add(id: saved.id, record: CaptureRecord(biasEV: context.biasEV, lens: context.lens.rawValue,
                                                             styleName: context.styleName,
                                                             hasDNG: wantedDNG && !saved.dngFailed, date: Date(),
-                                                            dngAssetID: saved.dngAssetID))
+                                                            dngAssetID: saved.dngAssetID,
+                                                            wbGains: [wbGains.x, wbGains.y, wbGains.z]))
             recentAssetIDs = records.ids
             if wantedDNG && saved.dngFailed {
                 showToast("照片已保存，但 DNG 原片没能保存：\(saved.pairError ?? "未知错误")")
@@ -436,6 +518,15 @@ final class CameraViewModel: ObservableObject {
 
     func record(for id: String) -> CaptureRecord? { records.record(for: id) }
 
+    /// 重新冲洗用的设置：沿用原片拍摄时的白平衡校正，颜色和原片一致（旧照片没有记录时按当前设置自动计算）
+    private func redevelopSettings(_ record: CaptureRecord?) -> ProcessingSettings {
+        var s = settings.processing
+        if let g = record?.wbGains, g.count == 3 {
+            s.wbFixed = SIMD3<Float>(g[0], g[1], g[2])
+        }
+        return s
+    }
+
     func removeMissingAsset(id: String) {
         records.remove(id: id)
         recentAssetIDs = records.ids
@@ -445,7 +536,7 @@ final class CameraViewModel: ObservableObject {
     func previewRedevelop(dng: Data, record: CaptureRecord?, style: FilmStyle, adjustments a: StyleAdjustments,
                           completion: @escaping @MainActor (CGImage?) -> Void) {
         let look = self.look(for: style, adjustments: a)
-        let settings = self.settings.processing
+        let settings = redevelopSettings(record)
         let lens = LensKind(rawValue: record?.lens ?? "") ?? .wide
         let bias = record?.biasEV ?? 0
         let developer = self.developer
@@ -461,7 +552,7 @@ final class CameraViewModel: ObservableObject {
     func exportRedevelop(dng: Data, record: CaptureRecord?, style: FilmStyle, adjustments a: StyleAdjustments,
                          completion: @escaping @MainActor (Bool) -> Void) {
         let look = self.look(for: style, adjustments: a)
-        let settings = self.settings.processing
+        let settings = redevelopSettings(record)
         let lens = LensKind(rawValue: record?.lens ?? "") ?? .wide
         let bias = record?.biasEV ?? 0
         let developer = self.developer

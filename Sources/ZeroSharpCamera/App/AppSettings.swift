@@ -17,6 +17,7 @@ final class AppSettings: ObservableObject {
         static let autoBrightness = "autoBrightness"
         static let proRAW48 = "proRAW48"
         static let wbStrength = "wbStrength"
+        static let showGrid = "showGrid"
     }
 
     private let d = UserDefaults.standard
@@ -35,6 +36,8 @@ final class AppSettings: ObservableObject {
     @Published var proRAW48: Bool { didSet { d.set(proRAW48, forKey: K.proRAW48) } }
     /// 自动白平衡校正强度（0 = 完全用拍摄时白平衡）
     @Published var wbStrength: Double { didSet { d.set(wbStrength, forKey: K.wbStrength) } }
+    /// 取景框三分法网格线
+    @Published var showGrid: Bool { didSet { d.set(showGrid, forKey: K.showGrid) } }
 
     init() {
         d.register(defaults: [
@@ -49,7 +52,8 @@ final class AppSettings: ObservableObject {
             K.histogram: true,
             K.autoBrightness: true,
             K.proRAW48: false,
-            K.wbStrength: 0.7
+            K.wbStrength: 0.7,
+            K.showGrid: false
         ])
         fileFormat = OutputFileFormat(rawValue: d.string(forKey: K.fileFormat) ?? "") ?? .jpeg
         quality = d.double(forKey: K.quality)
@@ -63,6 +67,7 @@ final class AppSettings: ObservableObject {
         autoBrightness = d.bool(forKey: K.autoBrightness)
         proRAW48 = d.bool(forKey: K.proRAW48)
         wbStrength = d.double(forKey: K.wbStrength)
+        showGrid = d.bool(forKey: K.showGrid)
     }
 
     var processing: ProcessingSettings {
