@@ -188,7 +188,9 @@ struct RedevelopView: View {
     private func load() {
         styleID = model.selectedStyleID
         adjustments = model.adjustments
-        PhotoLibraryService.loadDNG(id: assetID) { result in
+        // DNG 可能和照片合并保存（附加资源），也可能单独存成了另一张照片
+        let dngID = model.record(for: assetID)?.dngAssetID ?? assetID
+        PhotoLibraryService.loadDNG(id: dngID) { result in
             Task { @MainActor in
                 switch result {
                 case .success(let data):

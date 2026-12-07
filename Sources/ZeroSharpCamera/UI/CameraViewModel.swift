@@ -367,17 +367,24 @@ final class CameraViewModel: ObservableObject {
         }
     }
 
-    private func finishCapture(saveResult: Result<String, Error>, thumbnail: CGImage?,
+    private func finishCapture(saveResult: Result<SavedAsset, Error>, thumbnail: CGImage?,
                                stats: ImageStats?, context: CaptureContext) {
         processingCount = max(0, processingCount - 1)
         if let thumbnail { lastThumbnail = UIImage(cgImage: thumbnail) }
 
         switch saveResult {
-        case .success(let id):
-            records.add(id: id, record: CaptureRecord(biasEV: context.biasEV, lens: context.lens.rawValue,
-                                                      styleName: context.styleName,
-                                                      hasDNG: context.settings.saveDNG, date: Date()))
+        case .success(let saved):
+            let wantedDNG = context.settings.saveDNG
+            records.add(id: saved.id, record: CaptureRecord(biasEV: context.biasEV, lens: context.lens.rawValue,
+                                                            styleName: context.styleName,
+                                                            hasDNG: wantedDNG && !saved.dngFailed, date: Date(),
+                                                            dngAssetID: saved.dngAssetID))
             recentAssetIDs = records.ids
+            if wantedDNG && saved.dngFailed {
+                showToast("照片已保存，但 DNG 原片没能保存：\(saved.pairError ?? "未知错误")")
+            } else if saved.dngSeparate {
+                showToast("DNG 无法和照片合并，已单独存为一张：\(saved.pairError ?? "")")
+            }
         case .failure(let error):
             showToast(error.localizedDescription)
         }
@@ -443,8 +450,8 @@ final class CameraViewModel: ObservableObject {
                         guard let self else { return }
                         self.processingCount = max(0, self.processingCount - 1)
                         switch saveResult {
-                        case .success(let id):
-                            self.records.add(id: id, record: CaptureRecord(biasEV: bias, lens: lens.rawValue,
+                        case .success(let saved):
+                            self.records.add(id: saved.id, record: CaptureRecord(biasEV: bias, lens: lens.rawValue,
                                                                            styleName: style.name, hasDNG: false,
                                                                            date: Date()))
                             self.recentAssetIDs = self.records.ids

@@ -10,6 +10,8 @@ struct CaptureRecord: Codable {
     let styleName: String
     let hasDNG: Bool
     let date: Date
+    /// DNG 无法作为附加资源和 JPEG 合并时，会单独存成一张照片；这里记下它的 ID，供“重新冲洗”读取
+    var dngAssetID: String? = nil
 }
 
 final class CaptureRecordStore {
@@ -75,6 +77,15 @@ final class PlaceholderBox {
     var id: String?
 }
 
+/// 一次保存的结果
+struct SavedAsset: Sendable {
+    let id: String                 // JPEG/HEIC 所在的照片
+    let dngAssetID: String?        // DNG 单独保存时的照片 ID（合并保存成功时为 nil）
+    let dngSeparate: Bool          // 是否因为合并失败而改成分开保存
+    let dngFailed: Bool            // DNG 是否最终没能保存
+    let pairError: String?         // 合并保存失败的原因（显示给用户）
+}
+
 enum PhotoLibraryService {
 
     static func requestAuthorization(_ completion: @escaping @Sendable (PHAuthorizationStatus) -> Void) {
@@ -98,30 +109,71 @@ enum PhotoLibraryService {
     }
 
     /// 保存 JPEG/HEIC（主资源）+ 可选 DNG（附加资源 .alternatePhoto）。不写位置信息。
+    ///
+    /// ⚠️ 相册有时会拒绝把 DNG 作为 JPEG 的附加资源（PHPhotosErrorDomain 3300“资源无效”），
+    /// 常见原因是两者的尺寸/方向不一致（例如 2x 裁切后的 JPEG 只有约 300 万像素，而 DNG 是 1200 万像素）。
+    /// 这时自动改为：JPEG 单独存一张，DNG 再单独存一张（相册里会看到两张），并明确提示，不会丢照片。
     static func save(encoded: Data, uti: String, dng: Data?,
-                     completion: @escaping @Sendable (Result<String, Error>) -> Void) {
+                     completion: @escaping @Sendable (Result<SavedAsset, Error>) -> Void) {
         guard canWrite else {
             completion(.failure(PhotoLibraryError.notAuthorized))
             return
         }
+        var resources: [(PHAssetResourceType, Data, String)] = [(.photo, encoded, uti)]
+        if let dng { resources.append((.alternatePhoto, dng, rawUTI)) }
+        create(resources: resources) { result in
+            switch result {
+            case .success(let id):
+                completion(.success(SavedAsset(id: id, dngAssetID: nil, dngSeparate: false,
+                                               dngFailed: false, pairError: nil)))
+            case .failure(let pairError):
+                guard let dng else {
+                    completion(.failure(PhotoLibraryError.saveFailed(describe(pairError))))
+                    return
+                }
+                // 合并失败 → 分开保存
+                create(resources: [(.photo, encoded, uti)]) { mainResult in
+                    switch mainResult {
+                    case .failure(let error):
+                        completion(.failure(PhotoLibraryError.saveFailed(describe(error))))
+                    case .success(let id):
+                        create(resources: [(.photo, dng, rawUTI)]) { dngResult in
+                            let dngID = try? dngResult.get()
+                            completion(.success(SavedAsset(id: id, dngAssetID: dngID, dngSeparate: true,
+                                                           dngFailed: dngID == nil,
+                                                           pairError: describe(pairError))))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    static let rawUTI = "com.adobe.raw-image"
+
+    private static func describe(_ error: Error) -> String {
+        let ns = error as NSError
+        return "\(ns.localizedDescription)（\(ns.domain) \(ns.code)）"
+    }
+
+    /// 用给定的资源新建一张照片，返回它的 localIdentifier
+    private static func create(resources: [(PHAssetResourceType, Data, String)],
+                               completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         let box = PlaceholderBox()
         PHPhotoLibrary.shared().performChanges({
             let request = PHAssetCreationRequest.forAsset()
             request.creationDate = Date()
-            let main = PHAssetResourceCreationOptions()
-            main.uniformTypeIdentifier = uti
-            request.addResource(with: .photo, data: encoded, options: main)
-            if let dng {
-                let raw = PHAssetResourceCreationOptions()
-                raw.uniformTypeIdentifier = "com.adobe.raw-image"
-                request.addResource(with: .alternatePhoto, data: dng, options: raw)
+            for (type, data, uti) in resources {
+                let options = PHAssetResourceCreationOptions()
+                options.uniformTypeIdentifier = uti
+                request.addResource(with: type, data: data, options: options)
             }
             box.id = request.placeholderForCreatedAsset?.localIdentifier
         }, completionHandler: { success, error in
             if success, let id = box.id {
                 completion(.success(id))
             } else {
-                completion(.failure(PhotoLibraryError.saveFailed(error?.localizedDescription ?? "未知错误")))
+                completion(.failure(error ?? PhotoLibraryError.saveFailed("未知错误")))
             }
         })
     }
@@ -150,7 +202,7 @@ enum PhotoLibraryService {
         guard let asset = asset(for: id) else { return nil }
         let resources = PHAssetResource.assetResources(for: asset)
         return resources.first { $0.type == .alternatePhoto }
-            ?? resources.first { $0.uniformTypeIdentifier == "com.adobe.raw-image" }
+            ?? resources.first { $0.uniformTypeIdentifier == rawUTI }
     }
 
     static func loadDNG(id: String, completion: @escaping @Sendable (Result<Data, Error>) -> Void) {
