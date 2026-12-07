@@ -4,10 +4,12 @@ import Foundation
 ///
 /// 规则：
 ///  1. 让第 99.5 百分位亮度经过色调曲线后落在约 90% 白（sRGB 编码 0.90）；
-///  2. 同时让中间调（中位数）保持正常：结果被限制在“中间调正好落在中灰”的 ±1 EV 以内；
+///  2. 同时让中间调（中位数）保持正常：结果最多比“中间调正好落在中灰”暗 1/3 EV、亮 1 EV。
+///     不允许为了把高光放到 90% 白而把整张照片压暗——高光交给色调曲线的柔和肩部去过渡
+///     （配合高光优先测光：RAW 里高光没过曝，曲线会把它们平滑地压到白色以下，照片不会变暗）；
 ///  3. 如果高光已经被传感器截断（过曝面积 > 0.3%），99.5 百分位不可信，改为以中间调为准，
 ///     传感器白点会通过色调曲线映射为白色，不会出现灰色的“死白”；
-///  4. 很暗的场景（夜景）中灰目标会适当降低，保留低调氛围；
+///  4. 很暗的场景（夜景）中灰目标会适当降低，保留一点低调氛围（但不会太暗）；
 ///  5. 最终限制在 -3…+5 EV。
 enum AutoExposure {
     /// - Parameters:
@@ -41,8 +43,8 @@ enum AutoExposure {
         let isClipped = Float(clipped) / Float(n) > 0.003
 
         // 低调场景适度保留暗的氛围
-        let darkness = min(max(powf(median / 0.02, 0.25), 0.5), 1.0)
-        let midTarget: Float = 0.18 * darkness
+        let darkness = min(max(powf(median / 0.02, 0.25), 0.6), 1.0)
+        let midTarget: Float = 0.19 * darkness
         let evMid = log2f(midTarget / max(median, 1e-6))
 
         var ev: Float
@@ -61,7 +63,7 @@ enum AutoExposure {
                 }
                 e += 1.0 / 32.0
             }
-            ev = min(max(evHi, evMid - 1.0), evMid + 1.0)
+            ev = min(max(evHi, evMid - 1.0 / 3.0), evMid + 1.0)
         }
         return min(max(ev, -3), 5)
     }
