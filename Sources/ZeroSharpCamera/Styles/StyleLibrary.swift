@@ -116,6 +116,9 @@ enum StyleLibrary {
         if let from = lut.resampledFrom {
             return "原始尺寸 \(from)³ 超过 64³，已平滑降采样到 64³ 使用。"
         }
+        if let from = lut.upsampledFrom {
+            return "原始网格 \(from)³ 较稀，已用单调三次插值平滑升采样到 \(lut.size)³（经过原始每个格点，不增加细节，只消除折线）。"
+        }
         return nil
     }
 

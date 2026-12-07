@@ -78,6 +78,7 @@ struct StyleCell: View {
                 .font(.system(size: 10, weight: selected ? .semibold : .regular))
                 .foregroundStyle(selected ? Color.yellow : Color.white.opacity(0.85))
                 .lineLimit(1)
+                .minimumScaleFactor(0.75)
                 .frame(width: 60)
         }
         .contentShape(Rectangle())

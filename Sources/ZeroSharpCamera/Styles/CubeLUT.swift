@@ -9,6 +9,7 @@ struct CubeLUT {
     let values: [Float]          // size³ × RGB
     let isMonochrome: Bool       // 所有输出都几乎没有色度 → 黑白 LUT
     var resampledFrom: Int?      // 尺寸超过 64 时被降采样，记录原尺寸（会在界面上明确提示）
+    var upsampledFrom: Int? = nil // 尺寸小于 33 时被平滑升采样，记录原尺寸（会在界面上明确提示）
 }
 
 enum CubeLUTError: LocalizedError {
@@ -40,6 +41,15 @@ enum CubeLUTError: LocalizedError {
 enum CubeLUTParser {
     /// CIColorCube 可靠支持的最大尺寸。更大的 LUT 会被三线性降采样到 64，并在界面上提示。
     static let maxNativeSize = 64
+
+    /// 小于这个尺寸的 LUT 网格太稀（例如 G'MIC 网站提供的 .cube 是 13³），
+    /// CIColorCube 只做三线性插值，在平滑渐变（天空、肤色）里会留下可见的折线/色带。
+    /// 因此先用“逐轴单调三次插值”升采样到 33³ 再交给 CIColorCube：
+    ///   · 曲面经过原始每一个格点 —— LUT 本身的颜色不变，不增加任何“细节”；
+    ///   · 一阶导数连续 —— 格点之间是平滑曲线，而不是折线；
+    ///   · 单调、不过冲（Fritsch–Carlson）—— 不会凭空产生原数据没有的亮度反转或色彩。
+    /// 33³ 网格上三线性插值与该平滑曲面的误差远小于 8 位输出的 1/255。
+    static let minSmoothSize = 33
 
     static func parse(url: URL) throws -> CubeLUT {
         let data = try Data(contentsOf: url)
@@ -153,8 +163,126 @@ enum CubeLUTParser {
                           values: values, isMonochrome: maxChroma < 0.012, resampledFrom: nil)
         if size > maxNativeSize {
             lut = resample(lut, to: maxNativeSize)
+        } else if size < minSmoothSize {
+            lut = upsampleSmooth(lut, to: minSmoothSize)
         }
         return lut
+    }
+
+    // MARK: - 平滑升采样（单调三次 Hermite，逐轴可分离）
+
+    /// 把 size³ 的 LUT 升采样到 n³：依次沿 R、G、B 三个轴做一维单调三次插值。
+    static func upsampleSmooth(_ lut: CubeLUT, to n: Int) -> CubeLUT {
+        var values = lut.values
+        var dims = (lut.size, lut.size, lut.size)
+        for axis in 0..<3 {
+            (values, dims) = resampleAxis(values, dims, axis: axis, to: n)
+        }
+        var out = CubeLUT(title: lut.title, size: n, domainMin: lut.domainMin, domainMax: lut.domainMax,
+                          values: values, isMonochrome: lut.isMonochrome, resampledFrom: nil)
+        out.upsampledFrom = lut.size
+        return out
+    }
+
+    /// 沿一个轴（0 = R，1 = G，2 = B）重采样。数据布局：3 × (r + nR·(g + nG·b))，红色变化最快。
+    private static func resampleAxis(_ v: [Float], _ d: (Int, Int, Int), axis: Int,
+                                     to n: Int) -> ([Float], (Int, Int, Int)) {
+        var nd = d
+        let src: Int
+        switch axis {
+        case 0: src = d.0; nd.0 = n
+        case 1: src = d.1; nd.1 = n
+        default: src = d.2; nd.2 = n
+        }
+        var out = [Float](repeating: 0, count: nd.0 * nd.1 * nd.2 * 3)
+
+        // 每个输出位置落在哪一段、段内位置 t（格点间距按 1 计）
+        let scale = Float(src - 1) / Float(n - 1)
+        var seg = [Int](repeating: 0, count: n)
+        var frac = [Float](repeating: 0, count: n)
+        for i in 0..<n {
+            let x = Float(i) * scale
+            let k = min(Int(x), src - 2)
+            seg[i] = k
+            frac[i] = min(max(x - Float(k), 0), 1)
+        }
+
+        @inline(__always) func index(_ r: Int, _ g: Int, _ b: Int, _ dims: (Int, Int, Int)) -> Int {
+            3 * (r + dims.0 * (g + dims.1 * b))
+        }
+        @inline(__always) func coords(_ k: Int, _ a: Int, _ b: Int) -> (Int, Int, Int) {
+            switch axis {
+            case 0: return (k, a, b)
+            case 1: return (a, k, b)
+            default: return (a, b, k)
+            }
+        }
+
+        let others: (Int, Int)
+        switch axis {
+        case 0: others = (d.1, d.2)
+        case 1: others = (d.0, d.2)
+        default: others = (d.0, d.1)
+        }
+        let count1 = others.0, count2 = others.1
+
+        var line = [Float](repeating: 0, count: src)
+        var slope = [Float](repeating: 0, count: src)
+        for a in 0..<count1 {
+            for b in 0..<count2 {
+                for c in 0..<3 {
+                    for k in 0..<src {
+                        let p = coords(k, a, b)
+                        line[k] = v[index(p.0, p.1, p.2, d) + c]
+                    }
+                    monotoneSlopes(line, &slope)
+                    for i in 0..<n {
+                        let k = seg[i], t = frac[i]
+                        let t2 = t * t, t3 = t2 * t
+                        let h00 = 2 * t3 - 3 * t2 + 1
+                        let h10 = t3 - 2 * t2 + t
+                        let h01 = -2 * t3 + 3 * t2
+                        let h11 = t3 - t2
+                        let y = h00 * line[k] + h10 * slope[k] + h01 * line[k + 1] + h11 * slope[k + 1]
+                        let p = coords(i, a, b)
+                        out[index(p.0, p.1, p.2, nd) + c] = y
+                    }
+                }
+            }
+        }
+        return (out, nd)
+    }
+
+    /// Fritsch–Carlson 单调斜率：保证每一段插值不超出两端格点的范围。
+    private static func monotoneSlopes(_ y: [Float], _ m: inout [Float]) {
+        let n = y.count
+        guard n >= 2 else { return }
+        var delta = [Float](repeating: 0, count: n - 1)
+        for k in 0..<(n - 1) { delta[k] = y[k + 1] - y[k] }
+        m[0] = delta[0]
+        m[n - 1] = delta[n - 2]
+        if n > 2 {
+            for k in 1..<(n - 1) {
+                m[k] = (delta[k - 1] * delta[k] <= 0) ? 0 : (delta[k - 1] + delta[k]) * 0.5
+            }
+        }
+        for k in 0..<(n - 1) {
+            if delta[k] == 0 {
+                m[k] = 0
+                m[k + 1] = 0
+                continue
+            }
+            let alpha = m[k] / delta[k]
+            let beta = m[k + 1] / delta[k]
+            if alpha < 0 { m[k] = 0 }
+            if beta < 0 { m[k + 1] = 0 }
+            let s = alpha * alpha + beta * beta
+            if s > 9 {
+                let tau = 3 / s.squareRoot()
+                m[k] = tau * alpha * delta[k]
+                m[k + 1] = tau * beta * delta[k]
+            }
+        }
     }
 
     /// 三线性降采样（仅用于超过 64 的 LUT）
