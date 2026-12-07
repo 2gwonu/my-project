@@ -1,0 +1,81 @@
+name: Build IPA
+
+# 每次推送代码或在 Actions 页面手动点 “Run workflow” 都会编译。
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 60
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 显示 Xcode 版本
+        run: |
+          xcodebuild -version
+          ls /Applications | grep -i xcode || true
+
+      # Xcode 26 起 Metal 编译器是单独下载的组件，没有它 .metal 文件会编译失败。
+      # 旧版 Xcode 不认识这个参数，失败也无所谓，所以加了 || true。
+      - name: 准备 Metal 工具链（Xcode 26+ 需要）
+        run: |
+          xcodebuild -downloadComponent MetalToolchain || echo "当前 Xcode 不需要单独下载 Metal 工具链"
+
+      - name: 安装 XcodeGen
+        run: brew install xcodegen
+
+      - name: 生成 Xcode 工程
+        run: |
+          xcodegen generate
+          echo "打包进 App 的 LUT 文件："
+          find LUTs -iname "*.cube" | sort || true
+
+      - name: 编译（不签名）
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project ZeroSharpCamera.xcodeproj \
+            -scheme ZeroSharpCamera \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build 2>&1 | tee build.log
+
+      - name: 编译失败时列出错误
+        if: failure()
+        run: |
+          echo "================ 编译错误（把下面这些发给 Claude） ================"
+          grep -E "error:|fatal error" build.log | sort -u | head -80 || true
+
+      - name: 上传编译日志
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build.log
+          if-no-files-found: ignore
+
+      - name: 打包 IPA
+        run: |
+          APP_PATH="build/Build/Products/Release-iphoneos/ZeroSharpCamera.app"
+          test -d "$APP_PATH"
+          test -f "$APP_PATH/default.metallib" && echo "Metal 内核已打包" || echo "警告：没有找到 default.metallib"
+          rm -rf Payload ZeroSharpCamera.ipa
+          mkdir Payload
+          cp -R "$APP_PATH" Payload/
+          zip -qry ZeroSharpCamera.ipa Payload
+          ls -lh ZeroSharpCamera.ipa
+
+      - name: 上传 IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: ZeroSharpCamera-ipa
+          path: ZeroSharpCamera.ipa

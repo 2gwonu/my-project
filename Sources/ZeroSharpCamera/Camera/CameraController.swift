@@ -1,0 +1,391 @@
+import AVFoundation
+import CoreImage
+import Foundation
+
+/// 相机会话：镜头探测、格式选择、关闭系统 HDR / 局部色调映射 / 防抖、Bayer RAW 拍摄、对焦测光。
+/// 所有 AVCaptureSession 操作都在 sessionQueue 上串行执行。
+final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
+    let session = AVCaptureSession()
+    let preview: PreviewProcessor
+
+    private let sessionQueue = DispatchQueue(label: "zs.camera.session")
+    private let videoQueue = DispatchQueue(label: "zs.camera.video", qos: .userInteractive)
+    private let photoOutput = AVCapturePhotoOutput()
+    private let videoOutput = AVCaptureVideoDataOutput()
+
+    private var deviceInput: AVCaptureDeviceInput?
+    private var devices: [LensKind: AVCaptureDevice] = [:]
+    private var chosenFormats: [String: AVCaptureDevice.Format] = [:]
+    private var rawFormat: OSType?
+    private var rotationCoordinator: AVCaptureDevice.RotationCoordinator?
+    private var inFlight: [Int64: PhotoCaptureDelegate] = [:]
+    private var currentBias: Float = 0
+    private var isConfigured = false
+    private var activeLens: LensKind = .wide
+
+    var onReady: (@Sendable ([LensOption], ClosedRange<Float>, LensKind) -> Void)?
+    var onLensChanged: (@Sendable (LensKind, Bool, ClosedRange<Float>) -> Void)?
+    var onError: (@Sendable (String) -> Void)?
+    var onShutter: (@Sendable () -> Void)?
+    var onRAW: (@Sendable (Result<CapturedRAW, Error>) -> Void)?
+
+    init(preview: PreviewProcessor) {
+        self.preview = preview
+        super.init()
+    }
+
+    // MARK: - 启动 / 停止
+
+    func start() {
+        sessionQueue.async { [self] in
+            if !isConfigured { configureSession() }
+            if isConfigured && !session.isRunning { session.startRunning() }
+        }
+    }
+
+    func stop() {
+        sessionQueue.async { [self] in
+            if session.isRunning { session.stopRunning() }
+        }
+    }
+
+    private func configureSession() {
+        session.beginConfiguration()
+        // 不让会话自动把色彩空间改成 P3 / HLG，我们自己指定 sRGB
+        session.automaticallyConfiguresCaptureDeviceWideColor = false
+        if session.canSetSessionPreset(.photo) { session.sessionPreset = .photo }
+
+        guard session.canAddOutput(photoOutput) else {
+            session.commitConfiguration()
+            onError?("无法添加拍照输出。")
+            return
+        }
+        session.addOutput(photoOutput)
+
+        videoOutput.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_32BGRA)]
+        videoOutput.alwaysDiscardsLateVideoFrames = true
+        videoOutput.deliversPreviewSizedOutputBuffers = true
+        videoOutput.setSampleBufferDelegate(self, queue: videoQueue)
+        if session.canAddOutput(videoOutput) {
+            session.addOutput(videoOutput)
+        } else {
+            session.commitConfiguration()
+            onError?("无法添加取景视频输出。")
+            return
+        }
+        session.commitConfiguration()
+
+        // 探测每颗镜头是否支持 Bayer RAW；不支持的自动隐藏
+        var options: [LensOption] = []
+        let teleLabel = Self.teleLabel()
+        for kind in [LensKind.ultraWide, .wide, .tele] {
+            guard let device = AVCaptureDevice.default(kind.deviceType, for: .video, position: .back) else { continue }
+            if attach(device: device) {
+                devices[kind] = device
+                switch kind {
+                case .ultraWide:
+                    options.append(LensOption(kind: .ultraWide, label: "0.5"))
+                case .wide:
+                    options.append(LensOption(kind: .wide, label: "1"))
+                    options.append(LensOption(kind: .wide2x, label: "2"))
+                case .tele:
+                    options.append(LensOption(kind: .tele, label: teleLabel))
+                case .wide2x:
+                    break
+                }
+            }
+        }
+
+        let startKind: LensKind
+        if devices[.wide] != nil {
+            startKind = .wide
+        } else if let first = options.first?.kind.physical {
+            startKind = first
+        } else {
+            onError?("没有找到支持 Bayer RAW 的后置镜头。")
+            return
+        }
+        guard let startDevice = devices[startKind], attach(device: startDevice) else {
+            onError?("相机初始化失败。")
+            return
+        }
+        activeLens = startKind
+        isConfigured = true
+        onReady?(options.sorted { $0.kind.order < $1.kind.order }, biasRange(startDevice), startKind)
+    }
+
+    private func biasRange(_ device: AVCaptureDevice) -> ClosedRange<Float> {
+        let lo = max(device.minExposureTargetBias, -3)
+        let hi = min(device.maxExposureTargetBias, 3)
+        return lo < hi ? lo...hi : -2...2
+    }
+
+    /// 长焦是 3x 还是 5x：用三摄虚拟设备的切换倍率推算
+    private static func teleLabel() -> String {
+        if let triple = AVCaptureDevice.default(.builtInTripleCamera, for: .video, position: .back) {
+            let f = triple.virtualDeviceSwitchOverVideoZoomFactors.map { $0.doubleValue }
+            if f.count >= 2, f[0] > 0 {
+                let r = f[1] / f[0]
+                if abs(r - r.rounded()) < 0.08 { return "\(Int(r.rounded()))" }
+                return String(format: "%.1f", r)
+            }
+        }
+        return "3"
+    }
+
+    // MARK: - 设备与格式
+
+    /// 把设备接到会话上，选格式，关闭系统算法，确认 Bayer RAW 可用。
+    private func attach(device: AVCaptureDevice) -> Bool {
+        session.beginConfiguration()
+        if let old = deviceInput {
+            session.removeInput(old)
+            deviceInput = nil
+        }
+        guard let input = try? AVCaptureDeviceInput(device: device), session.canAddInput(input) else {
+            session.commitConfiguration()
+            return false
+        }
+        session.addInput(input)
+        deviceInput = input
+        if session.canSetSessionPreset(.photo) { session.sessionPreset = .photo }
+        session.commitConfiguration()
+
+        var ok = false
+        if let cached = chosenFormats[device.uniqueID] {
+            apply(format: cached, to: device)
+            ok = refreshRAWFormat()
+        }
+        if !ok {
+            // 优先选择：8 位 SDR（非 10 位 HDR 视频格式）、支持 sRGB、4:3、支持 1200 万像素拍照的格式，
+            // 并逐个确认 Bayer RAW 真的可用
+            for format in Self.rankedFormats(for: device).prefix(6) {
+                apply(format: format, to: device)
+                if refreshRAWFormat() {
+                    chosenFormats[device.uniqueID] = format
+                    ok = true
+                    break
+                }
+            }
+        }
+        if !ok {
+            // 退回系统 .photo 预设
+            session.beginConfiguration()
+            if session.canSetSessionPreset(.photo) { session.sessionPreset = .photo }
+            session.commitConfiguration()
+            configureLocked(device)
+            ok = refreshRAWFormat()
+        }
+
+        if ok {
+            if let c = videoOutput.connection(with: .video), c.isVideoStabilizationSupported {
+                c.preferredVideoStabilizationMode = .off   // 关闭防抖：避免取景画面被裁切
+            }
+            // 旋转协调器：拍摄时读取“水平拍摄角度”，写入照片方向（Apple 的 AVCam 示例也在非主线程创建）
+            rotationCoordinator = AVCaptureDevice.RotationCoordinator(device: device, previewLayer: nil)
+        }
+        return ok
+    }
+
+    private func apply(format: AVCaptureDevice.Format, to device: AVCaptureDevice) {
+        session.beginConfiguration()
+        do {
+            try device.lockForConfiguration()
+            device.activeFormat = format
+            device.unlockForConfiguration()
+        } catch {}
+        session.commitConfiguration()
+        configureLocked(device)
+    }
+
+    /// 关闭硬件层面的 HDR 与局部色调映射，色彩空间设为 sRGB。
+    private func configureLocked(_ device: AVCaptureDevice) {
+        do {
+            try device.lockForConfiguration()
+        } catch {
+            return
+        }
+        defer { device.unlockForConfiguration() }
+        let f = device.activeFormat
+
+        if f.supportedColorSpaces.contains(.sRGB) {
+            device.activeColorSpace = .sRGB   // 不使用 P3 / HLG / Apple Log
+        }
+        // 必须先关掉“自动调整”，才能手动设置 isVideoHDREnabled，否则会抛异常
+        device.automaticallyAdjustsVideoHDREnabled = false
+        if f.isVideoHDRSupported {
+            device.isVideoHDREnabled = false
+        }
+        // ⚠️ 关于 isGlobalToneMappingEnabled（与需求原文不同，这里设为 true，原因如下）：
+        // Apple 文档：默认值 false 表示“不同像素可以使用不同的色调曲线”，也就是局部色调映射；
+        // 设为 true 才是“整幅画面用同一条全局色调曲线”。我们的目标是去掉局部色调映射，
+        // 所以在格式支持时把它打开（true）。如果设为 false，等于保留系统默认的局部色调映射。
+        if f.isGlobalToneMappingSupported {
+            device.isGlobalToneMappingEnabled = true
+        }
+        if f.videoSupportedFrameRateRanges.contains(where: { $0.minFrameRate <= 30 && $0.maxFrameRate >= 30 }) {
+            device.activeVideoMinFrameDuration = CMTime(value: 1, timescale: 30)
+        }
+        if device.isFocusModeSupported(.continuousAutoFocus) {
+            device.focusMode = .continuousAutoFocus
+        }
+        if device.isExposureModeSupported(.continuousAutoExposure) {
+            device.exposureMode = .continuousAutoExposure
+        }
+        if device.isWhiteBalanceModeSupported(.continuousAutoWhiteBalance) {
+            device.whiteBalanceMode = .continuousAutoWhiteBalance
+        }
+        let bias = min(max(currentBias, device.minExposureTargetBias), device.maxExposureTargetBias)
+        device.setExposureTargetBias(bias, completionHandler: nil)
+    }
+
+    private func refreshRAWFormat() -> Bool {
+        rawFormat = photoOutput.availableRawPhotoPixelFormatTypes.first {
+            AVCapturePhotoOutput.isBayerRAWPixelFormat($0)
+        }
+        return rawFormat != nil
+    }
+
+    private static func rankedFormats(for device: AVCaptureDevice) -> [AVCaptureDevice.Format] {
+        let full = kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+        let video = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+        var scored: [(format: AVCaptureDevice.Format, score: Double)] = []
+        for f in device.formats {
+            let desc = f.formatDescription
+            let sub = CMFormatDescriptionGetMediaSubType(desc)
+            guard sub == full || sub == video else { continue }            // 8 位，排除 10 位 HDR 视频格式
+            let d = CMVideoFormatDescriptionGetDimensions(desc)
+            guard d.height > 0 else { continue }
+            let aspect = Double(d.width) / Double(d.height)
+            guard abs(aspect - 4.0 / 3.0) < 0.02 else { continue }
+            guard f.supportedColorSpaces.contains(.sRGB) else { continue }
+            guard f.videoSupportedFrameRateRanges.contains(where: { $0.maxFrameRate >= 29 }) else { continue }
+
+            var score = 0.0
+            let photoAreas = f.supportedMaxPhotoDimensions.map { Int($0.width) * Int($0.height) }
+            if photoAreas.contains(where: { $0 >= 11_000_000 && $0 <= 12_600_000 }) { score += 100 }
+            if (photoAreas.max() ?? 0) > 13_000_000 { score -= 15 }
+            score -= abs(Double(d.width) - 1920) / 200
+            if sub == full { score += 2 }
+            if f.isGlobalToneMappingSupported { score += 3 }
+            scored.append((f, score))
+        }
+        return scored.sorted { $0.score > $1.score }.map { $0.format }
+    }
+
+    // MARK: - 镜头切换
+
+    func select(lens: LensKind) {
+        sessionQueue.async { [self] in
+            guard isConfigured else { return }
+            let target = lens.physical
+            let current = activeLens.physical
+            if target == current {
+                activeLens = lens
+                let range = deviceInput.map { biasRange($0.device) } ?? -2...2
+                onLensChanged?(lens, true, range)
+                return
+            }
+            guard let device = devices[target] else {
+                onLensChanged?(activeLens, false, -2...2)
+                return
+            }
+            preview.mailbox.clear()
+            if attach(device: device) {
+                activeLens = lens
+                preview.resetAutoExposure()
+                onLensChanged?(lens, true, biasRange(device))
+            } else {
+                if let back = devices[current] { _ = attach(device: back) }
+                let range = deviceInput.map { biasRange($0.device) } ?? -2...2
+                onLensChanged?(activeLens, false, range)
+            }
+        }
+    }
+
+    // MARK: - 对焦 / 测光 / 曝光补偿
+
+    /// devicePoint：设备坐标（0…1，横屏传感器方向）
+    func focus(at devicePoint: CGPoint) {
+        sessionQueue.async { [self] in
+            guard let device = deviceInput?.device else { return }
+            do {
+                try device.lockForConfiguration()
+            } catch {
+                return
+            }
+            if device.isFocusPointOfInterestSupported {
+                device.focusPointOfInterest = devicePoint
+                if device.isFocusModeSupported(.continuousAutoFocus) {
+                    device.focusMode = .continuousAutoFocus
+                } else if device.isFocusModeSupported(.autoFocus) {
+                    device.focusMode = .autoFocus
+                }
+            }
+            if device.isExposurePointOfInterestSupported {
+                device.exposurePointOfInterest = devicePoint
+                if device.isExposureModeSupported(.continuousAutoExposure) {
+                    device.exposureMode = .continuousAutoExposure
+                }
+            }
+            device.unlockForConfiguration()
+        }
+    }
+
+    func setExposureBias(_ ev: Float) {
+        sessionQueue.async { [self] in
+            currentBias = ev
+            guard let device = deviceInput?.device else { return }
+            do {
+                try device.lockForConfiguration()
+                let b = min(max(ev, device.minExposureTargetBias), device.maxExposureTargetBias)
+                device.setExposureTargetBias(b, completionHandler: nil)
+                device.unlockForConfiguration()
+            } catch {}
+        }
+    }
+
+    // MARK: - 拍摄
+
+    func capture(context: CaptureContext) {
+        sessionQueue.async { [self] in
+            guard let raw = rawFormat, session.isRunning else {
+                onRAW?(.failure(CaptureError.rawUnavailable))
+                return
+            }
+            // 只拍单帧 Bayer RAW：不请求处理后的照片，因此不会触发 Deep Fusion / Smart HDR 等多帧合成
+            let settings = AVCapturePhotoSettings(rawPixelFormatType: raw)
+            settings.photoQualityPrioritization = .speed
+            if photoOutput.supportedFlashModes.contains(.off) {
+                settings.flashMode = .off
+            }
+            if let connection = photoOutput.connection(with: .video), let rc = rotationCoordinator {
+                let angle = rc.videoRotationAngleForHorizonLevelCapture
+                if connection.isVideoRotationAngleSupported(angle) {
+                    connection.videoRotationAngle = angle
+                }
+            }
+
+            let id = settings.uniqueID
+            let delegate = PhotoCaptureDelegate(
+                context: context,
+                willCapture: { [weak self] in self?.onShutter?() },
+                completion: { [weak self] result in
+                    guard let self else { return }
+                    self.sessionQueue.async { self.inFlight[id] = nil }
+                    self.onRAW?(result)
+                }
+            )
+            inFlight[id] = delegate
+            photoOutput.capturePhoto(with: settings, delegate: delegate)
+        }
+    }
+
+    // MARK: - 取景帧
+
+    func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer,
+                       from connection: AVCaptureConnection) {
+        guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        preview.process(pixelBuffer: pixelBuffer)
+    }
+}

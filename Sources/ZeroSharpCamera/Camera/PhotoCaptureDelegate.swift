@@ -1,0 +1,71 @@
+import AVFoundation
+import Foundation
+
+/// 拍摄那一刻的全部上下文：风格、曝光补偿、镜头、取景帧统计（用于自动校准）、保存设置。
+struct CaptureContext {
+    let look: LookParameters
+    let styleID: String
+    let styleName: String
+    let biasEV: Float
+    let lens: LensKind
+    let previewStats: ImageStats?
+    let settings: ProcessingSettings
+    let isMonochrome: Bool
+}
+
+struct CapturedRAW {
+    let dng: Data
+    let context: CaptureContext
+}
+
+enum CaptureError: LocalizedError {
+    case rawUnavailable
+    case noData
+
+    var errorDescription: String? {
+        switch self {
+        case .rawUnavailable: return "当前镜头不支持 Bayer RAW。"
+        case .noData: return "没有拿到 RAW 数据。"
+        }
+    }
+}
+
+final class PhotoCaptureDelegate: NSObject, AVCapturePhotoCaptureDelegate {
+    private let context: CaptureContext
+    private let willCapture: () -> Void
+    private let completion: (Result<CapturedRAW, Error>) -> Void
+    private var dng: Data?
+    private var captureError: Error?
+
+    init(context: CaptureContext,
+         willCapture: @escaping () -> Void,
+         completion: @escaping (Result<CapturedRAW, Error>) -> Void) {
+        self.context = context
+        self.willCapture = willCapture
+        self.completion = completion
+    }
+
+    func photoOutput(_ output: AVCapturePhotoOutput, willCapturePhotoFor resolvedSettings: AVCaptureResolvedPhotoSettings) {
+        willCapture()
+    }
+
+    func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto, error: Error?) {
+        if let error {
+            captureError = error
+            return
+        }
+        if photo.isRawPhoto, let data = photo.fileDataRepresentation() {
+            dng = data
+        }
+    }
+
+    func photoOutput(_ output: AVCapturePhotoOutput,
+                     didFinishCaptureFor resolvedSettings: AVCaptureResolvedPhotoSettings,
+                     error: Error?) {
+        if let dng {
+            completion(.success(CapturedRAW(dng: dng, context: context)))
+        } else {
+            completion(.failure(error ?? captureError ?? CaptureError.noData))
+        }
+    }
+}

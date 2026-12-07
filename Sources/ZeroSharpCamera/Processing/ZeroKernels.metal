@@ -1,0 +1,236 @@
+//
+//  ZeroKernels.metal
+//  零锐化相机 —— Core Image 自定义 Metal 内核
+//
+//  编译要求：project.yml 中 MTL_COMPILER_FLAGS = -fcikernel，MTLLINKER_FLAGS = -cikernel。
+//  所有计算都是 32 位 float；Core Image 的中间结果按 CIContext 的 workingFormat（RGBAh 半浮点）存储，
+//  工作色彩空间为 extended linear Display P3。全程没有任何 8 位运算，也没有任何锐化 / 清晰度 / 结构增强。
+//
+
+#include <metal_stdlib>
+using namespace metal;
+#include <CoreImage/CoreImage.h>
+
+namespace zs {
+
+// ---------- 色彩常量 ----------
+
+inline float3 lumaP3()  { return float3(0.2289746f, 0.6917385f, 0.0792869f); }
+inline float3 luma709() { return float3(0.2126390f, 0.7151687f, 0.0721923f); }
+
+// 线性 Display P3 → 线性 sRGB（D65，同白点，无需色适应）
+inline float3 p3ToSRGB(float3 c) {
+    return float3( 1.2249402f * c.r - 0.2249402f * c.g,
+                  -0.0420570f * c.r + 1.0420570f * c.g,
+                  -0.0196376f * c.r - 0.0786360f * c.g + 1.0982736f * c.b);
+}
+
+// 线性 sRGB → 线性 Display P3
+inline float3 sRGBToP3(float3 c) {
+    return float3(0.8224620f * c.r + 0.1775380f * c.g,
+                  0.0331942f * c.r + 0.9668058f * c.g,
+                  0.0170826f * c.r + 0.0723974f * c.g + 0.9105199f * c.b);
+}
+
+// ---------- 平滑压缩函数（C1 连续，没有折点） ----------
+
+// x <= knee 时原样输出；x > knee 时用 tanh 平滑压向 1（渐近，不会硬切）。
+inline float softCompress(float x, float knee) {
+    if (x <= knee) return x;
+    float r = 1.0f - knee;
+    return knee + r * tanh((x - knee) / r);
+}
+
+// 色度向量 d（相对灰轴 Y）相对 [0,1]^3 色域边界的“距离”：1 表示正好碰到边界。
+inline float relativeChroma(float Y, float3 d) {
+    float x = 0.0f;
+    for (int i = 0; i < 3; ++i) {
+        float di = d[i];
+        if (di > 1e-7f)       x = max(x,  di / max(1.0f - Y, 1e-6f));
+        else if (di < -1e-7f) x = max(x, -di / max(Y, 1e-6f));
+    }
+    return x;
+}
+
+// 色域映射：保持亮度 Y 与色相方向不变，只沿色度方向平滑收缩，
+// 高饱和区域会被自动、渐进地“收住”，不会溢色、硬切或出现荧光色块。
+inline float3 compressChroma(float Y, float3 d, float knee) {
+    float x = relativeChroma(Y, d);
+    if (x <= knee) return float3(Y) + d;
+    float xc = softCompress(x, knee);
+    return float3(Y) + d * (xc / x);
+}
+
+inline float3 gamutCompress(float3 rgb, float3 w, float knee) {
+    float Y = dot(rgb, w);
+    if (Y <= 0.0f) return float3(0.0f);
+    if (Y >= 1.0f) return float3(1.0f);
+    return compressChroma(Y, rgb - Y, knee);
+}
+
+// ---------- 色调曲线（对数空间 log-logistic S 曲线） ----------
+//
+// y = softCap( G · Y^c / (Y^c + S) )
+// 在 log(Y) 坐标下这是一条标准 S 形（logistic）曲线：处处无穷阶光滑，没有任何折点。
+// 高光渐近地滚降到白，暗部温和压低。c = 对比度，S/G 由 Swift 端解析求得（见 ToneCurve.swift）。
+
+inline float softCap(float y, float knee) {
+    if (y <= knee) return y;
+    float r = 1.0f - knee;
+    return knee + r * tanh((y - knee) / r);
+}
+
+inline float toneCurve(float Y, float c, float S, float G, float capKnee) {
+    float yc = pow(max(Y, 0.0f), c);
+    return softCap(G * yc / (yc + S), capKnee);
+}
+
+inline float toneCurveInverse(float y, float c, float S, float G) {
+    float F = clamp(y / G, 0.0f, 0.9995f);
+    return pow(S * F / (1.0f - F), 1.0f / c);
+}
+
+// ---------- 无重复图案的程序化噪声 ----------
+
+inline uint hashU(uint x) {
+    x ^= x >> 16; x *= 0x7feb352du;
+    x ^= x >> 15; x *= 0x846ca68bu;
+    x ^= x >> 16;
+    return x;
+}
+
+inline float rand2(int2 p, uint seed) {
+    uint h = hashU(as_type<uint>(p.x) * 0x8da6b343u + hashU(as_type<uint>(p.y) * 0xd8163841u + seed));
+    return float(h) * (1.0f / 4294967296.0f);
+}
+
+// 值噪声，五次平滑插值；输出约在 [-1,1]，标准差 ≈ 0.452
+inline float valueNoise(float2 p, uint seed) {
+    float2 i = floor(p);
+    float2 f = p - i;
+    float2 u = f * f * f * (f * (f * 6.0f - 15.0f) + 10.0f);
+    int2 ii = int2(i);
+    float a = rand2(ii,              seed);
+    float b = rand2(ii + int2(1, 0), seed);
+    float c = rand2(ii + int2(0, 1), seed);
+    float d = rand2(ii + int2(1, 1), seed);
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y) * 2.0f - 1.0f;
+}
+
+// 三个尺度的颗粒叠加：每层旋转不同角度、加不同的非整数偏移，
+// 晶格永远不会对齐；哈希周期 2^32，100% 放大也看不到重复图案。
+// cell 是“颗粒尺寸”（像素）。尺寸小于 1 像素的层按面积平均效应衰减，
+// 这样同一张图在不同分辨率下观感一致（相当于把高分辨率颗粒缩小后的样子）。
+inline float grainNoise(float2 p, float cell, uint seed) {
+    float s0 = cell, s1 = cell * 1.85f, s2 = cell * 3.6f;
+    float a0 = min(s0, 1.0f), a1 = min(s1, 1.0f), a2 = min(s2, 1.0f);
+
+    float2 q0 = p / max(s0, 1.0f) + float2(17.31f, 91.77f);
+    float2 r1 = float2(0.80f * p.x - 0.60f * p.y, 0.60f * p.x + 0.80f * p.y);
+    float2 q1 = r1 / max(s1, 1.0f) + float2(53.13f, 7.91f);
+    float2 r2 = float2(0.28f * p.x - 0.96f * p.y, 0.96f * p.x + 0.28f * p.y);
+    float2 q2 = r2 / max(s2, 1.0f) + float2(3.71f, 61.37f);
+
+    float n = 0.60f * a0 * valueNoise(q0, seed)
+            + 0.32f * a1 * valueNoise(q1, seed + 7919u)
+            + 0.18f * a2 * valueNoise(q2, seed + 104729u);
+    // 归一化到单位标准差：0.452 = 单层标准差，0.7035 = sqrt(0.60² + 0.32² + 0.18²)
+    return n / (0.452f * 0.7035f);
+}
+
+} // namespace zs
+
+extern "C" {
+namespace coreimage {
+
+// 取景框专用：把系统视频流（已被 ISP 渲染过的 sRGB）按参考曲线反推回近似的场景线性数据，
+// 之后就能和 RAW 成片走完全同一条处理链。逐通道在线性 sRGB 中求逆。
+float4 zsUnrender(sample_t s, float c, float S, float G) {
+    float3 lin = zs::p3ToSRGB(s.rgb);
+    float3 o = float3(zs::toneCurveInverse(max(lin.r, 0.0f), c, S, G),
+                      zs::toneCurveInverse(max(lin.g, 0.0f), c, S, G),
+                      zs::toneCurveInverse(max(lin.b, 0.0f), c, S, G));
+    return float4(zs::sRGBToP3(o), s.a);
+}
+
+// 场景线性阶段：色温增益 × 全局曝光增益 × 光学暗角。
+// 暗角是 cos⁴ 型的平滑衰减：1/(1 + k²r²)²，没有任何圆形边界。
+float4 zsSceneGrade(sampler src, float3 gains, float exposureGain, float2 center,
+                    float invHalfDiag, float vignetteAmount, destination dest) {
+    float4 px = src.sample(src.coord());
+    float3 rgb = px.rgb * gains * exposureGain;
+    float2 d = (dest.coord() - center) * invHalfDiag;
+    float t = 1.0f / (1.0f + 0.58f * dot(d, d));
+    float v = mix(1.0f, t * t, clamp(vignetteAmount, 0.0f, 1.0f));
+    return float4(rgb * v, px.a);
+}
+
+// 光晕第一步：平滑阈值（在 log2 亮度上做 smoothstep）提取真正的高光，只输出亮度。
+float4 zsHalationMask(sample_t s, float lo, float hi) {
+    float Y = dot(s.rgb, zs::lumaP3());
+    float t = smoothstep(lo, hi, log2(max(Y, 1e-6f)));
+    float v = Y * t;
+    v = v / (1.0f + v * 0.15f);   // 太阳这类极亮点做软限幅，避免光晕过量
+    return float4(v, v, v, 1.0f);
+}
+
+// 光晕第二步：三级模糊加权叠加、红橙色染色，只做加法，绝不会在普通边缘产生黑边或白边。
+float4 zsHalationAdd(sample_t base, sample_t b1, sample_t b2, sample_t b3, float3 tint, float amount) {
+    float h = 0.5f * b1.r + 0.3f * b2.r + 0.2f * b3.r;
+    return float4(base.rgb + tint * (h * amount), base.a);
+}
+
+// 全局色调：亮度走 log 空间 S 曲线，色度按比例保持（色相不变），
+// 饱和度调整带“自适应收敛”（越饱和的颜色加得越少），高光渐进走向白色，最后做平滑色域映射。
+float4 zsTone(sample_t s, float c, float S, float G, float capKnee,
+              float saturation, float gamutKnee, float pathToWhite) {
+    float3 rgb = s.rgb;
+    float Y = dot(rgb, zs::lumaP3());
+    if (Y <= 1e-7f) return float4(0.0f, 0.0f, 0.0f, s.a);
+    float Yo = zs::toneCurve(Y, c, S, G, capKnee);
+    float3 d = rgb * (Yo / Y) - Yo;
+    float x = zs::relativeChroma(Yo, d);
+    float satEff = saturation;
+    if (saturation > 1.0f) {
+        satEff = 1.0f + (saturation - 1.0f) * (1.0f - smoothstep(0.0f, 1.0f, x));
+    }
+    d *= satEff;
+    d *= 1.0f - pathToWhite * smoothstep(0.55f, 1.0f, Yo);
+    return float4(zs::compressChroma(Yo, d, gamutKnee), s.a);
+}
+
+// 平滑色域映射到 sRGB（toSRGB > 0.5）或 Display P3 的 [0,1] 范围内。
+// 输入输出都是线性 Display P3（工作空间）。
+float4 zsGamutCompress(sample_t s, float toSRGB, float knee) {
+    if (toSRGB > 0.5f) {
+        float3 l = zs::p3ToSRGB(s.rgb);
+        l = zs::gamutCompress(l, zs::luma709(), knee);
+        return float4(zs::sRGBToP3(l), s.a);
+    }
+    return float4(zs::gamutCompress(s.rgb, zs::lumaP3(), knee), s.a);
+}
+
+// 胶片颗粒：多尺度、只有亮度（三个通道乘同一个系数，不产生彩色噪点），
+// 强度随亮度变化：中间调最强，深暗部和高光弱。
+float4 zsGrain(sampler src, float amount, float cell, float seed, float2 origin, destination dest) {
+    float4 px = src.sample(src.coord());
+    float Y = max(dot(px.rgb, zs::lumaP3()), 0.0f);
+    float L = clamp(pow(Y, 1.0f / 2.2f), 0.0f, 1.0f);
+    float w = pow(clamp(4.0f * L * (1.0f - L), 0.0f, 1.0f), 0.8f);
+    float n = zs::grainNoise(dest.coord() - origin, cell, uint(seed));
+    float f = exp2(n * amount * 0.22f * w);
+    return float4(px.rgb * f, px.a);
+}
+
+// 量化前的三角分布（TPDF）抖动，幅度 ±1 LSB，在输出编码空间中施加，用来消除天空和渐变的色带。
+float4 zsDither(sampler src, float amplitude, float seed, destination dest) {
+    float4 px = src.sample(src.coord());
+    int2 p = int2(floor(dest.coord()));
+    uint sd = uint(seed);
+    float3 a = float3(zs::rand2(p, sd),         zs::rand2(p, sd + 1013u), zs::rand2(p, sd + 2027u));
+    float3 b = float3(zs::rand2(p, sd + 3041u), zs::rand2(p, sd + 4057u), zs::rand2(p, sd + 5077u));
+    return float4(px.rgb + (a + b - 1.0f) * amplitude, px.a);
+}
+
+} // namespace coreimage
+} // extern "C"

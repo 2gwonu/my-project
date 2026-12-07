@@ -1,0 +1,163 @@
+import SwiftUI
+
+struct SettingsView: View {
+    @ObservedObject var model: CameraViewModel
+    @ObservedObject var settings: AppSettings
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("保存") {
+                    Picker("文件格式", selection: $settings.fileFormat) {
+                        ForEach(OutputFileFormat.allCases) { f in Text(f.title).tag(f) }
+                    }
+                    VStack(alignment: .leading) {
+                        HStack {
+                            Text("压缩质量")
+                            Spacer()
+                            Text("\(Int((settings.quality * 100).rounded()))").foregroundStyle(.secondary)
+                        }
+                        Slider(value: $settings.quality, in: 0.8...1.0, step: 0.01)
+                    }
+                    Toggle("同时保存 DNG 原片", isOn: $settings.saveDNG)
+                    Picker("输出色彩空间", selection: $settings.outputGamut) {
+                        ForEach(OutputGamut.allCases) { g in Text(g.title).tag(g) }
+                    }
+                }
+
+                Section {
+                    Toggle("自动亮度（全局曝光校正）", isOn: $settings.autoBrightness)
+                    SettingSlider(title: "亮度降噪", value: $settings.luminanceNR, range: 0...0.5)
+                    SettingSlider(title: "色彩降噪", value: $settings.colorNR, range: 0...1)
+                } header: {
+                    Text("成片处理")
+                } footer: {
+                    Text("始终关闭：锐化、细节增强、局部色调映射、HDR。亮度降噪越低颗粒越自然；色彩降噪用于去掉彩色噪点。")
+                }
+
+                Section {
+                    Toggle("取景框显示颗粒", isOn: $settings.previewGrain)
+                    Toggle("显示直方图", isOn: $settings.showHistogram)
+                    Toggle("取景自动校准", isOn: $settings.previewCalibration)
+                    HStack {
+                        Text("已校准样本")
+                        Spacer()
+                        Text("\(model.calibrationSamples) 张").foregroundStyle(.secondary)
+                    }
+                    Button("重置取景校准", role: .destructive) { model.resetCalibration() }
+                } header: {
+                    Text("取景框")
+                } footer: {
+                    Text("每次拍照后，App 会比较拍照那一刻的取景画面和最终成片，自动修正取景框的亮度与色彩。系统视频流仍有少量无法关闭的处理，取景框只能高度接近成片。")
+                }
+
+                Section("风格") {
+                    NavigationLink("管理导入的 LUT") {
+                        LUTManagerView(model: model)
+                    }
+                    HStack {
+                        Text("内置胶片 LUT")
+                        Spacer()
+                        Text("\(model.bundledLUTCount) 个").foregroundStyle(.secondary)
+                    }
+                    if !model.styleProblems.isEmpty {
+                        ForEach(model.styleProblems, id: \.self) { p in
+                            Text(p).font(.caption).foregroundStyle(.orange)
+                        }
+                    }
+                }
+
+                Section("关于") {
+                    NavigationLink("画质说明与已知限制") { NotesView() }
+                    NavigationLink("致谢") { CreditsView() }
+                }
+            }
+            .navigationTitle("设置")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }
+                }
+            }
+        }
+    }
+}
+
+private struct SettingSlider: View {
+    let title: String
+    @Binding var value: Double
+    let range: ClosedRange<Double>
+
+    var body: some View {
+        VStack(alignment: .leading) {
+            HStack {
+                Text(title)
+                Spacer()
+                Text("\(Int((value * 100).rounded()))%").foregroundStyle(.secondary)
+            }
+            Slider(value: $value, in: range, step: 0.01)
+        }
+    }
+}
+
+struct NotesView: View {
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                note("单帧 Bayer RAW",
+                     "只拍单帧 Bayer RAW（不是 ProRAW），不请求系统处理后的照片，因此不会触发 Deep Fusion、Smart HDR 等多帧合成。第三方 App 的 Bayer RAW 最高 1200 万像素。")
+                note("2x 镜头",
+                     "2x 是主摄中心裁切。Bayer RAW 不包含数码变焦，所以 2x 成片约 300 万像素（2016×1512），App 不做插值放大，以免引入任何“锐化感”。")
+                note("零锐化",
+                     "CIRAWFilter 的锐化、细节、局部对比度、局部色调映射全部设为 0；整条处理链没有任何锐化、清晰度或结构增强。取景框缩放只用双线性插值。")
+                note("不做 HDR",
+                     "RAW 解码时 extendedDynamicRangeAmount = 0；保存的 JPEG/HEIC 不带 HDR 增益图，也不复制带 HDR 标记的 Apple MakerNote。偏暗的问题用一个全局曝光自动校正解决。")
+                note("精度",
+                     "处理链使用 16 位半浮点（RGBAh），工作色彩空间为线性 Display P3（extended）。只在最后一步转换到输出色彩空间并量化为 8 位，量化前加 ±1 LSB 三角分布抖动。")
+                note("取景框",
+                     "取景框用 MTKView + Core Image 自己绘制，强制 SDR，套用与成片完全相同的处理链。系统视频流仍带有少量无法关闭的降噪等 ISP 处理，而且视频流已经过系统色调曲线，App 只能近似反推回场景数据。因此取景框只能高度接近成片，不能保证 100% 一致；“取景自动校准”会随着拍摄逐步缩小差距。")
+                note("全局色调映射",
+                     "取景视频流在格式支持时开启 isGlobalToneMappingEnabled = true。Apple 文档说明：默认的 false 允许不同像素使用不同的色调曲线（即局部色调映射），true 才是整幅画面一条全局曲线，所以这里设为 true 才符合“去掉局部色调映射”的目标。RAW 成片不受这个设置影响。")
+                note("LUT",
+                     "胶片 LUT 是为普通 sRGB 显示参考照片设计的，因此在基础处理完成后、在 sRGB 编码空间中套用；超出 sRGB 色域的颜色会先被平滑映射进来，避免硬裁切。导入 LUT 请选为 Rec.709/sRGB 输入设计的 LUT，给 Log 素材用的 LUT 套上会颜色错误。尺寸超过 64 的 LUT 会被平滑降采样到 64，界面上会提示。")
+            }
+            .padding(20)
+        }
+        .navigationTitle("画质说明")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func note(_ title: String, _ text: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title).font(.headline)
+            Text(text).font(.subheadline).foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+struct CreditsView: View {
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                Text("胶片模拟 LUT").font(.title3.bold())
+                Text("内置风格使用 RawTherapee Film Simulation Collection（胶片模拟合集）。该合集由 Pat David 整理制作，并包含 Pavlov Dmitry、Michael Ezra 等社区贡献者的作品；.cube 版本由 G'MIC 项目（David Tschumperlé 等，GREYC 实验室）提供下载。")
+                Text("这些 LUT 以 Creative Commons 署名-相同方式共享（CC BY-SA）许可发布，具体条款以下载页面的说明为准。本 App 仅供个人使用，不分发、不商用。")
+                Divider()
+                Text("链接").font(.headline)
+                Link("G'MIC 官网", destination: URL(string: "https://gmic.eu")!)
+                Link("RawTherapee 胶片模拟说明（RawPedia）", destination: URL(string: "https://rawpedia.rawtherapee.com/Film_Simulation")!)
+                Link("Pat David 的个人网站", destination: URL(string: "https://patdavid.net")!)
+                Divider()
+                Text("胶片名称（Kodak、Fujifilm、Ilford 等）均为其各自所有者的商标，此处仅用于描述 LUT 模拟的风格，与这些公司无关。")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(20)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .navigationTitle("致谢")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}

@@ -1,0 +1,144 @@
+import CoreImage
+import Foundation
+import ImageIO
+
+struct ProcessingSettings {
+    var fileFormat: OutputFileFormat = .jpeg
+    var quality: Float = 0.92
+    var saveDNG = true
+    var outputGamut: OutputGamut = .sRGB
+    var luminanceNR: Float = 0.08
+    var colorNR: Float = 0.5
+    var autoBrightness = true
+}
+
+struct DevelopResult {
+    let encoded: Data?
+    let uti: String
+    let image: CGImage
+    let thumbnail: CGImage?
+    let stats: ImageStats?
+}
+
+enum DevelopError: LocalizedError {
+    case cannotOpenRAW
+    case renderFailed
+    case encodeFailed
+
+    var errorDescription: String? {
+        switch self {
+        case .cannotOpenRAW: return "无法解码 RAW 数据。"
+        case .renderFailed: return "图像渲染失败（可能是内存不足）。"
+        case .encodeFailed: return "照片编码失败。"
+        }
+    }
+}
+
+/// RAW 冲洗：CIRAWFilter 解码（零锐化、零局部色调映射、强制 SDR）→ 自动亮度 → 共用处理链 → 8 位编码。
+final class RAWDeveloper {
+    private let context = GPU.makeContext(cacheIntermediates: false)
+    private let pipeline = ImagePipeline()
+
+    /// 对 CIRAWFilter 做“几乎零处理”设置。每一项都先检查是否支持。
+    static func configure(_ raw: CIRAWFilter, settings: ProcessingSettings) {
+        if raw.isSharpnessSupported { raw.sharpnessAmount = 0 }          // 不锐化
+        if raw.isDetailSupported { raw.detailAmount = 0 }                // 不做细节增强
+        if raw.isLocalToneMapSupported { raw.localToneMapAmount = 0 }    // 不做局部色调映射
+        if raw.isContrastSupported { raw.contrastAmount = 0 }            // 不做局部对比度（结构）
+        raw.extendedDynamicRangeAmount = 0                               // 强制 SDR，不输出 EDR/HDR
+        raw.boostAmount = 0                                              // 不用系统基础曲线：线性输出，曲线由我们自己做
+        raw.baselineExposure = 0                                         // 传感器白点 ≈ 1.0，便于全局曝光计算
+        raw.exposure = 0
+        if raw.isLuminanceNoiseReductionSupported { raw.luminanceNoiseReductionAmount = settings.luminanceNR }
+        if raw.isColorNoiseReductionSupported { raw.colorNoiseReductionAmount = settings.colorNR }
+        if raw.isLensCorrectionSupported { raw.isLensCorrectionEnabled = true }   // 几何畸变校正（超广角需要）
+        raw.isGamutMappingEnabled = true
+        // 注意：boostShadowAmount 保持系统默认，不同系统版本对它的“中性值”定义不明确，贸然设为 0 可能压黑暗部。
+    }
+
+    /// - Parameters:
+    ///   - scale: 1 = 全尺寸；小于 1 用于“重新冲洗”的快速预览
+    ///   - encode: 是否编码 JPEG/HEIC
+    func develop(dng: Data, look: LookParameters, biasEV: Float, crop: CGFloat,
+                 settings: ProcessingSettings, scale: Float = 1, encode: Bool = true) throws -> DevelopResult {
+        guard let raw = CIRAWFilter(imageData: dng, identifierHint: "com.adobe.raw-image") else {
+            throw DevelopError.cannotOpenRAW
+        }
+        let originalBaseline = raw.baselineExposure
+        Self.configure(raw, settings: settings)
+        if scale < 0.999 {
+            raw.scaleFactor = scale
+        }
+        guard let decoded = raw.outputImage else { throw DevelopError.cannotOpenRAW }
+        let scene = Self.centerCrop(decoded, factor: crop)
+
+        // 自动亮度：用缩小的草稿解码做统计
+        var autoEV: Float = originalBaseline
+        if settings.autoBrightness {
+            if let small = CIRAWFilter(imageData: dng, identifierHint: "com.adobe.raw-image") {
+                Self.configure(small, settings: settings)
+                let native = small.nativeSize
+                let longSide = Float(max(native.width, native.height))
+                small.scaleFactor = min(1, 768 / max(longSide, 1))
+                small.isDraftModeEnabled = true
+                if let img = small.outputImage,
+                   let samples = Readback.rgbaFloat(Self.centerCrop(img, factor: crop), maxSide: 512, context: context),
+                   let ev = AutoExposure.compute(rgba: samples.values, whiteLevel: 1.0,
+                                                 contrast: ToneCurve.contrastExponent(look.contrast)) {
+                    autoEV = ev
+                }
+            }
+        }
+
+        let frame = FrameParameters(autoEV: autoEV, biasEV: biasEV, whiteLevel: 1.0,
+                                    outputGamut: settings.outputGamut, grainEnabled: true,
+                                    seed: Float(Int.random(in: 0..<65_536)), dither: true, calibration: nil)
+        let out = pipeline.process(scene: scene, look: look, frame: frame)
+        let extent = out.image.extent
+
+        guard let cg = context.createCGImage(out.image, from: extent, format: .RGBA8,
+                                             colorSpace: settings.outputGamut.colorSpace) else {
+            throw DevelopError.renderFailed
+        }
+
+        var stats: ImageStats?
+        if let px = Readback.rgba8(out.statsImage, maxSide: 128, context: context, colorSpace: ColorSpaces.sRGB) {
+            stats = ImageStats.compute(rgba8: px.bytes)
+        }
+
+        let thumbSource = Readback.downscaled(out.image, maxSide: 360)
+        let thumb = context.createCGImage(thumbSource.image,
+                                          from: CGRect(x: 0, y: 0, width: thumbSource.width, height: thumbSource.height),
+                                          format: .RGBA8, colorSpace: ColorSpaces.sRGB)
+
+        var encoded: Data?
+        if encode {
+            var sourceProps: [String: Any]?
+            if let src = CGImageSourceCreateWithData(dng as CFData, nil) {
+                sourceProps = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [String: Any]
+            }
+            guard let data = PhotoEncoder.encode(cg, format: settings.fileFormat, quality: settings.quality,
+                                                 gamut: settings.outputGamut, sourceProperties: sourceProps) else {
+                throw DevelopError.encodeFailed
+            }
+            encoded = data
+        }
+
+        return DevelopResult(encoded: encoded, uti: settings.fileFormat.uti, image: cg, thumbnail: thumb, stats: stats)
+    }
+
+    /// 2x 镜头 = 主摄中心裁切。Bayer RAW 不包含数码变焦，所以在这里裁（成片约 300 万像素，不做插值放大）。
+    static func centerCrop(_ image: CIImage, factor: CGFloat) -> CIImage {
+        let e = image.extent
+        var img = image
+        if factor > 1.01 {
+            let w = (e.width / factor).rounded()
+            let h = (e.height / factor).rounded()
+            let r = CGRect(x: (e.minX + (e.width - w) / 2).rounded(), y: (e.minY + (e.height - h) / 2).rounded(),
+                           width: w, height: h)
+            img = img.cropped(to: r)
+        }
+        let x = img.extent
+        return img.transformed(by: CGAffineTransform(translationX: -x.minX, y: -x.minY))
+    }
+}

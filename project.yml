@@ -1,0 +1,72 @@
+# XcodeGen 工程描述文件。GitHub Actions 会用它生成 ZeroSharpCamera.xcodeproj，不需要手写工程。
+#
+# ★ 要改 Bundle ID：改下面 targets → ZeroSharpCamera → settings → base 里的
+#   PRODUCT_BUNDLE_IDENTIFIER（例如改成 com.你的名字拼音.zerosharpcam）。
+#   用 Sideloadly + 免费 Apple ID 安装时，Bundle ID 必须是全世界唯一的，不能用别人用过的。
+name: ZeroSharpCamera
+
+options:
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+
+targets:
+  ZeroSharpCamera:
+    type: application
+    platform: iOS
+    deploymentTarget: "17.0"
+    scheme: {}
+    sources:
+      - path: Sources
+      # LUTs/ 文件夹以“文件夹引用”整体打包进 App（蓝色文件夹）。
+      # App 启动时会扫描 App 包里的 LUTs/ 目录，读取所有 .cube 文件。
+      # 文件夹为空（只有 .gitkeep）也能正常编译运行，只显示“原片”风格。
+      - path: LUTs
+        type: folder
+        buildPhase: resources
+        optional: true
+    info:
+      path: Support/Info.plist
+      properties:
+        CFBundleDisplayName: 零锐化相机
+        CFBundleName: ZeroSharpCamera
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        CFBundleDevelopmentRegion: zh-Hans
+        LSRequiresIPhoneOS: true
+        UILaunchScreen: {}
+        UIRequiresFullScreen: true
+        UIStatusBarHidden: true
+        UIViewControllerBasedStatusBarAppearance: false
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+        UIApplicationSupportsIndirectInputEvents: true
+        ITSAppUsesNonExemptEncryption: false
+        NSCameraUsageDescription: 零锐化相机需要使用相机来拍摄 RAW 照片。
+        NSPhotoLibraryAddUsageDescription: 零锐化相机需要把拍好的照片和 DNG 原片保存到你的相册。
+        NSPhotoLibraryUsageDescription: 零锐化相机需要读取相册，以便查看刚拍的照片，并从 DNG 原片重新冲洗导出新的 JPEG。
+    settings:
+      base:
+        # ★ 在这里改 Bundle ID ★
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.zerosharpcam
+        PRODUCT_NAME: ZeroSharpCamera
+        MARKETING_VERSION: "1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        TARGETED_DEVICE_FAMILY: "1"
+        GENERATE_INFOPLIST_FILE: NO
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        SWIFT_STRICT_CONCURRENCY: minimal
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
+        CODE_SIGN_STYLE: Manual
+        CODE_SIGN_IDENTITY: ""
+        DEVELOPMENT_TEAM: ""
+        # Core Image 的 Metal 内核（Processing/ZeroKernels.metal）必须带这两个参数编译，
+        # 否则 CIKernel(functionName:fromMetalLibraryData:) 加载会失败。
+        MTL_COMPILER_FLAGS: "-fcikernel"
+        MTLLINKER_FLAGS: "-cikernel"
+        MTL_FAST_MATH: NO
