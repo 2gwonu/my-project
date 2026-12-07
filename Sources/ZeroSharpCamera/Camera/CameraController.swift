@@ -84,7 +84,6 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             guard proRAWPreferred != on else { return }
             proRAWPreferred = on
             guard isConfigured, let device = deviceInput?.device, device.deviceType == .builtInWideAngleCamera else { return }
-            preview.mailbox.clear()
             _ = attach(device: device)
         }
     }
@@ -138,12 +137,12 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
                 devices[kind] = device
                 switch kind {
                 case .ultraWide:
-                    options.append(LensOption(kind: .ultraWide, label: "0.5"))
+                    options.append(LensOption(kind: .ultraWide, label: "0.5", zoom: 0.5))
                 case .wide:
-                    options.append(LensOption(kind: .wide, label: "1"))
-                    options.append(LensOption(kind: .wide2x, label: "2"))
+                    options.append(LensOption(kind: .wide, label: "1", zoom: 1))
+                    options.append(LensOption(kind: .wide2x, label: "2", zoom: 2))
                 case .tele:
-                    options.append(LensOption(kind: .tele, label: teleLabel))
+                    options.append(LensOption(kind: .tele, label: teleLabel, zoom: CGFloat(Double(teleLabel) ?? 3)))
                 case .wide2x:
                     break
                 }
@@ -193,6 +192,36 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
 
     /// 把设备接到会话上，选格式，关闭系统算法，确认 Bayer RAW 可用。
     private func attach(device: AVCaptureDevice) -> Bool {
+        let want48 = proRAWPreferred && device.deviceType == .builtInWideAngleCamera
+        let cacheKey = device.uniqueID + (want48 ? "|48" : "|12")
+
+        // 快速路径（换镜头时几乎总是走这里：启动时已经为每颗镜头选好了格式）：
+        // 换输入、设格式、关系统算法放在同一次会话配置里提交，相机只重新配置一次（苹果推荐的做法）。
+        if let cached = chosenFormats[cacheKey] {
+            session.beginConfiguration()
+            if let old = deviceInput {
+                session.removeInput(old)
+                deviceInput = nil
+            }
+            guard let input = try? AVCaptureDeviceInput(device: device), session.canAddInput(input) else {
+                session.commitConfiguration()
+                return false
+            }
+            session.addInput(input)
+            deviceInput = input
+            do {
+                try device.lockForConfiguration()
+                device.activeFormat = cached
+                device.unlockForConfiguration()
+            } catch {}
+            configureLocked(device)
+            session.commitConfiguration()
+            if refreshRAWFormat() {
+                finishAttach(device)
+                return true
+            }
+        }
+
         session.beginConfiguration()
         if let old = deviceInput {
             session.removeInput(old)
@@ -207,14 +236,8 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         if session.canSetSessionPreset(.photo) { session.sessionPreset = .photo }
         session.commitConfiguration()
 
-        let want48 = proRAWPreferred && device.deviceType == .builtInWideAngleCamera
-        let cacheKey = device.uniqueID + (want48 ? "|48" : "|12")
         var ok = false
-        if let cached = chosenFormats[cacheKey] {
-            apply(format: cached, to: device)
-            ok = refreshRAWFormat()
-        }
-        if !ok {
+        do {
             // 优先选择：8 位 SDR（非 10 位 HDR 视频格式）、支持 sRGB、4:3、支持 1200 万像素拍照的格式
             // （ProRAW 模式下改为优先支持 4800 万的格式），并逐个确认 RAW 真的可用
             for format in Self.rankedFormats(for: device, want48: want48).prefix(6) {
@@ -235,15 +258,17 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             ok = refreshRAWFormat()
         }
 
-        if ok {
-            if let c = videoOutput.connection(with: .video), c.isVideoStabilizationSupported {
-                c.preferredVideoStabilizationMode = .off   // 关闭防抖：避免取景画面被裁切
-            }
-            // 旋转协调器：拍摄时读取“水平拍摄角度”，写入照片方向（Apple 的 AVCam 示例也在非主线程创建）
-            rotationCoordinator = AVCaptureDevice.RotationCoordinator(device: device, previewLayer: nil)
-            observeDevice(device)
-        }
+        if ok { finishAttach(device) }
         return ok
+    }
+
+    private func finishAttach(_ device: AVCaptureDevice) {
+        if let c = videoOutput.connection(with: .video), c.isVideoStabilizationSupported {
+            c.preferredVideoStabilizationMode = .off   // 关闭防抖：避免取景画面被裁切
+        }
+        // 旋转协调器：拍摄时读取“水平拍摄角度”，写入照片方向（Apple 的 AVCam 示例也在非主线程创建）
+        rotationCoordinator = AVCaptureDevice.RotationCoordinator(device: device, previewLayer: nil)
+        observeDevice(device)
     }
 
     private func apply(format: AVCaptureDevice.Format, to device: AVCaptureDevice) {
@@ -392,7 +417,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
                 onLensChanged?(activeLens, false, -2...2)
                 return
             }
-            preview.mailbox.clear()
+            // 不清空取景画面：切换期间保留最后一帧（界面上加一层模糊），和系统相机一样
             if attach(device: device) {
                 activeLens = lens
                 preview.resetAutoExposure()

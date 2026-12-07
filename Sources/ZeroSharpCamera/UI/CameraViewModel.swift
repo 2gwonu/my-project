@@ -18,7 +18,12 @@ final class CameraViewModel: ObservableObject {
     // MARK: 状态
     @Published var phase: Phase = .checking
     @Published var lenses: [LensOption] = []
+    /// 当前用的物理镜头（.ultraWide / .wide / .tele）
     @Published var currentLens: LensKind = .wide
+    /// 取景倍率（相对主摄）：0.5…最大，连续可调。超出当前镜头的部分用中心裁切
+    @Published private(set) var zoom: CGFloat = 1
+    /// 换镜头期间又要求了别的镜头：换完再接着换
+    private var pendingLens: LensKind?
     @Published var lensSwitching = false
     @Published var biasRange: ClosedRange<Float> = -2...2
     @Published var exposureBias: Float = 0 {
@@ -120,9 +125,28 @@ final class CameraViewModel: ObservableObject {
 
     /// 顶栏的格式标记，例如“RAW 12MP”“ProRAW 48MP”；2x 裁切按裁切后的像素算
     var captureBadge: String {
-        let crop = Double(currentLens.cropFactor)
+        let crop = Double(self.crop)
         let mp = Int((Double(rawPixels) / (crop * crop) / 1_000_000).rounded())
         return (rawIsProRAW ? "ProRAW " : "RAW ") + "\(mp)MP"
+    }
+
+    /// 物理镜头的基础倍率
+    func baseZoom(_ kind: LensKind) -> CGFloat {
+        lenses.first { $0.kind == kind.physical }?.zoom ?? (kind.physical == .ultraWide ? 0.5 : 1)
+    }
+
+    /// 当前镜头上的中心裁切倍数（≥ 1）
+    var crop: CGFloat { max(1, zoom / baseZoom(currentLens)) }
+
+    var minZoom: CGFloat { lenses.map(\.zoom).min() ?? 1 }
+    /// 最大倍率：最长焦镜头再裁 3 倍（至少 4 倍）。越往上像素越少（裁切不插值放大）
+    var maxZoom: CGFloat { max((lenses.map(\.zoom).max() ?? 1) * 3, 4) }
+
+    /// 这个倍率下最合适的物理镜头：基础倍率不超过它的最长焦那颗
+    func bestLens(for z: CGFloat) -> LensKind {
+        let physical = lenses.filter { $0.kind == $0.kind.physical }
+        let fit = physical.filter { $0.zoom <= z + 0.001 }.max { $0.zoom < $1.zoom }
+        return fit?.kind ?? physical.min { $0.zoom < $1.zoom }?.kind ?? .wide
     }
 
     var selectedStyle: FilmStyle {
@@ -187,7 +211,8 @@ final class CameraViewModel: ObservableObject {
                 guard let self else { return }
                 self.lenses = lenses
                 self.biasRange = range
-                self.currentLens = kind
+                self.currentLens = kind.physical
+                self.zoom = self.baseZoom(kind)
                 self.phase = .ready
                 self.pushPreviewState()
             }
@@ -195,10 +220,20 @@ final class CameraViewModel: ObservableObject {
         camera.onLensChanged = { [weak self] kind, ok, range in
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                self.currentLens = kind
+                self.currentLens = kind.physical
                 self.biasRange = range
                 self.lensSwitching = false
-                if !ok { self.showToast("切换镜头失败") }
+                if !ok {
+                    self.pendingLens = nil
+                    self.showToast("切换镜头失败")
+                } else if let next = self.pendingLens {
+                    self.pendingLens = nil
+                    self.requestLens(next)
+                }
+                // 已经换到新镜头，但倍率比它的基础倍率还小（例如继续往广角缩），再换一次
+                if ok, self.zoom < self.baseZoom(self.currentLens) - 0.001 {
+                    self.requestLens(self.bestLens(for: self.zoom))
+                }
                 self.pushPreviewState()
             }
         }
@@ -353,7 +388,7 @@ final class CameraViewModel: ObservableObject {
         let state = PreviewState(
             look: look(for: selectedStyle, adjustments: adjustments),
             biasEV: exposureBias,
-            crop: currentLens.cropFactor,
+            crop: crop,
             autoBrightness: settings.autoBrightness,
             wbStrength: Float(settings.wbStrength),
             wbFixed: wbFixed,
@@ -414,15 +449,59 @@ final class CameraViewModel: ObservableObject {
 
     // MARK: - 镜头 / 对焦
 
-    func selectLens(_ kind: LensKind) {
-        guard kind != currentLens, !lensSwitching else { return }
-        if kind.physical != currentLens.physical { lensSwitching = true }
-        camera.select(lens: kind)
+    /// 点镜头按钮（0.5 / 1 / 2 / 3）
+    func selectLens(_ option: LensOption) {
+        setZoom(option.zoom, interactive: false)
+    }
+
+    /// 改倍率。interactive = 正在双指缩放：只要当前镜头还能裁出这个倍率就先不换镜头（画面连续不卡），
+    /// 松手后再换到最合适的镜头；当前镜头裁不出来（往广角缩）时立刻换。
+    func setZoom(_ z: CGFloat, interactive: Bool) {
+        let clamped = min(max(z, minZoom), maxZoom)
+        guard abs(clamped - zoom) > 0.0005 || !interactive else { return }
+        zoom = clamped
+        let best = bestLens(for: clamped)
+        if clamped < baseZoom(currentLens) - 0.001 || (!interactive && best != currentLens) {
+            requestLens(best)
+        }
+        pushPreviewState()
+    }
+
+    /// 双指缩放结束：换到最合适的镜头
+    func endZoomGesture() {
+        let best = bestLens(for: zoom)
+        if best != currentLens { requestLens(best) }
+    }
+
+    private func requestLens(_ kind: LensKind) {
+        let target = kind.physical
+        if lensSwitching {
+            pendingLens = target
+            return
+        }
+        guard target != currentLens else { return }
+        lensSwitching = true
+        camera.select(lens: target)
+    }
+
+    /// 镜头按钮上显示的文字：当前所在的那颗按钮显示实际倍率（例如 1.4×）
+    func lensButtonLabel(_ option: LensOption) -> String {
+        guard isActive(option) else { return option.label }
+        let z = zoom
+        if abs(z - z.rounded()) < 0.05 { return "\(Int(z.rounded()))×" }
+        return String(format: "%.1f×", z)
+    }
+
+    /// 当前倍率落在哪颗按钮上（按钮倍率 ≤ 当前倍率的最大那个）
+    func isActive(_ option: LensOption) -> Bool {
+        let candidates = lenses.filter { $0.zoom <= zoom + 0.001 }
+        let active = candidates.max { $0.zoom < $1.zoom } ?? lenses.min { $0.zoom < $1.zoom }
+        return active?.id == option.id
     }
 
     /// normalized：取景框内的归一化坐标（0…1，左上为原点）
     func focus(atNormalized p: CGPoint) {
-        let c = currentLens.cropFactor
+        let c = crop
         let x = 0.5 + (p.x - 0.5) / c
         let y = 0.5 + (p.y - 0.5) / c
         // 竖屏 + 后置摄像头：设备坐标 = (y, 1 - x)
@@ -445,6 +524,7 @@ final class CameraViewModel: ObservableObject {
             styleName: style.name,
             biasEV: exposureBias,
             lens: currentLens,
+            crop: crop,
             previewStats: camera.preview.currentStats,
             settings: processing,
             isMonochrome: style.isMonochrome || style.category == .blackWhite
@@ -464,7 +544,7 @@ final class CameraViewModel: ObservableObject {
             developQueue.async {
                 do {
                     let res = try developer.develop(dng: raw.dng, look: ctx.look, biasEV: ctx.biasEV,
-                                                    crop: ctx.lens.cropFactor, settings: ctx.settings)
+                                                    crop: ctx.crop, settings: ctx.settings)
                     guard let encoded = res.encoded else { throw DevelopError.encodeFailed }
                     let thumb = res.thumbnail
                     let stats = res.stats
@@ -499,6 +579,7 @@ final class CameraViewModel: ObservableObject {
         case .success(let saved):
             let wantedDNG = context.settings.saveDNG
             records.add(id: saved.id, record: CaptureRecord(biasEV: context.biasEV, lens: context.lens.rawValue,
+                                                            crop: Double(context.crop),
                                                             styleName: context.styleName,
                                                             hasDNG: wantedDNG && !saved.dngFailed, date: Date(),
                                                             dngAssetID: saved.dngAssetID,
@@ -557,10 +638,11 @@ final class CameraViewModel: ObservableObject {
         let look = self.look(for: style, adjustments: a)
         let settings = redevelopSettings(record)
         let lens = LensKind(rawValue: record?.lens ?? "") ?? .wide
+        let crop = record?.crop.map { CGFloat($0) } ?? lens.cropFactor
         let bias = record?.biasEV ?? 0
         let developer = self.developer
         developQueue.async {
-            let res = try? developer.develop(dng: dng, look: look, biasEV: bias, crop: lens.cropFactor,
+            let res = try? developer.develop(dng: dng, look: look, biasEV: bias, crop: crop,
                                              settings: settings, scale: 0.35, encode: false)
             let image = res?.image
             Task { @MainActor in completion(image) }
@@ -573,12 +655,13 @@ final class CameraViewModel: ObservableObject {
         let look = self.look(for: style, adjustments: a)
         let settings = redevelopSettings(record)
         let lens = LensKind(rawValue: record?.lens ?? "") ?? .wide
+        let crop = record?.crop.map { CGFloat($0) } ?? lens.cropFactor
         let bias = record?.biasEV ?? 0
         let developer = self.developer
         processingCount += 1
         developQueue.async {
             do {
-                let res = try developer.develop(dng: dng, look: look, biasEV: bias, crop: lens.cropFactor,
+                let res = try developer.develop(dng: dng, look: look, biasEV: bias, crop: crop,
                                                 settings: settings)
                 guard let encoded = res.encoded else { throw DevelopError.encodeFailed }
                 let thumb = res.thumbnail

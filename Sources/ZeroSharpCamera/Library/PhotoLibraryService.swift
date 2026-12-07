@@ -7,6 +7,8 @@ import UniformTypeIdentifiers
 struct CaptureRecord: Codable {
     let biasEV: Float
     let lens: String
+    /// 中心裁切倍数（连续变焦）；旧记录没有这一项，按镜头推算
+    var crop: Double? = nil
     let styleName: String
     let hasDNG: Bool
     let date: Date

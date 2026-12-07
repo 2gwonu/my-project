@@ -8,6 +8,8 @@ struct CaptureContext {
     let styleName: String
     let biasEV: Float
     let lens: LensKind
+    /// 中心裁切倍数（连续变焦）
+    let crop: CGFloat
     let previewStats: ImageStats?
     let settings: ProcessingSettings
     let isMonochrome: Bool

@@ -13,6 +13,7 @@ struct CameraScreen: View {
     @State private var focusToken = 0
     @State private var dragStartBias: Float?
     @State private var panel: ControlPanel?
+    @State private var pinchStartZoom: CGFloat?
 
     /// 取景框底部弹出的控制面板
     enum ControlPanel { case exposure, whiteBalance }
@@ -126,9 +127,22 @@ struct CameraScreen: View {
                         }
                 )
                 .simultaneousGesture(
+                    // 双指缩放：连续变焦，松手后自动换到最合适的镜头
+                    MagnifyGesture()
+                        .onChanged { value in
+                            if pinchStartZoom == nil { pinchStartZoom = model.zoom }
+                            model.setZoom((pinchStartZoom ?? 1) * value.magnification, interactive: true)
+                        }
+                        .onEnded { _ in
+                            pinchStartZoom = nil
+                            model.endZoomGesture()
+                        }
+                )
+                .simultaneousGesture(
                     DragGesture(minimumDistance: 12)
                         .onChanged { value in
-                            // 在取景框上下滑动调整曝光补偿
+                            // 在取景框上下滑动调整曝光补偿（双指缩放时不调）
+                            guard pinchStartZoom == nil else { return }
                             if dragStartBias == nil { dragStartBias = model.exposureBias }
                             let start = dragStartBias ?? 0
                             let delta = Float(-value.translation.height / 220)
@@ -146,7 +160,17 @@ struct CameraScreen: View {
                 Color.black.opacity(0.6).allowsHitTesting(false)
             }
 
-            if model.phase == .preparing || model.lensSwitching {
+            // 换镜头时保留最后一帧并加一层模糊（和系统相机一样），不再黑屏转圈
+            if model.lensSwitching {
+                Rectangle()
+                    .fill(.ultraThinMaterial)
+                    .environment(\.colorScheme, .dark)
+                    .opacity(0.85)
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+            }
+
+            if model.phase == .preparing {
                 ProgressView().tint(.white).allowsHitTesting(false)
             }
 
@@ -203,6 +227,7 @@ struct CameraScreen: View {
         }
         .frame(width: size.width, height: size.height)
         .clipped()
+        .animation(.easeInOut(duration: 0.2), value: model.lensSwitching)
     }
 
     private var topBar: some View {
@@ -266,22 +291,27 @@ struct CameraScreen: View {
     private var lensSelector: some View {
         HStack(spacing: 10) {
             ForEach(model.lenses) { lens in
-                let selected = lens.kind == model.currentLens
+                let selected = model.isActive(lens)
                 Button {
-                    model.selectLens(lens.kind)
+                    UISelectionFeedbackGenerator().selectionChanged()
+                    withAnimation(.easeOut(duration: 0.15)) { model.selectLens(lens) }
                 } label: {
-                    Text(selected ? lens.label + "×" : lens.label)
-                        .font(.system(size: selected ? 13 : 12, weight: .bold).monospacedDigit())
+                    Text(model.lensButtonLabel(lens))
+                        .font(.system(size: 12, weight: .bold).monospacedDigit())
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
                         .foregroundStyle(selected ? Color.yellow : Color.white)
                         .frame(width: selected ? 40 : 32, height: selected ? 40 : 32)
                         .background(.black.opacity(0.45), in: Circle())
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
-                .disabled(model.lensSwitching)
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(lens.label) 倍")
             }
         }
-        .padding(6)
+        .padding(.horizontal, 4)
         .background(.black.opacity(0.2), in: Capsule())
-        .animation(.easeOut(duration: 0.15), value: model.currentLens)
     }
 
     private var bottomBar: some View {

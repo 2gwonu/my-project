@@ -38,5 +38,7 @@ enum LensKind: String, CaseIterable, Identifiable, Codable {
 struct LensOption: Identifiable, Hashable {
     let kind: LensKind
     let label: String
+    /// 相对主摄的倍率（0.5 / 1 / 2 / 3 或 5）
+    let zoom: CGFloat
     var id: String { kind.rawValue }
 }
