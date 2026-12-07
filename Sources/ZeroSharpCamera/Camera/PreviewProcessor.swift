@@ -19,6 +19,10 @@ struct PreviewState {
     var wantsThumbnails = false
     /// 取景框被完全挡住（设置页）：暂停处理
     var paused = false
+    /// 需要测量高光（高光优先测光打开时）
+    var measureHighlights = false
+    /// 取景框显示斑马纹（过曝警告）
+    var zebra = false
 }
 
 /// 视频线程与显示线程之间交换“最新一帧”的信箱
@@ -87,6 +91,8 @@ final class PreviewProcessor {
 
     var onHistogram: (@Sendable ([Float]) -> Void)?
     var onThumbnailSource: (@Sendable (CIImage, FrameParameters) -> Void)?
+    /// 高光测量结果（视频队列上回调，约 5 次/秒）
+    var onHighlightMeasurement: (@Sendable (HighlightMeasurement) -> Void)?
 
     init(context: CIContext) {
         self.context = context
@@ -146,6 +152,13 @@ final class PreviewProcessor {
         var analysis: (image: CIImage, values: [Float])?
         if frameIndex % 6 == 0 || !hasEV {
             let d = Readback.downscaled(img, maxSide: Self.analysisSize)
+            // 高光测量：直接看相机视频流（8 位 sRGB）里有多少像素到顶
+            if st.measureHighlights, let cb = onHighlightMeasurement,
+               let video = Readback.rgba8(d.image, maxSide: Self.analysisSize, context: context,
+                                          colorSpace: ColorSpaces.sRGB),
+               let m = HighlightMeasurement.measure(rgba8: video.bytes) {
+                cb(m)
+            }
             let smallScene = unrender(d.image, extent: CGRect(x: 0, y: 0, width: d.width, height: d.height))
             if let samples = Readback.rgbaFloat(smallScene, maxSide: Self.analysisSize, context: context) {
                 let data = samples.values.withUnsafeBufferPointer { Data(buffer: $0) }
@@ -189,7 +202,16 @@ final class PreviewProcessor {
                                     wbGains: smoothedWB)
         // 取景画面只是一份“处理配方”，真正的 GPU 渲染只在显示时做一次
         let out = pipeline.process(scene: scene, look: st.look, frame: frame)
-        mailbox.put(out.image)
+        var shown = out.image
+        // 斑马纹：相机视频里到顶（≈ RAW 过曝）的地方画斜纹，只显示、不进照片
+        if st.zebra, let zebra = KernelLibrary.kernels?.zebra {
+            let phase = Float(frameIndex % 64) / 32
+            if let z = zebra.apply(extent: extent, roiCallback: { _, r in r },
+                                   arguments: [shown, img, Float(0.93), phase]) {
+                shown = z
+            }
+        }
+        mailbox.put(shown)
 
         guard let analysis else { return }
         // 小图走同一条处理链（不加颗粒、不抖动）：校准统计 + 直方图

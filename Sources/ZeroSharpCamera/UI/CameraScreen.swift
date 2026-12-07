@@ -279,7 +279,10 @@ struct CameraScreen: View {
             HStack(spacing: 5) {
                 Text(label)
                     .font(.system(size: 10, weight: .heavy))
-                    .foregroundStyle(open ? Color.black.opacity(0.6) : Color.white.opacity(0.55))
+                    // 高光保护正在压暗时，EV 两个字变橙色
+                    .foregroundStyle(open ? Color.black.opacity(0.6)
+                                     : (target == .exposure && model.highlightBias < -0.05
+                                        ? Color.orange : Color.white.opacity(0.55)))
                 Text(value)
                     .font(.system(size: 13, weight: .semibold).monospacedDigit())
                     .lineLimit(1)

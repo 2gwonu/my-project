@@ -130,9 +130,11 @@ struct ExposurePanel: View {
                 }
                 .disabled(model.exposureBias == 0)
             }
-            Text("也可以直接在画面上下滑动调整。")
+            Text(model.highlightBias < -0.05
+                 ? String(format: "高光保护：拍摄时已自动少曝光 %.1f 档，成片亮度会补回来。", -model.highlightBias)
+                 : "也可以直接在画面上下滑动调整。")
                 .font(.system(size: 11))
-                .foregroundStyle(Color.white.opacity(0.6))
+                .foregroundStyle(model.highlightBias < -0.05 ? Color.orange : Color.white.opacity(0.6))
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)

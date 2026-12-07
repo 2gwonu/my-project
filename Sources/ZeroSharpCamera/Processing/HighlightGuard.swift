@@ -1,0 +1,84 @@
+import Foundation
+
+/// 高光优先测光（本 App 自己的算法）：拍摄时保护高光，“宁暗勿曝”。
+///
+/// 为什么需要：RAW 里过曝的地方（天空、白墙、灯光照亮的脸）数据直接到顶，后期怎么拉都救不回来；
+/// 欠一点曝光只是暗部噪点稍多，冲洗时自动亮度会把整体亮度补回来。专业摄影师拍 RAW 的通行做法就是
+/// “按高光曝光”。系统自动曝光是按整体亮度测的，不管高光，所以这里在它上面加一层：
+///
+///  1. 测量：每秒约 5 次，看取景画面（相机视频流，缩小到 240 像素）里有多少像素已经到顶（任一通道 ≥ 250/255）；
+///  2. 小亮点不管：到顶面积不到 0.2%（灯泡、太阳、金属反光）本来就应该是纯白，不为它压暗整张照片；
+///  3. 压暗：到顶面积超过 0.2% 就把曝光补偿往下压 1/6 档，超过 2% 压 1/3 档；
+///  4. 恢复：最亮的 0.5% 像素都明显低于顶（< 205/255）时，再慢慢往回加 1/6 档；
+///     “压暗”和“恢复”的门槛之间留了缓冲区，加上每次调整后等两次测量，曝光不会来回跳；
+///  5. 限幅：最多压 1.5 档；暗光（ISO ≥ 1600 / 3200）时最多 0.7 / 0.3 档，避免暗部噪点太多；
+///     整体已经很暗（中间调很低，比如逆光人像）时不再压，保主体，窗外过曝就让它过曝。
+///
+/// 只改变拍摄时的曝光量，不做任何图像处理；成片亮度由自动亮度（AutoExposure）补回。
+struct HighlightMeasurement {
+    /// 到顶像素的比例（0…1）
+    var clipped: Float
+    /// 第 99.5 百分位的最大通道值（0…255，sRGB 编码）
+    var p995: Float
+    /// 中间调亮度（线性，0…1）
+    var medianLinear: Float
+
+    /// 从 8 位 sRGB 小图测量
+    static func measure(rgba8 bytes: [UInt8]) -> HighlightMeasurement? {
+        let n = bytes.count / 4
+        guard n >= 64 else { return nil }
+        var maxHist = [Int](repeating: 0, count: 256)
+        var lumHist = [Int](repeating: 0, count: 256)
+        var clipped = 0
+        for i in 0..<n {
+            let r = Int(bytes[4 * i]), g = Int(bytes[4 * i + 1]), b = Int(bytes[4 * i + 2])
+            let m = max(r, max(g, b))
+            maxHist[m] += 1
+            if m >= 250 { clipped += 1 }
+            let y = (2126 * r + 7152 * g + 722 * b) / 10_000
+            lumHist[min(255, y)] += 1
+        }
+        func percentile(_ hist: [Int], _ p: Float) -> Int {
+            let target = Int(Float(n) * p)
+            var acc = 0
+            for v in 0..<256 {
+                acc += hist[v]
+                if acc > target { return v }
+            }
+            return 255
+        }
+        let p995 = Float(percentile(maxHist, 0.995))
+        let median = ColorMath.srgbToLinear(Float(percentile(lumHist, 0.5)) / 255)
+        return HighlightMeasurement(clipped: Float(clipped) / Float(n), p995: p995, medianLinear: median)
+    }
+}
+
+final class HighlightGuard {
+    /// 当前额外的曝光补偿（EV，≤ 0）
+    private(set) var bias: Float = 0
+    private var cooldown = 0
+
+    func reset() {
+        bias = 0
+        cooldown = 0
+    }
+
+    /// 输入一次测量和当前 ISO，返回新的额外曝光补偿
+    func update(_ m: HighlightMeasurement, iso: Float) -> Float {
+        let floor: Float = iso >= 3200 ? -0.3 : (iso >= 1600 ? -0.7 : -1.5)
+        if bias < floor { bias = floor }          // 光线变暗、ISO 升高时，放回一部分
+        if cooldown > 0 {
+            cooldown -= 1
+            return bias
+        }
+        if m.clipped > 0.002 && m.medianLinear > 0.03 && bias > floor {
+            let step: Float = m.clipped > 0.02 ? 1.0 / 3.0 : 1.0 / 6.0
+            bias = max(bias - step, floor)
+            cooldown = 2
+        } else if m.p995 < 205 && bias < 0 {
+            bias = min(bias + 1.0 / 6.0, 0)
+            cooldown = 2
+        }
+        return bias
+    }
+}

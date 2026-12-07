@@ -41,6 +41,9 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     private var deviceObservations: [NSKeyValueObservation] = []
     private var pressureLevel: AVCaptureDevice.SystemPressureState.Level = .nominal
     private let wbReportLock = NSLock()
+    /// 高光优先测光（只在 sessionQueue 访问）
+    private let highlightGuard = HighlightGuard()
+    private var highlightProtect = false
     private var lastReportedKelvin: Float = -1000
     /// 快门就绪状态（iOS 17 的 AVCapturePhotoOutputReadinessCoordinator，苹果推荐的快门按钮管理方式）
     private lazy var readiness: AVCapturePhotoOutputReadinessCoordinator = {
@@ -64,10 +67,51 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     var onInterruption: (@Sendable (String?) -> Void)?
     /// 快门是否可以按
     var onShutterReady: (@Sendable (Bool) -> Void)?
+    /// 高光保护当前压暗了多少（EV，≤ 0）
+    var onHighlightBias: (@Sendable (Float) -> Void)?
 
     init(preview: PreviewProcessor) {
         self.preview = preview
         super.init()
+        preview.onHighlightMeasurement = { [weak self] m in
+            guard let self else { return }
+            self.sessionQueue.async { self.handleHighlight(m) }
+        }
+    }
+
+    // MARK: - 高光优先测光
+
+    func setHighlightProtection(_ on: Bool) {
+        sessionQueue.async { [self] in
+            guard highlightProtect != on else { return }
+            highlightProtect = on
+            if !on {
+                highlightGuard.reset()
+                applyTotalBias()
+            }
+        }
+    }
+
+    private func handleHighlight(_ m: HighlightMeasurement) {
+        // 只在系统连续自动曝光时介入；点按测光后曝光已锁定，不再调整
+        guard highlightProtect, let device = deviceInput?.device,
+              device.exposureMode == .continuousAutoExposure else { return }
+        let old = highlightGuard.bias
+        let new = highlightGuard.update(m, iso: device.iso)
+        if abs(new - old) > 0.01 { applyTotalBias() }
+    }
+
+    /// 实际曝光补偿 = 用户的补偿 + 高光保护
+    private func applyTotalBias() {
+        let extra = highlightGuard.bias
+        onHighlightBias?(extra)
+        guard let device = deviceInput?.device else { return }
+        do {
+            try device.lockForConfiguration()
+            let b = min(max(currentBias + extra, device.minExposureTargetBias), device.maxExposureTargetBias)
+            device.setExposureTargetBias(b, completionHandler: nil)
+            device.unlockForConfiguration()
+        } catch {}
     }
 
     // MARK: - 启动 / 停止
@@ -323,7 +367,8 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             device.exposureMode = .continuousAutoExposure
         }
         applyWhiteBalance(to: device, switchingLens: true)
-        let bias = min(max(currentBias, device.minExposureTargetBias), device.maxExposureTargetBias)
+        let bias = min(max(currentBias + highlightGuard.bias, device.minExposureTargetBias),
+                       device.maxExposureTargetBias)
         device.setExposureTargetBias(bias, completionHandler: nil)
     }
 
@@ -613,13 +658,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     func setExposureBias(_ ev: Float) {
         sessionQueue.async { [self] in
             currentBias = ev
-            guard let device = deviceInput?.device else { return }
-            do {
-                try device.lockForConfiguration()
-                let b = min(max(ev, device.minExposureTargetBias), device.maxExposureTargetBias)
-                device.setExposureTargetBias(b, completionHandler: nil)
-                device.unlockForConfiguration()
-            } catch {}
+            applyTotalBias()
         }
     }
 

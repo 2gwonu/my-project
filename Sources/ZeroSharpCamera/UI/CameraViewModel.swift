@@ -72,6 +72,8 @@ final class CameraViewModel: ObservableObject {
     @Published var interruption: String?
     /// 快门就绪（系统 AVCapturePhotoOutputReadinessCoordinator 给出）
     @Published var shutterReady = true
+    /// 高光保护当前自动压暗了多少（EV，≤ 0）
+    @Published var highlightBias: Float = 0
 
     // MARK: 白平衡
     /// 当前白平衡方式（每次打开 App 都从“自动”开始，免得忘了关预设）
@@ -126,6 +128,13 @@ final class CameraViewModel: ObservableObject {
         settings.$proRAW48
             .removeDuplicates()
             .sink { cam.setProRAW48($0) }
+            .store(in: &cancellables)
+        // 高光优先测光：需要自动亮度把成片亮度补回来，所以两个都打开才生效
+        settings.$highlightProtect
+            .combineLatest(settings.$autoBrightness)
+            .map { $0 && $1 }
+            .removeDuplicates()
+            .sink { cam.setHighlightProtection($0) }
             .store(in: &cancellables)
         settings.objectWillChange
             .sink { [weak self] _ in
@@ -284,6 +293,9 @@ final class CameraViewModel: ObservableObject {
         camera.onInterruption = { [weak self] message in
             Task { @MainActor [weak self] in self?.interruption = message }
         }
+        camera.onHighlightBias = { [weak self] bias in
+            Task { @MainActor [weak self] in self?.highlightBias = bias }
+        }
         camera.onShutterReady = { [weak self] ready in
             Task { @MainActor [weak self] in self?.shutterReady = ready }
         }
@@ -409,7 +421,9 @@ final class CameraViewModel: ObservableObject {
             calibration: settings.previewCalibration ? calibrationStore.curve(for: currentLens.calibrationKey) : nil,
             showHistogram: settings.showHistogram,
             wantsThumbnails: thumbnailsWanted,
-            paused: previewPaused
+            paused: previewPaused,
+            measureHighlights: settings.highlightProtect && settings.autoBrightness,
+            zebra: settings.zebra
         )
         camera.preview.update(state)
     }

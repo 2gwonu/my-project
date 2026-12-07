@@ -232,5 +232,17 @@ float4 zsDither(sampler src, float amplitude, float seed, destination dest) {
     return float4(px.rgb + (a + b - 1.0f) * amplitude, px.a);
 }
 
+// 取景框过曝警告（斑马纹）：相机视频流里到顶的地方画斜纹。只用于显示，不进入照片。
+float4 zsZebra(sampler img, sampler video, float threshold, float phase, destination dest) {
+    float4 o = img.sample(img.coord());
+    float4 v = video.sample(video.coord());
+    float m = max(v.r, max(v.g, v.b));
+    if (m < threshold) return o;
+    float2 d = dest.coord();
+    float t = fract((d.x + d.y) / 16.0f + phase);
+    float3 stripe = t < 0.5f ? float3(1.0f) : float3(0.0f);
+    return float4(mix(o.rgb, stripe, 0.6f), o.a);
+}
+
 } // namespace coreimage
 } // extern "C"

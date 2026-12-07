@@ -36,19 +36,22 @@ struct SettingsView: View {
 
                 Section {
                     Toggle("自动亮度（全局曝光校正）", isOn: $settings.autoBrightness)
+                    Toggle("高光优先测光（拍摄时防过曝）", isOn: $settings.highlightProtect)
+                        .disabled(!settings.autoBrightness)
                     SettingSlider(title: "自动白平衡去偏色", value: $settings.wbStrength, range: 0...1)
                     SettingSlider(title: "亮度降噪", value: $settings.luminanceNR, range: 0...0.5)
                     SettingSlider(title: "色彩降噪", value: $settings.colorNR, range: 0...1)
                 } header: {
                     Text("成片处理")
                 } footer: {
-                    Text("始终关闭：锐化、细节增强、局部色调映射、HDR。亮度降噪越低颗粒越自然；色彩降噪用于去掉彩色噪点。\n\n自动白平衡去偏色：系统的自动白平衡在室内暖光、阴天时会故意留一点色偏，照片容易偏黄。App 会在画面里找“本来应该是灰/白”的地方，把剩下的色偏去掉一部分（只是一组全局增益，不做局部处理；找不到可信的灰色时自动减弱或不校正）。0 = 完全用拍摄时的白平衡；默认 70% 保留一点光线氛围。只在白平衡“自动”时生效；锁定、预设、手动色温请点取景框上方的 WB 按钮。")
+                    Text("高光优先测光：专业摄影师拍 RAW 的做法“宁暗勿曝”。画面里有大片快要过曝的地方（天空、白墙）时，拍摄时自动少曝光一点（最多 1.5 档，暗光时更少），冲洗时自动亮度再把整体亮度补回来，高光细节就保住了。灯泡、反光这种小亮点不管。需要同时打开自动亮度。\n\n始终关闭：锐化、细节增强、局部色调映射、HDR。亮度降噪越低颗粒越自然；色彩降噪用于去掉彩色噪点。\n\n自动白平衡去偏色：系统的自动白平衡在室内暖光、阴天时会故意留一点色偏，照片容易偏黄。App 会在画面里找“本来应该是灰/白”的地方，把剩下的色偏去掉一部分（只是一组全局增益，不做局部处理；找不到可信的灰色时自动减弱或不校正）。0 = 完全用拍摄时的白平衡；默认 70% 保留一点光线氛围。只在白平衡“自动”时生效；锁定、预设、手动色温请点取景框上方的 WB 按钮。")
                 }
 
                 Section {
                     Toggle("取景框显示颗粒", isOn: $settings.previewGrain)
                     Toggle("显示直方图", isOn: $settings.showHistogram)
                     Toggle("网格线", isOn: $settings.showGrid)
+                    Toggle("过曝警告（斑马纹）", isOn: $settings.zebra)
                     Toggle("取景自动校准", isOn: $settings.previewCalibration)
                     HStack {
                         Text("已校准样本")

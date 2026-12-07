@@ -37,6 +37,12 @@
   切换期间保留最后一帧并加模糊过渡，不黑屏。
 - 点击画面对焦 + 测光（苹果 AVCam 示例的做法：在该点对焦、测光一次后保持；画面主体明显变化时自动回到中心连续对焦）；
   曝光补偿点顶栏的 **EV** 按钮用滑块调，也可以在取景框上**上下滑动**。
+- **高光优先测光**（App 自己的算法，默认开）：专业摄影师拍 RAW 的做法“宁暗勿曝”。每秒约 5 次检查取景画面里
+  到顶的像素：面积超过 0.2% 就把曝光往下压 1/6～1/3 档（灯泡、反光这种小亮点不管），最亮处明显有余量时再慢慢加回；
+  最多压 1.5 档（ISO ≥ 1600 / 3200 时最多 0.7 / 0.3 档，避免暗部噪点）；整体很暗（逆光人像）时不压，保主体。
+  压暗和恢复之间有缓冲区、每次调整后等两次测量，曝光不会来回跳。冲洗时自动亮度把整体亮度补回来，高光细节就保住了。
+  只改变拍摄曝光量，不做任何图像处理。正在压暗时顶栏 EV 变橙色。
+- **过曝警告（斑马纹）**：设置里打开，相机视频里到顶的地方显示移动斜纹；只显示，不进照片。
 - **音量键拍照**（iOS 17.2 起，苹果的 `AVCaptureEventInteraction`，和系统相机一样）。
 - 按苹果官方示例处理各种意外：来电 / 其他 App 占用相机 / 分屏 / 过热时显示“相机已暂停”并自动恢复；
   会话出错（媒体服务重置）自动重启；手机发热时取景临时降到 20 / 15fps（拍照画质不受影响）；
@@ -142,6 +148,7 @@ Sources/ZeroSharpCamera/
   Processing/ToneCurve.swift                  log 空间色调曲线
   Processing/AutoExposure.swift               自动亮度（全局曝光）
   Processing/AutoWhiteBalance.swift           自动白平衡去偏色（找灰、可信度、色温/色调分开）
+  Processing/HighlightGuard.swift             高光优先测光（拍摄时防过曝）
   Processing/RAWDeveloper.swift               RAW 冲洗
   Processing/PhotoEncoder.swift               JPEG/HEIC 编码（无 HDR 增益图、无 GPS）
   Processing/ImageStats.swift                 直方图与读回

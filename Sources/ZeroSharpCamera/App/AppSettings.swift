@@ -18,6 +18,8 @@ final class AppSettings: ObservableObject {
         static let proRAW48 = "proRAW48"
         static let wbStrength = "wbStrength"
         static let showGrid = "showGrid"
+        static let highlightProtect = "highlightProtect"
+        static let zebra = "zebra"
     }
 
     private let d = UserDefaults.standard
@@ -38,6 +40,10 @@ final class AppSettings: ObservableObject {
     @Published var wbStrength: Double { didSet { d.set(wbStrength, forKey: K.wbStrength) } }
     /// 取景框三分法网格线
     @Published var showGrid: Bool { didSet { d.set(showGrid, forKey: K.showGrid) } }
+    /// 高光优先测光（拍摄时自动防过曝）
+    @Published var highlightProtect: Bool { didSet { d.set(highlightProtect, forKey: K.highlightProtect) } }
+    /// 取景框斑马纹（过曝警告）
+    @Published var zebra: Bool { didSet { d.set(zebra, forKey: K.zebra) } }
 
     init() {
         d.register(defaults: [
@@ -53,7 +59,9 @@ final class AppSettings: ObservableObject {
             K.autoBrightness: true,
             K.proRAW48: false,
             K.wbStrength: 0.7,
-            K.showGrid: false
+            K.showGrid: false,
+            K.highlightProtect: true,
+            K.zebra: false
         ])
         fileFormat = OutputFileFormat(rawValue: d.string(forKey: K.fileFormat) ?? "") ?? .jpeg
         quality = d.double(forKey: K.quality)
@@ -68,6 +76,8 @@ final class AppSettings: ObservableObject {
         proRAW48 = d.bool(forKey: K.proRAW48)
         wbStrength = d.double(forKey: K.wbStrength)
         showGrid = d.bool(forKey: K.showGrid)
+        highlightProtect = d.bool(forKey: K.highlightProtect)
+        zebra = d.bool(forKey: K.zebra)
     }
 
     var processing: ProcessingSettings {
