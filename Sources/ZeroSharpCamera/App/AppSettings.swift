@@ -20,6 +20,7 @@ final class AppSettings: ObservableObject {
         static let showGrid = "showGrid"
         static let highlightProtect = "highlightProtect"
         static let zebra = "zebra"
+        static let averageMB = "averagePhotoMB"
     }
 
     private let d = UserDefaults.standard
@@ -44,12 +45,65 @@ final class AppSettings: ObservableObject {
     @Published var highlightProtect: Bool { didSet { d.set(highlightProtect, forKey: K.highlightProtect) } }
     /// 取景框斑马纹（过曝警告）
     @Published var zebra: Bool { didSet { d.set(zebra, forKey: K.zebra) } }
+    /// 最近拍摄的照片平均每张占用（MB，含 DNG），0 = 还没拍过
+    @Published var averagePhotoMB: Double { didSet { d.set(averagePhotoMB, forKey: K.averageMB) } }
+
+    /// 存储方案（一键设置文件格式、压缩质量、是否存 DNG）
+    enum StoragePreset: String, CaseIterable, Identifiable {
+        case compact, standard, full
+        var id: String { rawValue }
+        var title: String {
+            switch self {
+            case .compact: return "省空间"
+            case .standard: return "标准"
+            case .full: return "完整（含 DNG）"
+            }
+        }
+        /// 1200 万像素时每张大约多大（颗粒多、细节多时偏大）
+        var estimate: String {
+            switch self {
+            case .compact: return "HEIC，每张约 2–4 MB。iPhone、微信都能直接看；Windows 电脑要装 HEIF 扩展才能打开。"
+            case .standard: return "JPEG，每张约 4–7 MB。哪里都能打开。不存 DNG，不能“重新冲洗”。"
+            case .full: return "JPEG + DNG 原片，每张约 30 MB（ProRAW 4800 万约 80 MB）。可以随时“重新冲洗”或用 Lightroom 后期。"
+            }
+        }
+        var format: OutputFileFormat { self == .compact ? .heic : .jpeg }
+        var quality: Double {
+            switch self {
+            case .compact: return 0.90
+            case .standard: return 0.94
+            case .full: return 0.96
+            }
+        }
+        var saveDNG: Bool { self == .full }
+    }
+
+    /// 当前设置对应的方案；手动改过格式/质量/DNG 时为 nil（自定义）
+    var storagePreset: StoragePreset? {
+        get {
+            StoragePreset.allCases.first {
+                $0.format == fileFormat && $0.saveDNG == saveDNG && abs($0.quality - quality) < 0.005
+            }
+        }
+        set {
+            guard let p = newValue else { return }
+            fileFormat = p.format
+            quality = p.quality
+            saveDNG = p.saveDNG
+        }
+    }
+
+    /// 记录一张照片的实际大小（字节），更新平均值
+    func recordPhotoSize(bytes: Int) {
+        let mb = Double(bytes) / 1_000_000
+        averagePhotoMB = averagePhotoMB <= 0 ? mb : averagePhotoMB * 0.8 + mb * 0.2
+    }
 
     init() {
         d.register(defaults: [
             K.fileFormat: OutputFileFormat.jpeg.rawValue,
-            K.quality: 0.96,      // 高质量压缩：颗粒和细微纹理不被 JPEG 抹平
-            K.saveDNG: true,
+            K.quality: 0.94,      // “标准”方案：颗粒和细微纹理基本不被 JPEG 抹平，文件也不会太大
+            K.saveDNG: false,     // 默认不存 DNG（每张约 25 MB）；需要后期 / 重新冲洗时在设置里选“完整”
             K.gamut: OutputGamut.sRGB.rawValue,
             K.lumaNR: 0.03,      // 亮度降噪极轻：保留传感器自然颗粒和纹理（降噪会抹掉质感）
             K.colorNR: 0.5,      // 色彩降噪适中，去掉彩色噪点
@@ -61,7 +115,8 @@ final class AppSettings: ObservableObject {
             K.wbStrength: 0.7,
             K.showGrid: false,
             K.highlightProtect: true,
-            K.zebra: false
+            K.zebra: false,
+            K.averageMB: 0.0
         ])
         fileFormat = OutputFileFormat(rawValue: d.string(forKey: K.fileFormat) ?? "") ?? .jpeg
         quality = d.double(forKey: K.quality)
@@ -78,6 +133,7 @@ final class AppSettings: ObservableObject {
         showGrid = d.bool(forKey: K.showGrid)
         highlightProtect = d.bool(forKey: K.highlightProtect)
         zebra = d.bool(forKey: K.zebra)
+        averagePhotoMB = d.double(forKey: K.averageMB)
     }
 
     var processing: ProcessingSettings {

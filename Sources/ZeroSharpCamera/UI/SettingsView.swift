@@ -8,7 +8,34 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("保存") {
+                Section {
+                    Picker("存储方案", selection: Binding(
+                        get: { settings.storagePreset },
+                        set: { settings.storagePreset = $0 }
+                    )) {
+                        ForEach(AppSettings.StoragePreset.allCases) { p in
+                            Text(p.title).tag(Optional(p))
+                        }
+                        if settings.storagePreset == nil {
+                            Text("自定义").tag(Optional<AppSettings.StoragePreset>.none)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    if settings.averagePhotoMB > 0 {
+                        HStack {
+                            Text("最近平均每张")
+                            Spacer()
+                            Text(String(format: "%.1f MB", settings.averagePhotoMB)).foregroundStyle(.secondary)
+                        }
+                    }
+                } header: {
+                    Text("存储")
+                } footer: {
+                    Text((settings.storagePreset?.estimate ?? "自定义：按下面的格式、质量、DNG 设置保存。")
+                         + "\n\n已经拍的照片：DNG 和照片是存在一起的，单独删不掉；在系统相册「相簿 → 媒体类型 → RAW」里能找到所有带 DNG 的照片，不需要的可以整张删除。")
+                }
+
+                Section("保存（详细）") {
                     Picker("文件格式", selection: $settings.fileFormat) {
                         ForEach(OutputFileFormat.allCases) { f in Text(f.title).tag(f) }
                     }

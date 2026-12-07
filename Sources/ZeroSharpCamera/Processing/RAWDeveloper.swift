@@ -4,8 +4,8 @@ import ImageIO
 
 struct ProcessingSettings {
     var fileFormat: OutputFileFormat = .jpeg
-    var quality: Float = 0.96
-    var saveDNG = true
+    var quality: Float = 0.94
+    var saveDNG = false
     var outputGamut: OutputGamut = .sRGB
     var luminanceNR: Float = 0.03
     var colorNR: Float = 0.5

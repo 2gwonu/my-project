@@ -580,6 +580,8 @@ final class CameraViewModel: ObservableObject {
                     let stats = res.stats
                     let wb = res.wbGains
                     let neutral = res.wbNeutral
+                    let totalBytes = encoded.count + (ctx.settings.saveDNG ? raw.dng.count : 0)
+                    Task { @MainActor [weak self] in self?.settings.recordPhotoSize(bytes: totalBytes) }
                     PhotoLibraryService.save(encoded: encoded, uti: res.uti,
                                              dng: ctx.settings.saveDNG ? raw.dng : nil) { saveResult in
                         Task { @MainActor [weak self] in
