@@ -647,7 +647,9 @@ final class CameraViewModel: ObservableObject {
             // 先看曝光差：暗处取景视频被系统额外提亮时，差的是曝光，记进按光线分档的曝光修正表，
             // 不进校准曲线（否则会把正常光线下的取景也带暗）
             var exposureMismatch = false
-            if let key = context.exposureKey,
+            // 点按测光的照片不参与（那时取景框和成片的亮度都由相机测光决定，不是这里要修的问题）
+            let spotMetered = !context.settings.autoBrightness && settings.autoBrightness
+            if !spotMetered, let key = context.exposureKey,
                let delta = CalibrationStore.exposureDelta(preview: preview, final: final) {
                 exposureMismatch = calibrationStore.updateExposure(lensKey: lensKey, exposureKey: key, delta: delta)
             }

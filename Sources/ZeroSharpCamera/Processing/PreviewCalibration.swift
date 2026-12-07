@@ -58,7 +58,8 @@ struct ExposureOffsetTable: Codable, Equatable {
             sum += w * v
             wsum += w
         }
-        return wsum > 0 ? sum / max(wsum, 1) : 0
+        // 只用来压暗（取景比成片亮的情况）。旧版本可能记下过正值，这里一律不用
+        return wsum > 0 ? min(sum / max(wsum, 1), 0) : 0
     }
 
     /// 记录一次：拍照时取景框用的修正是 value(at:)，实际还差 delta
@@ -66,7 +67,7 @@ struct ExposureOffsetTable: Codable, Equatable {
         let b = Int(key.rounded())
         let desired = value(at: key) + delta
         let old = offsets[b] ?? value(at: key)
-        offsets[b] = min(max(old + 0.7 * (desired - old), -4), 4)
+        offsets[b] = min(max(old + 0.7 * (desired - old), -4), 0)
     }
 }
 
@@ -108,8 +109,10 @@ final class CalibrationStore {
     func updateExposure(lensKey: String, exposureKey key: Float, delta: Float) -> Bool {
         var table = exposureTable(for: lensKey)
         let big = abs(delta) >= Self.exposureMismatchEV
-        // 正常光线下差别很小、而且这一档从来没记录过：什么都不做
-        guard big || table.offsets[Int(key.rounded())] != nil else { return false }
+        // 只有“取景框比成片亮”才新建记录；已有记录的档位可以双向微调（但不会超过 0）。
+        // 取景框偏暗、或者差别很小的普通情况：什么都不记
+        let exists = table.offsets[Int(key.rounded())] != nil
+        guard delta <= -Self.exposureMismatchEV || exists else { return big }
         table.learn(key: key, delta: delta)
         exposure[lensKey] = table
         if let data = try? JSONEncoder().encode(exposure) {

@@ -45,6 +45,8 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     /// 高光优先测光（只在 sessionQueue 访问）
     private let highlightGuard = HighlightGuard()
     private var highlightProtect = false
+    /// 点按测光中（高光保护暂停）
+    private var spotActive = false
     private var lastReportedKelvin: Float = -1000
     /// 快门就绪状态（iOS 17 的 AVCapturePhotoOutputReadinessCoordinator，苹果推荐的快门按钮管理方式）
     private lazy var readiness: AVCapturePhotoOutputReadinessCoordinator = {
@@ -97,7 +99,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
 
     private func handleHighlight(_ m: HighlightMeasurement) {
         // 只在系统连续自动曝光时介入；点按测光后曝光已锁定，不再调整
-        guard highlightProtect, let device = deviceInput?.device,
+        guard highlightProtect, !spotActive, let device = deviceInput?.device,
               device.exposureMode == .continuousAutoExposure else { return }
         let old = highlightGuard.bias
         let new = highlightGuard.update(m, iso: device.iso)
@@ -374,6 +376,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         let bias = min(max(currentBias + highlightGuard.bias, device.minExposureTargetBias),
                        device.maxExposureTargetBias)
         device.setExposureTargetBias(bias, completionHandler: nil)
+        spotActive = false
         onSpotMetering?(false)    // 换镜头后回到连续自动测光
     }
 
@@ -497,12 +500,14 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             } catch {
                 return
             }
-            // 苹果 AVCam 的做法：点按 = 在该点对焦、测光一次后保持；画面主体明显变化时（subjectAreaDidChange）
-            // 自动回到画面中心的连续对焦/测光，免得一直锁在旧的位置。
+            // 点按 = 在该点对焦一次后保持；测光用“以该点为准的连续测光”（和系统相机一样）：
+            // 不把曝光锁死——锁死后移动手机对着更亮的地方，画面会一直过亮，直到系统判断“画面明显变化”才恢复。
+            // 画面主体明显变化时（subjectAreaDidChange）回到画面中心的连续对焦 / 整体测光。
             setFocusExposure(device, point: devicePoint,
-                             focus: .autoFocus, exposure: .autoExpose, monitorSubjectAreaChange: true)
+                             focus: .autoFocus, exposure: .continuousAutoExposure, monitorSubjectAreaChange: true)
             device.unlockForConfiguration()
-            // 点按 = 以这一点为准测光：高光保护和 App 的自动亮度都让开，亮度由相机对这一点的测光决定
+            // 以这一点为准测光：高光保护和 App 的自动亮度都让开，亮度由相机对这一点的测光决定
+            spotActive = true
             highlightGuard.reset()
             applyTotalBias()
             onSpotMetering?(true)
@@ -600,6 +605,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
                                       focus: .continuousAutoFocus, exposure: .continuousAutoExposure,
                                       monitorSubjectAreaChange: false)
                 device.unlockForConfiguration()
+                self.spotActive = false
                 self.onSpotMetering?(false)
             }
         })

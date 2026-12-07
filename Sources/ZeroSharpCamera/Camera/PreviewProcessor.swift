@@ -142,6 +142,7 @@ final class PreviewProcessor {
     /// 自动亮度的参与程度（0…1）：点按测光 / 关闭自动亮度时平滑退到 0，不会一下子跳亮跳暗
     private var autoMix: Float = 1
     private var lastAnalysis: TimeInterval = 0
+    private var lastFrameLogE: Float?
     private var analysisCount = 0
 
     /// - Parameters:
@@ -174,7 +175,9 @@ final class PreviewProcessor {
         // 自动亮度、自动白平衡、取景校准统计、直方图、风格缩略图全部用这一张小图，
         // 不再为了统计把整条处理链在全分辨率上额外渲染。
         var analysis: (image: CIImage, values: [Float])?
-        let frameLogE = frameExposure.map { log2f(max($0, 1e-9)) } ?? 0
+        // 个别帧拿不到 ISO × 快门时沿用上一帧（不能当成 0，否则那一帧会突然亮/暗好几档）
+        let frameLogE = frameExposure.map { log2f(max($0, 1e-9)) } ?? lastFrameLogE ?? 0
+        lastFrameLogE = frameLogE
         // 按时间而不是按帧数分析（约 6 次/秒）：暗处帧率降低时自动亮度也不会变慢
         let now = ProcessInfo.processInfo.systemUptime
         if now - lastAnalysis >= 0.16 || !hasEV {
@@ -225,7 +228,8 @@ final class PreviewProcessor {
         let targetOffset = exposureKey.flatMap { st.exposureOffsets?.value(at: $0) } ?? 0
         smoothedOffset += 0.15 * (targetOffset - smoothedOffset)
         autoMix += 0.2 * ((st.autoBrightness ? 1 : 0) - autoMix)
-        smoothedEV = smoothedSceneEV - frameLogE
+        // 和成片的自动亮度同一个范围（-3…+5 EV），任何情况下都不会超出
+        smoothedEV = min(max(smoothedSceneEV - frameLogE, -3), 5)
         let frame = FrameParameters(autoEV: autoMix * smoothedEV + smoothedOffset,
                                     biasEV: st.biasEV,
                                     whiteLevel: ToneCurve.previewWhiteLevel,
