@@ -71,28 +71,12 @@ struct PhotoViewerView: View {
 private struct AssetPage: View {
     let localID: String
     @State private var image: UIImage?
-    @State private var scale: CGFloat = 1
-    @State private var lastScale: CGFloat = 1
     @State private var missing = false
 
     var body: some View {
         ZStack {
             if let image {
-                Image(uiImage: image)
-                    .resizable()
-                    .aspectRatio(contentMode: .fit)
-                    .scaleEffect(scale)
-                    .gesture(
-                        MagnifyGesture()
-                            .onChanged { v in scale = min(max(lastScale * v.magnification, 1), 6) }
-                            .onEnded { _ in lastScale = scale }
-                    )
-                    .onTapGesture(count: 2) {
-                        withAnimation(.easeOut(duration: 0.2)) {
-                            scale = scale > 1 ? 1 : 3
-                            lastScale = scale
-                        }
-                    }
+                ZoomableImage(image: image)
             } else if missing {
                 Text("照片已被删除或无法读取").foregroundStyle(.secondary)
             } else {
@@ -101,7 +85,8 @@ private struct AssetPage: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .task(id: localID) {
-            let size = CGSize(width: 2400, height: 2400)
+            // 长边 4096：1200 万像素的照片放大时能看到原始像素；4800 万的照片也不会占用过多内存
+            let size = CGSize(width: 4096, height: 4096)
             let id = localID
             let loaded: UIImage? = await withCheckedContinuation { cont in
                 PhotoLibraryService.loadImage(id: id, targetSize: size) { img in
@@ -110,6 +95,101 @@ private struct AssetPage: View {
             }
             image = loaded
             missing = loaded == nil
+        }
+    }
+}
+
+/// 可缩放、可拖动的照片（和系统“照片”App 一样用 UIScrollView 实现）：
+/// · 双指缩放；放大后单指任意方向拖动，带回弹；
+/// · 双击放大到点击的位置，再双击还原；
+/// · 没放大、或拖到边缘时，继续左右滑动切换上一张 / 下一张。
+private struct ZoomableImage: UIViewRepresentable {
+    let image: UIImage
+
+    func makeUIView(context: Context) -> ZoomScrollView {
+        ZoomScrollView()
+    }
+
+    func updateUIView(_ view: ZoomScrollView, context: Context) {
+        view.setImage(image)
+    }
+}
+
+final class ZoomScrollView: UIScrollView, UIScrollViewDelegate {
+    private let imageView = UIImageView()
+    private var lastBoundsSize: CGSize = .zero
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        delegate = self
+        showsHorizontalScrollIndicator = false
+        showsVerticalScrollIndicator = false
+        bouncesZoom = true
+        decelerationRate = .fast
+        contentInsetAdjustmentBehavior = .never
+        backgroundColor = .clear
+        imageView.contentMode = .scaleToFill
+        imageView.isUserInteractionEnabled = true
+        addSubview(imageView)
+
+        let doubleTap = UITapGestureRecognizer(target: self, action: #selector(handleDoubleTap(_:)))
+        doubleTap.numberOfTapsRequired = 2
+        addGestureRecognizer(doubleTap)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func setImage(_ image: UIImage) {
+        guard imageView.image !== image else { return }
+        imageView.image = image
+        lastBoundsSize = .zero
+        setNeedsLayout()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard bounds.size != lastBoundsSize, bounds.width > 0, bounds.height > 0,
+              let size = imageView.image?.size, size.width > 0, size.height > 0 else {
+            centerImage()
+            return
+        }
+        lastBoundsSize = bounds.size
+        // 1 倍 = 整张照片刚好放进屏幕
+        zoomScale = 1
+        let fit = min(bounds.width / size.width, bounds.height / size.height)
+        let fitted = CGSize(width: size.width * fit, height: size.height * fit)
+        imageView.frame = CGRect(origin: .zero, size: fitted)
+        contentSize = fitted
+        minimumZoomScale = 1
+        // 最大放大到“1 个照片像素 = 3 个屏幕像素”，至少 4 倍
+        let screenScale = max(traitCollection.displayScale, 1)
+        let pixelWidth = size.width * (imageView.image?.scale ?? 1)
+        let pixelScale = pixelWidth / max(fitted.width * screenScale, 1)
+        maximumZoomScale = max(4, pixelScale * 3)
+        centerImage()
+    }
+
+    /// 图片比屏幕小的方向居中（缩放时也保持居中）
+    private func centerImage() {
+        let w = imageView.frame.width, h = imageView.frame.height
+        let insetX = max(0, (bounds.width - w) / 2)
+        let insetY = max(0, (bounds.height - h) / 2)
+        contentInset = UIEdgeInsets(top: insetY, left: insetX, bottom: insetY, right: insetX)
+    }
+
+    func viewForZooming(in scrollView: UIScrollView) -> UIView? { imageView }
+
+    func scrollViewDidZoom(_ scrollView: UIScrollView) { centerImage() }
+
+    @objc private func handleDoubleTap(_ g: UITapGestureRecognizer) {
+        if zoomScale > minimumZoomScale + 0.01 {
+            setZoomScale(minimumZoomScale, animated: true)
+        } else {
+            // 放大到点击的位置
+            let target = min(maximumZoomScale, 3)
+            let p = g.location(in: imageView)
+            let w = bounds.width / target, h = bounds.height / target
+            zoom(to: CGRect(x: p.x - w / 2, y: p.y - h / 2, width: w, height: h), animated: true)
         }
     }
 }
