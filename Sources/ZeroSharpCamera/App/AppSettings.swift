@@ -39,10 +39,10 @@ final class AppSettings: ObservableObject {
     init() {
         d.register(defaults: [
             K.fileFormat: OutputFileFormat.jpeg.rawValue,
-            K.quality: 0.92,
+            K.quality: 0.96,      // 高质量压缩：颗粒和细微纹理不被 JPEG 抹平
             K.saveDNG: true,
             K.gamut: OutputGamut.sRGB.rawValue,
-            K.lumaNR: 0.08,      // 亮度降噪很轻，保留自然颗粒
+            K.lumaNR: 0.03,      // 亮度降噪极轻：保留传感器自然颗粒和纹理（降噪会抹掉质感）
             K.colorNR: 0.5,      // 色彩降噪适中，去掉彩色噪点
             K.previewGrain: true,
             K.calibration: true,

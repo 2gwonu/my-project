@@ -4,10 +4,10 @@ import ImageIO
 
 struct ProcessingSettings {
     var fileFormat: OutputFileFormat = .jpeg
-    var quality: Float = 0.92
+    var quality: Float = 0.96
     var saveDNG = true
     var outputGamut: OutputGamut = .sRGB
-    var luminanceNR: Float = 0.08
+    var luminanceNR: Float = 0.03
     var colorNR: Float = 0.5
     var autoBrightness = true
     var wbStrength: Float = 0.7      // 自动白平衡校正强度（0 = 完全用拍摄时白平衡）
