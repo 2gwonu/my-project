@@ -419,6 +419,7 @@ final class CameraViewModel: ObservableObject {
             wbFixed: wbFixed,
             grainEnabled: settings.previewGrain,
             calibration: settings.previewCalibration ? calibrationStore.curve(for: currentLens.calibrationKey) : nil,
+            exposureOffsets: settings.previewCalibration ? calibrationStore.exposureTable(for: currentLens.calibrationKey) : nil,
             showHistogram: settings.showHistogram,
             wantsThumbnails: thumbnailsWanted,
             paused: previewPaused,
@@ -556,6 +557,7 @@ final class CameraViewModel: ObservableObject {
             lens: currentLens,
             crop: crop,
             previewStats: camera.preview.currentStats,
+            exposureKey: camera.preview.currentExposureKey,
             settings: processing,
             isMonochrome: style.isMonochrome || style.category == .blackWhite
         )
@@ -628,9 +630,19 @@ final class CameraViewModel: ObservableObject {
         }
 
         // 自动校准：比较拍照那一刻的取景帧和成片
-        if let preview = context.previewStats, let final = stats {
-            calibrationStore.update(lensKey: context.lens.calibrationKey, preview: preview, final: final,
-                                    updateColor: !context.isMonochrome)
+        if settings.previewCalibration, let preview = context.previewStats, let final = stats {
+            let lensKey = context.lens.calibrationKey
+            // 先看曝光差：暗处取景视频被系统额外提亮时，差的是曝光，记进按光线分档的曝光修正表，
+            // 不进校准曲线（否则会把正常光线下的取景也带暗）
+            var exposureMismatch = false
+            if let key = context.exposureKey,
+               let delta = CalibrationStore.exposureDelta(preview: preview, final: final) {
+                exposureMismatch = calibrationStore.updateExposure(lensKey: lensKey, exposureKey: key, delta: delta)
+            }
+            if !exposureMismatch {
+                calibrationStore.update(lensKey: lensKey, preview: preview, final: final,
+                                        updateColor: !context.isMonochrome)
+            }
             calibrationSamples = calibrationStore.totalSamples
             pushPreviewState()
         }

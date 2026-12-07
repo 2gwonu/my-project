@@ -776,6 +776,14 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer,
                        from connection: AVCaptureConnection) {
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
-        preview.process(pixelBuffer: pixelBuffer)
+        // 光线档位：log2(ISO × 快门) + 相机已经“不够亮”的程度。越暗越大。用于取景框的暗处曝光修正。
+        var key: Float?
+        if let device = (connection.inputPorts.first?.input as? AVCaptureDeviceInput)?.device {
+            let t = Float(CMTimeGetSeconds(device.exposureDuration))
+            if t > 0, device.iso > 0 {
+                key = log2f(device.iso * t) - min(0, device.exposureTargetOffset)
+            }
+        }
+        preview.process(pixelBuffer: pixelBuffer, exposureKey: key)
     }
 }

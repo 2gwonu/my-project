@@ -13,6 +13,8 @@ struct PreviewState {
     var wbFixed: SIMD3<Float>? = nil
     var grainEnabled = true
     var calibration: CalibrationCurve? = nil
+    /// 按光线强弱的曝光修正（暗处取景视频被系统额外提亮时用）
+    var exposureOffsets: ExposureOffsetTable? = nil
     /// 显示直方图（不显示就不计算）
     var showHistogram = true
     /// 风格抽屉打开着（只有这时才渲染风格缩略图）
@@ -124,11 +126,22 @@ final class PreviewProcessor {
         return latestStats
     }
 
-    func process(pixelBuffer: CVPixelBuffer) {
+    private var latestExposureKey: Float?
+    private var smoothedOffset: Float = 0
+
+    /// 最新一帧的光线档位（见 ExposureOffsetTable）
+    var currentExposureKey: Float? {
+        lock.lock()
+        defer { lock.unlock() }
+        return latestExposureKey
+    }
+
+    func process(pixelBuffer: CVPixelBuffer, exposureKey: Float? = nil) {
         lock.lock()
         let st = state
         let reset = needsEVReset
         needsEVReset = false
+        if let exposureKey { latestExposureKey = exposureKey }
         lock.unlock()
         if reset { hasEV = false }
         // 取景框被设置页完全挡住时不处理（相机仍在运行，回来时立刻有画面）
@@ -191,7 +204,10 @@ final class PreviewProcessor {
         publishedWB = smoothedWB
         lock.unlock()
 
-        let frame = FrameParameters(autoEV: st.autoBrightness ? smoothedEV : 0,
+        // 暗处曝光修正（平滑过渡，光线变化时取景框不会跳）
+        let targetOffset = exposureKey.flatMap { st.exposureOffsets?.value(at: $0) } ?? 0
+        smoothedOffset += 0.15 * (targetOffset - smoothedOffset)
+        let frame = FrameParameters(autoEV: (st.autoBrightness ? smoothedEV : 0) + smoothedOffset,
                                     biasEV: st.biasEV,
                                     whiteLevel: ToneCurve.previewWhiteLevel,
                                     outputGamut: .sRGB,

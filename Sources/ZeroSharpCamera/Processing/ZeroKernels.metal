@@ -145,8 +145,16 @@ namespace coreimage {
 
 // 取景框专用：把系统视频流（已被 ISP 渲染过的 sRGB）按参考曲线反推回近似的场景线性数据，
 // 之后就能和 RAW 成片走完全同一条处理链。逐通道在线性 sRGB 中求逆。
+// 取景视频 → 近似场景线性数据。
+// 很暗的地方（视频亮度只有几个 8 位档位）先去掉颜色：视频是 8 位 4:2:0 YCbCr，接近全黑时色度只剩噪声和
+// 量化偏差，换算成 RGB 会出现负值（截成 0 以后整片变绿），再被自动亮度放大几十倍就是满屏绿色斑块。
+// 这里按亮度平滑淡出色度（亮度不变），这些地方在 RAW 里本来也没有可靠的颜色。
 float4 zsUnrender(sample_t s, float c, float S, float G) {
     float3 lin = zs::p3ToSRGB(s.rgb);
+    float Y = max(dot(lin, zs::luma709()), 0.0f);
+    float e = pow(Y, 1.0f / 2.2f);
+    float w = smoothstep(0.02f, 0.08f, e);
+    lin = Y + (lin - Y) * w;
     float3 o = float3(zs::toneCurveInverse(max(lin.r, 0.0f), c, S, G),
                       zs::toneCurveInverse(max(lin.g, 0.0f), c, S, G),
                       zs::toneCurveInverse(max(lin.b, 0.0f), c, S, G));

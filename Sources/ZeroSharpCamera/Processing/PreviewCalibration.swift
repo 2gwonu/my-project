@@ -36,15 +36,86 @@ struct CalibrationCurve: Codable, Equatable {
     }
 }
 
+/// 取景框曝光修正表（按光线强弱分档）。
+///
+/// 为什么需要：光线很暗时，系统会给取景视频额外提亮（RAW 没有这一步），取景框会比成片亮好几档
+/// （实测暗室里约 3 档）。这种差别是“曝光”上的，不能靠校准曲线修（曲线每次最多修 0.12，而且是所有光线共用的）。
+/// 所以按“光线有多暗”分档记录：每拍一张，比较拍照那一刻取景帧和成片的中间调亮度，差多少就记到那一档里，
+/// 之后在同样暗的环境下，取景框直接少（或多）这么多曝光。正常光线下两者一致，不会记录任何东西。
+///
+/// 光线档位 = log2(ISO × 快门时间) + 相机已经“不够亮”的程度（-exposureTargetOffset），越暗数值越大。
+struct ExposureOffsetTable: Codable, Equatable {
+    /// 档位（1 EV 一档）→ 修正量（EV）
+    var offsets: [Int: Float] = [:]
+
+    var isEmpty: Bool { offsets.isEmpty }
+
+    /// 某个光线档位应当使用的修正量：附近已记录档位的加权平均，离开记录 2 档以外逐渐归零
+    func value(at key: Float) -> Float {
+        var sum: Float = 0, wsum: Float = 0
+        for (b, v) in offsets {
+            let w = max(0, 1 - abs(key - Float(b)) / 2)
+            sum += w * v
+            wsum += w
+        }
+        return wsum > 0 ? sum / max(wsum, 1) : 0
+    }
+
+    /// 记录一次：拍照时取景框用的修正是 value(at:)，实际还差 delta
+    mutating func learn(key: Float, delta: Float) {
+        let b = Int(key.rounded())
+        let desired = value(at: key) + delta
+        let old = offsets[b] ?? value(at: key)
+        offsets[b] = min(max(old + 0.7 * (desired - old), -4), 4)
+    }
+}
+
 final class CalibrationStore {
-    private let key = "previewCalibration.v1"
+    // v2：旧版本在暗处拍照时会把“曝光差”错误地记进校准曲线，升级后重新开始
+    private let key = "previewCalibration.v2"
+    private let exposureKey = "previewExposureOffsets.v1"
     private var map: [String: CalibrationCurve] = [:]
+    private var exposure: [String: ExposureOffsetTable] = [:]
 
     init() {
         if let data = UserDefaults.standard.data(forKey: key),
            let decoded = try? JSONDecoder().decode([String: CalibrationCurve].self, from: data) {
             map = decoded
         }
+        if let data = UserDefaults.standard.data(forKey: exposureKey),
+           let decoded = try? JSONDecoder().decode([String: ExposureOffsetTable].self, from: data) {
+            exposure = decoded
+        }
+    }
+
+    func exposureTable(for lensKey: String) -> ExposureOffsetTable {
+        exposure[lensKey] ?? ExposureOffsetTable()
+    }
+
+    /// 曝光差多大才算“曝光不一致”（而不是普通的曲线差异）
+    static let exposureMismatchEV: Float = 0.35
+
+    /// 比较取景帧和成片的中间调亮度，返回差多少 EV（成片比取景框亮为正）；太黑无法比较时返回 nil
+    static func exposureDelta(preview: ImageStats, final: ImageStats) -> Float? {
+        let p = ColorMath.srgbToLinear(preview.quantile(0.5))
+        let f = ColorMath.srgbToLinear(final.quantile(0.5))
+        guard p > 3e-4, f > 3e-4 else { return nil }
+        return log2f(f / p)
+    }
+
+    /// 记录曝光差。返回 true 表示这次是“曝光不一致”，调用方不要再用它更新校准曲线。
+    @discardableResult
+    func updateExposure(lensKey: String, exposureKey key: Float, delta: Float) -> Bool {
+        var table = exposureTable(for: lensKey)
+        let big = abs(delta) >= Self.exposureMismatchEV
+        // 正常光线下差别很小、而且这一档从来没记录过：什么都不做
+        guard big || table.offsets[Int(key.rounded())] != nil else { return false }
+        table.learn(key: key, delta: delta)
+        exposure[lensKey] = table
+        if let data = try? JSONEncoder().encode(exposure) {
+            UserDefaults.standard.set(data, forKey: exposureKey)
+        }
+        return big
     }
 
     func curve(for lensKey: String) -> CalibrationCurve {
@@ -55,6 +126,8 @@ final class CalibrationStore {
 
     func reset() {
         map = [:]
+        exposure = [:]
+        UserDefaults.standard.removeObject(forKey: exposureKey)
         save()
     }
 

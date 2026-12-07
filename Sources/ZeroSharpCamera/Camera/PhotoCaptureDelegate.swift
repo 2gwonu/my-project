@@ -11,6 +11,8 @@ struct CaptureContext {
     /// 中心裁切倍数（连续变焦）
     let crop: CGFloat
     let previewStats: ImageStats?
+    /// 按快门那一刻的光线档位（取景框暗处曝光修正用）
+    let exposureKey: Float?
     let settings: ProcessingSettings
     let isMonochrome: Bool
 }
