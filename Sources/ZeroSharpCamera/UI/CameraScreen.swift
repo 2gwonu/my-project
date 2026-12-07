@@ -179,6 +179,12 @@ struct CameraScreen: View {
                 Image(systemName: settings.showHistogram ? "chart.bar.fill" : "chart.bar")
                     .font(.system(size: 17, weight: .medium))
             }
+            Text(model.captureBadge)
+                .font(.system(size: 11, weight: .bold).monospacedDigit())
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(model.rawIsProRAW ? Color.orange.opacity(0.85) : Color.white.opacity(0.18),
+                            in: RoundedRectangle(cornerRadius: 5))
             Spacer()
             Text(model.selectedStyle.title)
                 .font(.system(size: 13, weight: .semibold))

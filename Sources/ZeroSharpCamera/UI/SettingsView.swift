@@ -27,6 +27,14 @@ struct SettingsView: View {
                 }
 
                 Section {
+                    Toggle("主摄 4800 万像素（ProRAW）", isOn: $settings.proRAW48)
+                } header: {
+                    Text("拍摄格式")
+                } footer: {
+                    Text("关闭（推荐）：单帧 Bayer RAW，1200 万像素，完全不经过苹果的多帧合成和降噪，最接近“零处理”。系统只允许第三方 App 拍 1200 万的 Bayer RAW。\n\n打开：主摄（1x / 2x）改用 Apple ProRAW，4800 万像素，2x 裁切后仍有 1200 万。ProRAW 由系统生成，已经包含苹果的多帧合成和降噪，这部分无法关闭；App 冲洗时仍会关掉局部色调映射、不锐化，曲线、胶片风格、颗粒照常使用。DNG 每张约 50–100MB。超广角和长焦不受影响。")
+                }
+
+                Section {
                     Toggle("自动亮度（全局曝光校正）", isOn: $settings.autoBrightness)
                     SettingSlider(title: "亮度降噪", value: $settings.luminanceNR, range: 0...0.5)
                     SettingSlider(title: "色彩降噪", value: $settings.colorNR, range: 0...1)

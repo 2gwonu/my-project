@@ -47,6 +47,9 @@ final class CameraViewModel: ObservableObject {
     @Published var recentAssetIDs: [String] = []
     @Published var styleProblems: [String] = []
     @Published var calibrationSamples = 0
+    /// 当前实际拍摄格式（显示在顶栏）
+    @Published var rawIsProRAW = false
+    @Published var rawPixels = 12_000_000
 
     let settings: AppSettings
     let kernelError: String? = KernelLibrary.errorMessage
@@ -74,6 +77,11 @@ final class CameraViewModel: ObservableObject {
         recentAssetIDs = records.ids
         calibrationSamples = calibrationStore.totalSamples
         wireCamera()
+        let cam = camera
+        settings.$proRAW48
+            .removeDuplicates()
+            .sink { cam.setProRAW48($0) }
+            .store(in: &cancellables)
         settings.objectWillChange
             .sink { [weak self] _ in
                 Task { @MainActor [weak self] in self?.pushPreviewState() }
@@ -82,6 +90,13 @@ final class CameraViewModel: ObservableObject {
     }
 
     // MARK: - 计算属性
+
+    /// 顶栏的格式标记，例如“RAW 12MP”“ProRAW 48MP”；2x 裁切按裁切后的像素算
+    var captureBadge: String {
+        let crop = Double(currentLens.cropFactor)
+        let mp = Int((Double(rawPixels) / (crop * crop) / 1_000_000).rounded())
+        return (rawIsProRAW ? "ProRAW " : "RAW ") + "\(mp)MP"
+    }
 
     var selectedStyle: FilmStyle {
         styles.first { $0.id == selectedStyleID } ?? .original
@@ -171,6 +186,12 @@ final class CameraViewModel: ObservableObject {
                 self.shutterFlash = true
                 try? await Task.sleep(nanoseconds: 120_000_000)
                 self.shutterFlash = false
+            }
+        }
+        camera.onCaptureInfo = { [weak self] isProRAW, pixels in
+            Task { @MainActor [weak self] in
+                self?.rawIsProRAW = isProRAW
+                self?.rawPixels = pixels
             }
         }
         camera.onRAW = { [weak self] result in

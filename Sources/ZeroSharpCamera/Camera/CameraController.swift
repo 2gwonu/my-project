@@ -22,12 +22,18 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     private var currentBias: Float = 0
     private var isConfigured = false
     private var activeLens: LensKind = .wide
+    /// 设置里打开了“主摄 4800 万 ProRAW”
+    private var proRAWPreferred = false
+    /// 当前实际使用的是 ProRAW（只有主摄、且设备支持时才会是 true）
+    private var proRAWActive = false
 
     var onReady: (@Sendable ([LensOption], ClosedRange<Float>, LensKind) -> Void)?
     var onLensChanged: (@Sendable (LensKind, Bool, ClosedRange<Float>) -> Void)?
     var onError: (@Sendable (String) -> Void)?
     var onShutter: (@Sendable () -> Void)?
     var onRAW: (@Sendable (Result<CapturedRAW, Error>) -> Void)?
+    /// 当前拍摄格式：(是否 ProRAW, 照片像素数)
+    var onCaptureInfo: (@Sendable (Bool, Int) -> Void)?
 
     init(preview: PreviewProcessor) {
         self.preview = preview
@@ -43,6 +49,17 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         }
     }
 
+    /// 切换“主摄 4800 万 ProRAW”。只影响主摄（1x / 2x）；超广角和长焦本来就是 1200 万，继续用单帧 Bayer RAW。
+    func setProRAW48(_ on: Bool) {
+        sessionQueue.async { [self] in
+            guard proRAWPreferred != on else { return }
+            proRAWPreferred = on
+            guard isConfigured, let device = deviceInput?.device, device.deviceType == .builtInWideAngleCamera else { return }
+            preview.mailbox.clear()
+            _ = attach(device: device)
+        }
+    }
+
     func stop() {
         sessionQueue.async { [self] in
             if session.isRunning { session.stopRunning() }
@@ -54,6 +71,10 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         // 不让会话自动把色彩空间改成 P3 / HLG，我们自己指定 sRGB
         session.automaticallyConfiguresCaptureDeviceForWideColor = false
         if session.canSetSessionPreset(.photo) { session.sessionPreset = .photo }
+
+        // 允许“最高画质”优先级：4800 万 ProRAW 需要它（Apple 开发者论坛的实测结论）。
+        // 单帧 Bayer RAW 拍摄时每张照片仍然用 .speed，不受影响。
+        photoOutput.maxPhotoQualityPrioritization = .quality
 
         guard session.canAddOutput(photoOutput) else {
             session.commitConfiguration()
@@ -154,18 +175,20 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         if session.canSetSessionPreset(.photo) { session.sessionPreset = .photo }
         session.commitConfiguration()
 
+        let want48 = proRAWPreferred && device.deviceType == .builtInWideAngleCamera
+        let cacheKey = device.uniqueID + (want48 ? "|48" : "|12")
         var ok = false
-        if let cached = chosenFormats[device.uniqueID] {
+        if let cached = chosenFormats[cacheKey] {
             apply(format: cached, to: device)
             ok = refreshRAWFormat()
         }
         if !ok {
-            // 优先选择：8 位 SDR（非 10 位 HDR 视频格式）、支持 sRGB、4:3、支持 1200 万像素拍照的格式，
-            // 并逐个确认 Bayer RAW 真的可用
-            for format in Self.rankedFormats(for: device).prefix(6) {
+            // 优先选择：8 位 SDR（非 10 位 HDR 视频格式）、支持 sRGB、4:3、支持 1200 万像素拍照的格式
+            // （ProRAW 模式下改为优先支持 4800 万的格式），并逐个确认 RAW 真的可用
+            for format in Self.rankedFormats(for: device, want48: want48).prefix(6) {
                 apply(format: format, to: device)
                 if refreshRAWFormat() {
-                    chosenFormats[device.uniqueID] = format
+                    chosenFormats[cacheKey] = format
                     ok = true
                     break
                 }
@@ -242,14 +265,55 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         device.setExposureTargetBias(bias, completionHandler: nil)
     }
 
+    /// 选择 RAW 格式和照片尺寸。
+    /// · 默认：单帧 Bayer RAW。系统对第三方 App 的 Bayer RAW 上限是 1200 万像素（4800 万传感器会合并像素），这是系统限制。
+    /// · 设置里打开 ProRAW 且当前是主摄：Apple ProRAW 4800 万（8064×6048）。
+    ///   ⚠️ ProRAW 由系统生成，已经包含 Apple 的多帧合成和降噪，这部分无法关闭；
+    ///   App 只能在冲洗时关掉它附带的局部色调映射，并且不再额外锐化。
     private func refreshRAWFormat() -> Bool {
-        rawFormat = photoOutput.availableRawPhotoPixelFormatTypes.first {
-            AVCapturePhotoOutput.isBayerRAWPixelFormat($0)
+        guard let device = deviceInput?.device else { return false }
+        let dims = device.activeFormat.supportedMaxPhotoDimensions
+        func area(_ d: CMVideoDimensions) -> Int { Int(d.width) * Int(d.height) }
+        let big = dims.filter { area($0) >= 40_000_000 }.max { area($0) < area($1) }
+
+        let useProRAW = proRAWPreferred && device.deviceType == .builtInWideAngleCamera
+            && big != nil && photoOutput.isAppleProRAWSupported
+        if photoOutput.isAppleProRAWEnabled != useProRAW {
+            photoOutput.isAppleProRAWEnabled = useProRAW
         }
-        return rawFormat != nil
+
+        let available = photoOutput.availableRawPhotoPixelFormatTypes
+        rawFormat = nil
+        if useProRAW {
+            rawFormat = available.first { AVCapturePhotoOutput.isAppleProRAWPixelFormat($0) }
+            if rawFormat == nil {
+                // ProRAW 意外不可用：退回 Bayer RAW（下面会通过 onCaptureInfo 显示实际格式）
+                photoOutput.isAppleProRAWEnabled = false
+            }
+        }
+        if rawFormat == nil {
+            rawFormat = photoOutput.availableRawPhotoPixelFormatTypes.first {
+                AVCapturePhotoOutput.isBayerRAWPixelFormat($0)
+            }
+        }
+        guard let raw = rawFormat else { return false }
+        proRAWActive = AVCapturePhotoOutput.isAppleProRAWPixelFormat(raw)
+
+        // 照片尺寸：必须从当前格式支持的列表里选，否则系统会抛异常
+        let target: CMVideoDimensions?
+        if proRAWActive {
+            target = big
+        } else {
+            target = dims.min { abs(area($0) - 12_000_000) < abs(area($1) - 12_000_000) }
+        }
+        if let target {
+            photoOutput.maxPhotoDimensions = target
+        }
+        onCaptureInfo?(proRAWActive, area(photoOutput.maxPhotoDimensions))
+        return true
     }
 
-    private static func rankedFormats(for device: AVCaptureDevice) -> [AVCaptureDevice.Format] {
+    private static func rankedFormats(for device: AVCaptureDevice, want48: Bool) -> [AVCaptureDevice.Format] {
         let full = kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
         let video = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
         var scored: [(format: AVCaptureDevice.Format, score: Double)] = []
@@ -267,7 +331,11 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             var score = 0.0
             let photoAreas = f.supportedMaxPhotoDimensions.map { Int($0.width) * Int($0.height) }
             if photoAreas.contains(where: { $0 >= 11_000_000 && $0 <= 12_600_000 }) { score += 100 }
-            if (photoAreas.max() ?? 0) > 13_000_000 { score -= 15 }
+            if want48 {
+                if (photoAreas.max() ?? 0) >= 40_000_000 { score += 200 }
+            } else if (photoAreas.max() ?? 0) > 13_000_000 {
+                score -= 15
+            }
             score -= abs(Double(d.width) - 1920) / 200
             if sub == full { score += 2 }
             if f.isGlobalToneMappingSupported { score += 3 }
@@ -356,9 +424,14 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
                 onRAW?(.failure(CaptureError.rawUnavailable))
                 return
             }
-            // 只拍单帧 Bayer RAW：不请求处理后的照片，因此不会触发 Deep Fusion / Smart HDR 等多帧合成
+            // Bayer 模式：只拍单帧 Bayer RAW，不请求处理后的照片，因此不会触发 Deep Fusion / Smart HDR 等多帧合成。
+            // ProRAW 模式：4800 万需要最高画质优先级（系统会做多帧合成，无法关闭）。
             let settings = AVCapturePhotoSettings(rawPixelFormatType: raw)
-            settings.photoQualityPrioritization = .speed
+            let maxDims = photoOutput.maxPhotoDimensions
+            if maxDims.width > 0 && maxDims.height > 0 {
+                settings.maxPhotoDimensions = maxDims
+            }
+            settings.photoQualityPrioritization = proRAWActive ? photoOutput.maxPhotoQualityPrioritization : .speed
             if photoOutput.supportedFlashModes.contains(.off) {
                 settings.flashMode = .off
             }

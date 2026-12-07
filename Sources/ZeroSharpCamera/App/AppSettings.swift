@@ -15,6 +15,7 @@ final class AppSettings: ObservableObject {
         static let calibration = "previewCalibration"
         static let histogram = "showHistogram"
         static let autoBrightness = "autoBrightness"
+        static let proRAW48 = "proRAW48"
     }
 
     private let d = UserDefaults.standard
@@ -29,6 +30,8 @@ final class AppSettings: ObservableObject {
     @Published var previewCalibration: Bool { didSet { d.set(previewCalibration, forKey: K.calibration) } }
     @Published var showHistogram: Bool { didSet { d.set(showHistogram, forKey: K.histogram) } }
     @Published var autoBrightness: Bool { didSet { d.set(autoBrightness, forKey: K.autoBrightness) } }
+    /// 主摄用 4800 万像素 Apple ProRAW（默认关：单帧 Bayer RAW，零处理）
+    @Published var proRAW48: Bool { didSet { d.set(proRAW48, forKey: K.proRAW48) } }
 
     init() {
         d.register(defaults: [
@@ -41,7 +44,8 @@ final class AppSettings: ObservableObject {
             K.previewGrain: true,
             K.calibration: true,
             K.histogram: true,
-            K.autoBrightness: true
+            K.autoBrightness: true,
+            K.proRAW48: false
         ])
         fileFormat = OutputFileFormat(rawValue: d.string(forKey: K.fileFormat) ?? "") ?? .jpeg
         quality = d.double(forKey: K.quality)
@@ -53,6 +57,7 @@ final class AppSettings: ObservableObject {
         previewCalibration = d.bool(forKey: K.calibration)
         showHistogram = d.bool(forKey: K.histogram)
         autoBrightness = d.bool(forKey: K.autoBrightness)
+        proRAW48 = d.bool(forKey: K.proRAW48)
     }
 
     var processing: ProcessingSettings {
