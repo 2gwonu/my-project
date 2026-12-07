@@ -4,7 +4,8 @@ import Foundation
 
 /// 相机会话：镜头探测、格式选择、关闭系统 HDR / 局部色调映射 / 防抖、Bayer RAW 拍摄、对焦测光。
 /// 所有 AVCaptureSession 操作都在 sessionQueue 上串行执行。
-final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
+final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate,
+                              AVCapturePhotoOutputReadinessCoordinatorDelegate {
     let session = AVCaptureSession()
     let preview: PreviewProcessor
 
@@ -33,8 +34,18 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     private var deviceWB: DeviceWhiteBalance = .auto
     /// “锁定”时记下的色温/色调：换镜头时用它，让新镜头保持同样的白平衡
     private var lockedTT: AVCaptureDevice.WhiteBalanceTemperatureAndTintValues?
-    /// 只在视频队列访问
-    private var wbInfoCounter = 0
+    /// 用户希望会话在运行（用于会话出错后按苹果 AVCam 的做法自动重启）
+    private var wantsRunning = false
+    private var notificationObservers: [NSObjectProtocol] = []
+    /// 跟着当前镜头的 KVO（白平衡增益、系统压力），换镜头时重建
+    private var deviceObservations: [NSKeyValueObservation] = []
+    private var pressureLevel: AVCaptureDevice.SystemPressureState.Level = .nominal
+    /// 快门就绪状态（iOS 17 的 AVCapturePhotoOutputReadinessCoordinator，苹果推荐的快门按钮管理方式）
+    private lazy var readiness: AVCapturePhotoOutputReadinessCoordinator = {
+        let c = AVCapturePhotoOutputReadinessCoordinator(photoOutput: photoOutput)
+        c.delegate = self
+        return c
+    }()
 
     var onReady: (@Sendable ([LensOption], ClosedRange<Float>, LensKind) -> Void)?
     var onLensChanged: (@Sendable (LensKind, Bool, ClosedRange<Float>) -> Void)?
@@ -47,6 +58,10 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     var onNotice: (@Sendable (String) -> Void)?
     /// 相机当前的白平衡（色温 K、色调），约每半秒一次
     var onWhiteBalanceInfo: (@Sendable (Float, Float) -> Void)?
+    /// 会话被打断（来电、其他 App 占用相机、过热）时的说明；nil = 恢复
+    var onInterruption: (@Sendable (String?) -> Void)?
+    /// 快门是否可以按
+    var onShutterReady: (@Sendable (Bool) -> Void)?
 
     init(preview: PreviewProcessor) {
         self.preview = preview
@@ -57,6 +72,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
 
     func start() {
         sessionQueue.async { [self] in
+            wantsRunning = true
             if !isConfigured { configureSession() }
             if isConfigured && !session.isRunning { session.startRunning() }
         }
@@ -75,6 +91,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
 
     func stop() {
         sessionQueue.async { [self] in
+            wantsRunning = false
             if session.isRunning { session.stopRunning() }
         }
     }
@@ -148,6 +165,8 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         }
         activeLens = startKind
         isConfigured = true
+        addSessionObservers()
+        _ = readiness
         onReady?(options.sorted { $0.kind.order < $1.kind.order }, biasRange(startDevice), startKind)
     }
 
@@ -222,6 +241,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             }
             // 旋转协调器：拍摄时读取“水平拍摄角度”，写入照片方向（Apple 的 AVCam 示例也在非主线程创建）
             rotationCoordinator = AVCaptureDevice.RotationCoordinator(device: device, previewLayer: nil)
+            observeDevice(device)
         }
         return ok
     }
@@ -396,22 +416,161 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             } catch {
                 return
             }
-            if device.isFocusPointOfInterestSupported {
-                device.focusPointOfInterest = devicePoint
-                if device.isFocusModeSupported(.continuousAutoFocus) {
-                    device.focusMode = .continuousAutoFocus
-                } else if device.isFocusModeSupported(.autoFocus) {
-                    device.focusMode = .autoFocus
-                }
-            }
-            if device.isExposurePointOfInterestSupported {
-                device.exposurePointOfInterest = devicePoint
-                if device.isExposureModeSupported(.continuousAutoExposure) {
-                    device.exposureMode = .continuousAutoExposure
-                }
-            }
+            // 苹果 AVCam 的做法：点按 = 在该点对焦、测光一次后保持；画面主体明显变化时（subjectAreaDidChange）
+            // 自动回到画面中心的连续对焦/测光，免得一直锁在旧的位置。
+            setFocusExposure(device, point: devicePoint,
+                             focus: .autoFocus, exposure: .autoExpose, monitorSubjectAreaChange: true)
             device.unlockForConfiguration()
         }
+    }
+
+    /// 设备必须已经 lockForConfiguration。
+    private func setFocusExposure(_ device: AVCaptureDevice, point: CGPoint,
+                                  focus: AVCaptureDevice.FocusMode, exposure: AVCaptureDevice.ExposureMode,
+                                  monitorSubjectAreaChange: Bool) {
+        if device.isFocusPointOfInterestSupported {
+            device.focusPointOfInterest = point
+        }
+        if device.isFocusModeSupported(focus) {
+            device.focusMode = focus
+        } else if device.isFocusModeSupported(.continuousAutoFocus) {
+            device.focusMode = .continuousAutoFocus
+        }
+        if device.isExposurePointOfInterestSupported {
+            device.exposurePointOfInterest = point
+        }
+        if device.isExposureModeSupported(exposure) {
+            device.exposureMode = exposure
+        } else if device.isExposureModeSupported(.continuousAutoExposure) {
+            device.exposureMode = .continuousAutoExposure
+        }
+        device.isSubjectAreaChangeMonitoringEnabled = monitorSubjectAreaChange
+    }
+
+    // MARK: - 会话事件（苹果 AVCam 示例的做法）
+
+    private func addSessionObservers() {
+        guard notificationObservers.isEmpty else { return }
+        let nc = NotificationCenter.default
+
+        // 会话运行出错：媒体服务被重置时直接重启；其他错误也尝试重启一次
+        notificationObservers.append(nc.addObserver(forName: AVCaptureSession.runtimeErrorNotification,
+                                                    object: session, queue: nil) { [weak self] note in
+            guard let self else { return }
+            let error = note.userInfo?[AVCaptureSessionErrorKey] as? AVError
+            self.sessionQueue.async {
+                guard self.wantsRunning else { return }
+                if !self.session.isRunning || error?.code == .mediaServicesWereReset {
+                    self.session.startRunning()
+                }
+                if !self.session.isRunning {
+                    self.onInterruption?("相机出错，已暂停：\(error?.localizedDescription ?? "未知错误")。切到后台再回来可以重试。")
+                }
+            }
+        })
+
+        // 被打断：来电、其他 App 占用相机、分屏、过热
+        notificationObservers.append(nc.addObserver(forName: AVCaptureSession.wasInterruptedNotification,
+                                                    object: session, queue: nil) { [weak self] note in
+            guard let self else { return }
+            var message: String? = "相机已暂停"
+            if let raw = note.userInfo?[AVCaptureSessionInterruptionReasonKey] as? Int,
+               let reason = AVCaptureSession.InterruptionReason(rawValue: raw) {
+                switch reason {
+                case .videoDeviceNotAvailableInBackground:
+                    message = nil   // 正常切到后台，不用提示
+                case .videoDeviceInUseByAnotherClient:
+                    message = "相机正被其他 App 使用"
+                case .videoDeviceNotAvailableWithMultipleForegroundApps:
+                    message = "分屏或多任务时无法使用相机"
+                case .videoDeviceNotAvailableDueToSystemPressure:
+                    message = "手机温度过高，相机已暂停，稍后会自动恢复"
+                case .audioDeviceInUseByAnotherClient:
+                    message = nil   // 不用麦克风
+                @unknown default:
+                    message = "相机已暂停"
+                }
+            }
+            self.onInterruption?(message)
+        })
+
+        notificationObservers.append(nc.addObserver(forName: AVCaptureSession.interruptionEndedNotification,
+                                                    object: session, queue: nil) { [weak self] _ in
+            self?.onInterruption?(nil)
+        })
+
+        // 点按对焦后画面主体变化：回到中心连续对焦/测光
+        notificationObservers.append(nc.addObserver(forName: AVCaptureDevice.subjectAreaDidChangeNotification,
+                                                    object: nil, queue: nil) { [weak self] note in
+            guard let self else { return }
+            let changed = note.object as? AVCaptureDevice
+            self.sessionQueue.async {
+                guard let device = self.deviceInput?.device, changed == nil || changed === device else { return }
+                do {
+                    try device.lockForConfiguration()
+                } catch {
+                    return
+                }
+                self.setFocusExposure(device, point: CGPoint(x: 0.5, y: 0.5),
+                                      focus: .continuousAutoFocus, exposure: .continuousAutoExposure,
+                                      monitorSubjectAreaChange: false)
+                device.unlockForConfiguration()
+            }
+        })
+    }
+
+    /// 跟随当前镜头的 KVO：白平衡增益（显示色温，苹果 AVCamManual 的做法）、系统压力（过热降帧，苹果 AVCam 的做法）
+    private func observeDevice(_ device: AVCaptureDevice) {
+        deviceObservations.removeAll()
+        pressureLevel = .nominal   // 新镜头刚设成 30fps
+        deviceObservations.append(device.observe(\.deviceWhiteBalanceGains, options: [.initial, .new]) { [weak self] dev, _ in
+            guard let self, let cb = self.onWhiteBalanceInfo else { return }
+            let tt = dev.currentTemperatureAndTint
+            if tt.temperature.isFinite && tt.tint.isFinite { cb(tt.temperature, tt.tint) }
+        })
+        deviceObservations.append(device.observe(\.systemPressureState, options: [.initial, .new]) { [weak self] dev, _ in
+            guard let self else { return }
+            let level = dev.systemPressureState.level
+            self.sessionQueue.async { self.applySystemPressure(level, to: dev) }
+        })
+    }
+
+    /// 发热时降低取景帧率（serious → 20fps，critical → 15fps），恢复后回到 30fps。拍照画质不受影响。
+    private func applySystemPressure(_ level: AVCaptureDevice.SystemPressureState.Level, to device: AVCaptureDevice) {
+        guard device === deviceInput?.device, level != pressureLevel else { return }
+        let wasHot = pressureLevel == .serious || pressureLevel == .critical
+        pressureLevel = level
+        let fps: Int32
+        switch level {
+        case .serious: fps = 20
+        case .critical: fps = 15
+        default: fps = 30
+        }
+        let ranges = device.activeFormat.videoSupportedFrameRateRanges
+        guard ranges.contains(where: { $0.minFrameRate <= Double(fps) && $0.maxFrameRate >= Double(fps) }) else { return }
+        do {
+            try device.lockForConfiguration()
+        } catch {
+            return
+        }
+        let d = CMTime(value: 1, timescale: fps)
+        device.activeVideoMinFrameDuration = d
+        device.activeVideoMaxFrameDuration = fps == 30 ? .invalid : d
+        device.unlockForConfiguration()
+        if fps < 30 {
+            onNotice?("手机较热，取景帧率已临时降低（拍照画质不受影响）")
+        } else if wasHot {
+            onNotice?("温度已恢复，取景帧率回到 30fps")
+        }
+    }
+
+    // MARK: - 快门就绪
+
+    func readinessCoordinator(_ coordinator: AVCapturePhotoOutputReadinessCoordinator,
+                              captureReadinessDidChange captureReadiness: AVCapturePhotoOutput.CaptureReadiness) {
+        // 只在“马上就好 / 正在等上一张拍完”时暂时禁用快门；等待处理时仍然可以继续拍
+        let blocked = captureReadiness == .notReadyMomentarily || captureReadiness == .notReadyWaitingForCapture
+        onShutterReady?(!blocked)
     }
 
     func setExposureBias(_ ev: Float) {
@@ -531,6 +690,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
                 }
             }
             inFlight[id] = delegate
+            readiness.startTrackingCaptureRequest(using: settings)
             photoOutput.capturePhoto(with: settings, delegate: delegate)
         }
     }
@@ -541,15 +701,5 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
                        from connection: AVCaptureConnection) {
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         preview.process(pixelBuffer: pixelBuffer)
-
-        // 约每半秒报告一次相机当前的白平衡（色温），显示在白平衡面板上
-        wbInfoCounter &+= 1
-        if wbInfoCounter % 15 == 0, let cb = onWhiteBalanceInfo,
-           let device = (connection.inputPorts.first?.input as? AVCaptureDeviceInput)?.device {
-            let tt = device.currentTemperatureAndTint
-            if tt.temperature.isFinite && tt.tint.isFinite {
-                cb(tt.temperature, tt.tint)
-            }
-        }
     }
 }

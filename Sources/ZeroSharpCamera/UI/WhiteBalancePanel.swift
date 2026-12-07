@@ -1,3 +1,4 @@
+import AVKit
 import SwiftUI
 import UIKit
 
@@ -164,5 +165,37 @@ struct GridOverlay: View {
             .stroke(Color.white.opacity(0.35), lineWidth: 0.5)
         }
         .allowsHitTesting(false)
+    }
+}
+
+/// 音量键 / 相机控制键拍照：苹果的 AVCaptureEventInteraction（iOS 17.2+）。
+/// 只在相机会话运行、App 在前台时生效；按下期间系统不会再调音量。更低的系统版本上什么也不做。
+struct HardwareShutter: UIViewRepresentable {
+    let action: () -> Void
+
+    final class Coordinator {
+        var action: () -> Void
+        init(action: @escaping () -> Void) { self.action = action }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(action: action) }
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.isUserInteractionEnabled = true
+        if #available(iOS 17.2, *) {
+            let coordinator = context.coordinator
+            let interaction = AVCaptureEventInteraction { event in
+                if event.phase == .ended {
+                    coordinator.action()
+                }
+            }
+            view.addInteraction(interaction)
+        }
+        return view
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {
+        context.coordinator.action = action
     }
 }

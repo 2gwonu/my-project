@@ -75,6 +75,8 @@ struct CameraScreen: View {
                 .padding(.bottom, 10)
         }
         .overlay(alignment: .top) { toastView }
+        // 音量键拍照（iOS 17.2 起苹果提供的 AVCaptureEventInteraction，和系统相机一样）
+        .background(HardwareShutter { takePhoto() })
         .overlay(alignment: .bottom) {
             if showStyles {
                 StyleDrawer(model: model, isOpen: $showStyles) { showAdjust = true }
@@ -148,6 +150,21 @@ struct CameraScreen: View {
                 ProgressView().tint(.white).allowsHitTesting(false)
             }
 
+            if let message = model.interruption {
+                VStack(spacing: 10) {
+                    Image(systemName: "pause.circle").font(.system(size: 34, weight: .light))
+                    Text(message)
+                        .font(.footnote)
+                        .multilineTextAlignment(.center)
+                }
+                .foregroundStyle(.white)
+                .padding(20)
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .environment(\.colorScheme, .dark)
+                .padding(30)
+                .allowsHitTesting(false)
+            }
+
             if let p = focusPoint {
                 FocusIndicator(token: focusToken)
                     .position(p)
@@ -190,13 +207,20 @@ struct CameraScreen: View {
 
     private var topBar: some View {
         HStack(spacing: 14) {
+            // 按苹果人机界面指南：可点区域至少 44×44pt
             Button { showSettings = true } label: {
                 Image(systemName: "gearshape").font(.system(size: 18, weight: .medium))
+                    .frame(width: 36, height: 44)
+                    .contentShape(Rectangle())
             }
+            .accessibilityLabel("设置")
             Button { settings.showHistogram.toggle() } label: {
                 Image(systemName: settings.showHistogram ? "chart.bar.fill" : "chart.bar")
                     .font(.system(size: 17, weight: .medium))
+                    .frame(width: 36, height: 44)
+                    .contentShape(Rectangle())
             }
+            .accessibilityLabel(settings.showHistogram ? "隐藏直方图" : "显示直方图")
             Text(model.captureBadge)
                 .font(.system(size: 11, weight: .bold).monospacedDigit())
                 .padding(.horizontal, 7)
@@ -232,8 +256,11 @@ struct CameraScreen: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 5)
             .background(open ? Color.yellow : Color.white.opacity(0.12), in: Capsule())
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(target == .whiteBalance ? "白平衡 \(value)" : "曝光补偿 \(value)")
     }
 
     private var lensSelector: some View {
@@ -281,11 +308,10 @@ struct CameraScreen: View {
 
             Spacer()
 
-            ShutterButton(enabled: model.phase == .ready && !model.lensSwitching) {
-                let generator = UIImpactFeedbackGenerator(style: .medium)
-                generator.impactOccurred()
-                model.shutter()
+            ShutterButton(enabled: model.phase == .ready && !model.lensSwitching && model.interruption == nil) {
+                takePhoto()
             }
+            .accessibilityLabel("拍照")
 
             Spacer()
 
@@ -297,6 +323,12 @@ struct CameraScreen: View {
                     .background(Color.white.opacity(0.1), in: Circle())
             }
         }
+    }
+
+    private func takePhoto() {
+        guard model.canShoot else { return }
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        model.shutter()
     }
 
     @ViewBuilder

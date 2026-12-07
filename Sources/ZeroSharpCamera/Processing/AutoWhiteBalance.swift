@@ -17,13 +17,37 @@ import simd
 ///  4. 只做部分校正（强度可调，默认 70%），保留一点光线本来的氛围。
 ///  5. 结果是一组全局 RGB 增益（只乘在线性数据上，亮度不变），不做任何局部处理。
 ///
-/// 取景框和成片用同一个函数。
+/// 取景框和成片用同一个估计函数。区别只在“怎么施加”：
+///  · 取景框（视频流）：直接乘这组增益；
+///  · 成片（RAW）：把同样的校正量换算成 RAW 解码的色温/色调（RAWDeveloper.solveNeutral），
+///    和 Lightroom / DNG 标准调白平衡的方式一样走相机色彩矩阵，颜色换算更准；求不出来才退回增益。
 enum AutoWhiteBalance {
     struct Estimate {
         /// 亮度不变的 RGB 增益（线性 Display P3）
         var gains: SIMD3<Float>
         /// 0…1：找到的灰色像素是否足够可信
         var confidence: Float
+        /// 希望的变化（log2）：色温方向 = log2(R/B) 要增加多少；色调方向 = log2(√(RB)/G) 要增加多少
+        var deltaTemperature: Float = 0
+        var deltaTint: Float = 0
+        /// 每个像素（与输入顺序一致）作为“灰色”的权重；用来在别的解码结果上测量同一批灰色像素
+        var weights: [Float] = []
+    }
+
+    /// 用给定权重测量一组像素的平均中性色：(log2(R/B), log2(√(RB)/G))
+    static func neutralCoordinates(rgba: [Float], weights: [Float]) -> SIMD2<Float>? {
+        let n = min(rgba.count / 4, weights.count)
+        var sum = SIMD3<Float>(0, 0, 0)
+        var wsum: Float = 0
+        for i in 0..<n where weights[i] > 0 {
+            let p = SIMD3<Float>(rgba[4 * i], rgba[4 * i + 1], rgba[4 * i + 2])
+            guard p.min() > 0 else { continue }
+            sum += weights[i] * (p / p.y)
+            wsum += weights[i]
+        }
+        guard wsum > 0, sum.x > 0, sum.z > 0 else { return nil }
+        let m = sum / wsum
+        return SIMD2<Float>(log2f(m.x / m.z), 0.5 * log2f(m.x * m.z))
     }
 
     static let identity = SIMD3<Float>(1, 1, 1)
@@ -44,8 +68,10 @@ enum AutoWhiteBalance {
         let lumaW = ColorMath.lumaP3
         var pixels: [SIMD3<Float>] = []
         var weights: [Float] = []
+        var index: [Int] = []
         pixels.reserveCapacity(n)
         weights.reserveCapacity(n)
+        index.reserveCapacity(n)
         let clip = whiteLevel * 0.95
         let dark = whiteLevel * 0.004
         for i in 0..<n {
@@ -55,6 +81,7 @@ enum AutoWhiteBalance {
             guard y > dark else { continue }
             pixels.append(p)
             weights.append(sqrtf(y / whiteLevel))   // 亮的像素噪声小，更可信
+            index.append(i)
         }
         guard pixels.count >= 64 else { return none }
         let totalWeight = weights.reduce(0, +)
@@ -62,8 +89,11 @@ enum AutoWhiteBalance {
         // 迭代找灰：估计光源颜色 e（以绿色为 1），每一轮以上一轮的结果为中心、范围逐步收窄
         var e = SIMD3<Float>(1, 1, 1)
         var coverage: Float = 0
-        for sigma in [Float(0.22), 0.15, 0.10] {
+        var finalWeights = [Float](repeating: 0, count: n)
+        let sigmas: [Float] = [0.22, 0.15, 0.10]
+        for (round, sigma) in sigmas.enumerated() {
             let inv2s2 = 1 / (2 * sigma * sigma)
+            let last = round == sigmas.count - 1
             var sum = SIMD3<Float>(0, 0, 0)
             var wsum: Float = 0
             for (k, p) in pixels.enumerated() {
@@ -74,6 +104,7 @@ enum AutoWhiteBalance {
                 if w < 1e-6 { continue }
                 sum += w * (p / max(p.y, 1e-6))
                 wsum += w
+                if last { finalWeights[index[k]] = w }
             }
             guard wsum > 0 else { return none }
             let est = sum / wsum
@@ -94,6 +125,7 @@ enum AutoWhiteBalance {
         let tint = min(max((cr + cb) * 0.5, -0.15), 0.15) * k * 0.6
         var g = SIMD3<Float>(exp2f(temp + tint), 1, exp2f(-temp + tint))
         g /= simd_dot(g, lumaW)          // 保持亮度
-        return Estimate(gains: g, confidence: confidence)
+        return Estimate(gains: g, confidence: confidence,
+                        deltaTemperature: 2 * temp, deltaTint: tint, weights: finalWeights)
     }
 }

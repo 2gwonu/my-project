@@ -50,6 +50,10 @@ final class CameraViewModel: ObservableObject {
     /// 当前实际拍摄格式（显示在顶栏）
     @Published var rawIsProRAW = false
     @Published var rawPixels = 12_000_000
+    /// 相机被打断时的说明（来电、其他 App 占用、过热）
+    @Published var interruption: String?
+    /// 快门就绪（系统 AVCapturePhotoOutputReadinessCoordinator 给出）
+    @Published var shutterReady = true
 
     // MARK: 白平衡
     /// 当前白平衡方式（每次打开 App 都从“自动”开始，免得忘了关预设）
@@ -228,6 +232,12 @@ final class CameraViewModel: ObservableObject {
                 // 变化超过 50K 才刷新界面
                 if abs(self.measuredKelvin - temperature) >= 50 { self.measuredKelvin = temperature }
             }
+        }
+        camera.onInterruption = { [weak self] message in
+            Task { @MainActor [weak self] in self?.interruption = message }
+        }
+        camera.onShutterReady = { [weak self] ready in
+            Task { @MainActor [weak self] in self?.shutterReady = ready }
         }
         camera.onRAW = { [weak self] result in
             Task { @MainActor [weak self] in
@@ -421,8 +431,11 @@ final class CameraViewModel: ObservableObject {
 
     // MARK: - 拍摄
 
+    /// 快门现在能不能按
+    var canShoot: Bool { phase == .ready && !lensSwitching && shutterReady && interruption == nil }
+
     func shutter() {
-        guard phase == .ready, !lensSwitching else { return }
+        guard canShoot else { return }
         let style = selectedStyle
         var processing = settings.processing
         processing.wbFixed = wbFixed
@@ -456,11 +469,12 @@ final class CameraViewModel: ObservableObject {
                     let thumb = res.thumbnail
                     let stats = res.stats
                     let wb = res.wbGains
+                    let neutral = res.wbNeutral
                     PhotoLibraryService.save(encoded: encoded, uti: res.uti,
                                              dng: ctx.settings.saveDNG ? raw.dng : nil) { saveResult in
                         Task { @MainActor [weak self] in
                             self?.finishCapture(saveResult: saveResult, thumbnail: thumb, stats: stats, wbGains: wb,
-                                                context: ctx)
+                                                wbNeutral: neutral, context: ctx)
                         }
                     }
                 } catch {
@@ -476,7 +490,8 @@ final class CameraViewModel: ObservableObject {
     }
 
     private func finishCapture(saveResult: Result<SavedAsset, Error>, thumbnail: CGImage?,
-                               stats: ImageStats?, wbGains: SIMD3<Float>, context: CaptureContext) {
+                               stats: ImageStats?, wbGains: SIMD3<Float>, wbNeutral: SIMD2<Float>?,
+                               context: CaptureContext) {
         processingCount = max(0, processingCount - 1)
         if let thumbnail { lastThumbnail = UIImage(cgImage: thumbnail) }
 
@@ -487,7 +502,8 @@ final class CameraViewModel: ObservableObject {
                                                             styleName: context.styleName,
                                                             hasDNG: wantedDNG && !saved.dngFailed, date: Date(),
                                                             dngAssetID: saved.dngAssetID,
-                                                            wbGains: [wbGains.x, wbGains.y, wbGains.z]))
+                                                            wbGains: [wbGains.x, wbGains.y, wbGains.z],
+                                                            wbNeutral: wbNeutral.map { [$0.x, $0.y] }))
             recentAssetIDs = records.ids
             if wantedDNG && saved.dngFailed {
                 showToast("照片已保存，但 DNG 原片没能保存：\(saved.pairError ?? "未知错误")")
@@ -523,6 +539,9 @@ final class CameraViewModel: ObservableObject {
         var s = settings.processing
         if let g = record?.wbGains, g.count == 3 {
             s.wbFixed = SIMD3<Float>(g[0], g[1], g[2])
+        }
+        if let n = record?.wbNeutral, n.count == 2 {
+            s.wbNeutral = SIMD2<Float>(n[0], n[1])
         }
         return s
     }

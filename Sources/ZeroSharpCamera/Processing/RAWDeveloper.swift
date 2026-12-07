@@ -13,6 +13,8 @@ struct ProcessingSettings {
     var wbStrength: Float = 0.7      // 自动白平衡校正强度（0 = 完全用拍摄时白平衡）
     /// 固定的白平衡校正增益（锁定 / 预设 / 手动 / 重新冲洗时沿用原片的校正）；nil = 根据这张照片自动计算
     var wbFixed: SIMD3<Float>? = nil
+    /// 固定的 RAW 白平衡（色温 K, 色调）；重新冲洗时沿用原片的值。nil = 用 DNG 的拍摄时白平衡（自动模式下再求解）
+    var wbNeutral: SIMD2<Float>? = nil
 }
 
 struct DevelopResult {
@@ -23,6 +25,8 @@ struct DevelopResult {
     let stats: ImageStats?
     /// 实际用到的白平衡校正增益（记录下来，重新冲洗时保持一致）
     let wbGains: SIMD3<Float>
+    /// 实际用到的 RAW 白平衡（色温 K, 色调）；nil = 用的是 DNG 的拍摄时白平衡
+    let wbNeutral: SIMD2<Float>?
 }
 
 enum DevelopError: LocalizedError {
@@ -74,13 +78,12 @@ final class RAWDeveloper {
         if scale < 0.999 {
             raw.scaleFactor = scale
         }
-        guard let decoded = raw.outputImage else { throw DevelopError.cannotOpenRAW }
-        let scene = Self.centerCrop(decoded, factor: crop)
 
-        // 自动亮度 + 自动白平衡校正：用缩小的草稿解码做统计
+        // 自动亮度 + 自动白平衡：用缩小的草稿解码做统计
         var autoEV: Float = originalBaseline
-        var wbGains = settings.wbFixed ?? SIMD3<Float>(1, 1, 1)
-        let autoWB = settings.wbFixed == nil && settings.wbStrength > 0.001
+        var wbGains = settings.wbFixed ?? AutoWhiteBalance.identity
+        var neutral = settings.wbNeutral
+        let autoWB = settings.wbFixed == nil && settings.wbNeutral == nil && settings.wbStrength > 0.001
         if settings.autoBrightness || autoWB {
             if let small = CIRAWFilter(imageData: dng, identifierHint: "com.adobe.raw-image") {
                 Self.configure(small, settings: settings)
@@ -88,20 +91,34 @@ final class RAWDeveloper {
                 let longSide = Float(max(native.width, native.height))
                 small.scaleFactor = min(1, 768 / max(longSide, 1))
                 small.isDraftModeEnabled = true
-                if let img = small.outputImage,
-                   let samples = Readback.rgbaFloat(Self.centerCrop(img, factor: crop), maxSide: 512, context: context) {
+                if let samples = draftSamples(small, crop: crop) {
                     if settings.autoBrightness,
-                       let ev = AutoExposure.compute(rgba: samples.values, whiteLevel: 1.0,
+                       let ev = AutoExposure.compute(rgba: samples, whiteLevel: 1.0,
                                                      contrast: ToneCurve.contrastExponent(look.contrast)) {
                         autoEV = ev
                     }
                     if autoWB {
-                        wbGains = AutoWhiteBalance.compute(rgba: samples.values, whiteLevel: 1.0,
-                                                           strength: settings.wbStrength)
+                        let est = AutoWhiteBalance.estimate(rgba: samples, whiteLevel: 1.0, strength: settings.wbStrength)
+                        if est.confidence > 0.001 {
+                            // 首选：在 RAW 解码这一步改色温/色调（和 Lightroom / DNG 标准一样走相机色彩矩阵，颜色换算最准）
+                            // 求不出来时退回：在线性数据上乘一组全局增益
+                            if let solved = solveNeutral(small, crop: crop, base: samples, estimate: est) {
+                                neutral = solved
+                            } else {
+                                wbGains = est.gains
+                            }
+                        }
                     }
                 }
             }
         }
+        if let n = neutral {
+            raw.neutralTemperature = n.x
+            raw.neutralTint = n.y
+        }
+
+        guard let decoded = raw.outputImage else { throw DevelopError.cannotOpenRAW }
+        let scene = Self.centerCrop(decoded, factor: crop)
 
         let frame = FrameParameters(autoEV: autoEV, biasEV: biasEV, whiteLevel: 1.0,
                                     outputGamut: settings.outputGamut, grainEnabled: true,
@@ -139,7 +156,68 @@ final class RAWDeveloper {
         }
 
         return DevelopResult(encoded: encoded, uti: settings.fileFormat.uti, image: cg, thumbnail: thumb, stats: stats,
-                             wbGains: wbGains)
+                             wbGains: wbGains, wbNeutral: neutral)
+    }
+
+    // MARK: - RAW 白平衡求解
+
+    private func draftSamples(_ filter: CIRAWFilter, crop: CGFloat) -> [Float]? {
+        guard let img = filter.outputImage else { return nil }
+        return Readback.rgbaFloat(Self.centerCrop(img, factor: crop), maxSide: 512, context: context)?.values
+    }
+
+    /// 求 RAW 白平衡（色温 K, 色调），让“灰色像素”的颜色按 AutoWhiteBalance 估计的量移动。
+    ///
+    /// 做法（和 RAW 软件调白平衡一样，只是自动求值）：
+    ///  1. 记下 DNG 的拍摄时色温 T0 / 色调 t0，以及这批灰色像素现在的颜色坐标；
+    ///  2. 分别把色温挪一点（12 mired）、色调挪一点（6），各解码一次草稿，量出灰色像素颜色怎么变（2×2 雅可比矩阵）；
+    ///  3. 解出需要的色温/色调变化，限幅（±150 mired、±40 色调）；
+    ///  4. 再解码一次验证：结果没有按预期移动就放弃，退回增益方式。
+    /// 色温在 mired（1e6/K）里线性插值，这是色温的感知均匀刻度。
+    private func solveNeutral(_ f: CIRAWFilter, crop: CGFloat, base: [Float],
+                              estimate est: AutoWhiteBalance.Estimate) -> SIMD2<Float>? {
+        let t0 = f.neutralTemperature
+        let tint0 = f.neutralTint
+        guard t0.isFinite, t0 > 1000, t0 < 100_000, tint0.isFinite else { return nil }
+        guard let c0 = AutoWhiteBalance.neutralCoordinates(rgba: base, weights: est.weights) else { return nil }
+        defer {
+            f.neutralTemperature = t0
+            f.neutralTint = tint0
+        }
+        func measure(_ t: Float, _ tint: Float) -> SIMD2<Float>? {
+            f.neutralTemperature = t
+            f.neutralTint = tint
+            guard let s = draftSamples(f, crop: crop), s.count == base.count else { return nil }
+            return AutoWhiteBalance.neutralCoordinates(rgba: s, weights: est.weights)
+        }
+        let mired0 = 1_000_000 / t0
+        let dM: Float = 12
+        let dT: Float = 6
+        guard mired0 - dM > 10,
+              let c1 = measure(1_000_000 / (mired0 - dM), tint0),
+              let c2 = measure(t0, tint0 + dT) else { return nil }
+
+        // 雅可比矩阵：列 1 = 每降低 1 mired（变暖），列 2 = 每增加 1 色调（偏品红）
+        let j11 = (c1.x - c0.x) / dM, j21 = (c1.y - c0.y) / dM
+        let j12 = (c2.x - c0.x) / dT, j22 = (c2.y - c0.y) / dT
+        let det = j11 * j22 - j12 * j21
+        guard abs(det) > 1e-8, abs(j11) > 1e-5 else { return nil }
+        let ra = est.deltaTemperature
+        let rb = est.deltaTint
+        let dMired = min(max((j22 * ra - j12 * rb) / det, -150), 150)
+        let dTint = min(max((-j21 * ra + j11 * rb) / det, -40), 40)
+        let mired = mired0 - dMired
+        guard mired > 20 else { return nil }
+        let t = min(max(1_000_000 / mired, 1800), 50_000)
+        let tint = tint0 + dTint
+
+        // 验证：色温方向至少达到预期的一半、并且没有反向
+        guard let c3 = measure(t, tint) else { return nil }
+        let achieved = c3.x - c0.x
+        if abs(ra) > 0.02 {
+            guard achieved * ra > 0, abs(achieved) > 0.5 * abs(ra), abs(achieved) < 1.6 * abs(ra) else { return nil }
+        }
+        return SIMD2<Float>(t, tint)
     }
 
     /// 2x 镜头 = 主摄中心裁切。Bayer RAW 不包含数码变焦，所以在这里裁（成片约 300 万像素，不做插值放大）。

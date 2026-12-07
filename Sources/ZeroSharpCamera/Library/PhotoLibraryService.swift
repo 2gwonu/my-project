@@ -14,6 +14,8 @@ struct CaptureRecord: Codable {
     var dngAssetID: String? = nil
     /// 拍摄时实际用到的白平衡校正增益 [r, g, b]；重新冲洗时沿用，保证颜色和原片一致
     var wbGains: [Float]? = nil
+    /// 拍摄时实际用到的 RAW 白平衡 [色温 K, 色调]（自动白平衡在 RAW 解码时求解的结果）
+    var wbNeutral: [Float]? = nil
 }
 
 final class CaptureRecordStore {
