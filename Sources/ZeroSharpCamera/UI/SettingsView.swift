@@ -142,7 +142,7 @@ struct CreditsView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 Text("胶片模拟 LUT").font(.title3.bold())
-                Text("内置风格使用 RawTherapee Film Simulation Collection（胶片模拟合集）。该合集由 Pat David 整理制作，并包含 Pavlov Dmitry、Michael Ezra 等社区贡献者的作品；.cube 版本由 G'MIC 项目（David Tschumperlé 等，GREYC 实验室）提供下载。")
+                Text("内置风格来自 G'MIC 项目（David Tschumperlé 等，GREYC 实验室）网站提供的胶片模拟 HaldCLUT（作者 Pat David 等，与 RawTherapee Film Simulation Collection 同源）。原始文件是 8 位 64³ 的 HaldCLUT 图片，已无损转换为 64³ 的 .cube（数值 = 原始字节 ÷ 255），没有做任何修改。")
                 Text("这些 LUT 以 Creative Commons 署名-相同方式共享（CC BY-SA）许可发布，具体条款以下载页面的说明为准。本 App 仅供个人使用，不分发、不商用。")
                 Divider()
                 Text("链接").font(.headline)

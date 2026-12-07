@@ -1,7 +1,7 @@
 # 零锐化相机（ZeroSharpCamera）
 
 一个只给自己用的 iPhone 拍照 App：单帧 Bayer RAW、几乎零处理、不锐化、不做 HDR、有自然颗粒，
-风格使用摄影圈常用的胶片模拟 LUT（RawTherapee Film Simulation Collection），也可以导入自己的 .cube LUT。
+内置 16 款胶片模拟风格（G'MIC / RawTherapee 胶片模拟合集，64³ 精度），也可以导入自己的 .cube LUT。
 
 - SwiftUI，最低 iOS 17，不用任何第三方库
 - 用 XcodeGen（`project.yml`）生成工程，用 GitHub Actions 的 macOS 云端机器编译，**不需要 Mac**
@@ -15,7 +15,7 @@
 2. [诚实说明：做不到或和需求不同的地方](#二诚实说明做不到或和需求不同的地方)
 3. [文件清单](#三文件清单)
 4. [安装教程（零基础）](#四安装教程零基础)
-5. [建议下载的胶片 LUT](#五建议下载的胶片-lut)
+5. [内置的胶片风格](#五内置的胶片风格)
 6. [怎么微调默认效果](#六怎么微调默认效果)
 7. [编译报错怎么办](#七编译报错怎么办)
 
@@ -71,10 +71,12 @@
 | 取景框一致性 | 系统视频流仍有少量**无法关闭**的降噪等 ISP 处理，而且视频流已经被系统的色调曲线渲染过，App 只能用参考曲线近似反推回场景数据。所以取景框只能**高度接近**成片，不能保证 100% 一致；自动校准会随拍摄逐步缩小差距。 |
 | 2x 分辨率 | Bayer RAW 不包含数码变焦，2x 是在 RAW 上中心裁切，成片约 300 万像素（2016×1512）。没有做插值放大（放大会引入类似锐化的感觉）。 |
 | 1200 万像素 | 第三方 App 的 Bayer RAW 最高 1200 万像素（48MP 传感器会合并像素），这是系统限制。 |
-| LUT 尺寸 | `CIColorCube` 可靠支持的最大尺寸按 64 处理。超过 64 的 LUT 会三线性降采样到 64，并在界面上明确提示。17/33/64 都按原精度使用。 |
+| LUT 尺寸 | `CIColorCube` 可靠支持的最大尺寸按 64 处理。超过 64 的 LUT 会三线性降采样到 64；小于 33 的 LUT（例如 G'MIC 网站的 13³ .cube）会用单调三次插值平滑升采样到 33³（经过原始每个格点，不增加细节，只消除三线性插值的折线）。两种情况都会在界面上明确提示。33–64 按原精度使用。 |
 | `boostShadowAmount` | 保持系统默认，没有设为 0：不同系统版本对它“中性值”的定义不明确，贸然设 0 可能压黑暗部。`boostAmount = 0` 已经让输出是线性的。 |
 | 未经真机编译验证 | 我没有 Mac，也没法在这里跑 Xcode。代码只用了确定存在的公开 API，并都做了支持性检查，但仍可能有个别编译错误；把报错发给我，我会给出修改后的完整文件。 |
-| LUT 文件名未核对 | 我所在的环境无法访问 G'MIC 官网，下面列出的文件名是按 RawTherapee 胶片模拟合集的胶片名称写的，**以官网实际提供的文件名为准**。代码按关键词匹配文件名（例如文件名里含有 `Portra 400` 就套用 Portra 400 的默认值），不依赖准确文件名。 |
+| 内置 LUT 精度 | 内置风格来自 G'MIC 网站的 HaldCLUT（.png），是 **8 位、64³**：每个格点的数值精度是 1/255。已无损转成 .cube（数值 = 字节 ÷ 255），没有平滑或改动。G'MIC 网站同时提供的 .cube 只有 13³，实测与 64³ 版平均相差约 3.5/255，所以没有用它。 |
+| 没有 Gold 200 | G'MIC 的胶片包里没有 Kodak Gold 200，**没有拿别的胶片冒充**。暖调消费级负片可以用内置的 Agfa Vista 200。 |
+| 胶片模拟只是近似 | G'MIC 官方声明这些 LUT 只是“近似”对应胶片的风格，网上也没有找到与真实胶片逐款对比的严谨评测。 |
 
 ---
 
@@ -145,19 +147,18 @@ Sources/ZeroSharpCamera/
    点 **Add file → Create new file**，文件名一栏输入 `.github/workflows/build.yml`
    （输入 `/` 时会自动变成文件夹），把 `build.yml` 的内容整段复制粘贴进去，点 **Commit changes**。
 
-### 第 3 步：下载胶片 LUT，放进 LUTs/ 文件夹
+### 第 3 步：胶片 LUT（已经内置，可以跳过）
 
-1. 用电脑浏览器打开 G'MIC 官网 <https://gmic.eu>，找到 **Color Presets / Film Emulation**（色彩预设 / 胶片模拟）相关页面，
-   下载 .cube 格式的胶片模拟 LUT（通常是一个 zip 压缩包，或者可以单个下载）。
-2. 在 Windows 上右键 zip → **全部解压缩**。
-3. 按[第五节的清单](#五建议下载的胶片-lut)挑出想要的 .cube 文件。
-   **不要改文件名**（App 用文件名来分类和套用默认参数；改名也可以，但要保留胶片名称关键词，比如 `Portra 400`）。
-4. 回到 GitHub 仓库页面（注意切换到正确的分支），点进 `LUTs` 文件夹，再点 **Add file → Upload files**，
-   把挑好的 .cube 文件拖进去，点 **Commit changes**。
-   - 如果仓库里还没有 `LUTs` 文件夹：在仓库根目录点 **Add file → Upload files**，
-     把一个名为 `LUTs`、里面装着 .cube 文件的文件夹整个拖进去。
+仓库的 `LUTs/` 文件夹里已经放好了 16 款胶片风格（见[第五节](#五内置的胶片风格)），直接编译即可。
+
+想再加别的胶片：
+1. 打开 <https://gmic.eu/color_presets/>，在 **Select category** 里选 `Films: ...` 开头的分类
+   （作者 Pat David），拉到页面最下面点 **[Download .png HaldCLUT]** 下载整包（**不要选 .cube，那个只有 13³**）。
+2. App 内置只认 .cube，.png 需要先转换：把 .png 发给 Claude 帮你转，或者直接在 App 里导入别处下载的 .cube。
+3. 转好的 .cube 上传到 GitHub 仓库（注意切换到正确的分支）的 `LUTs` 文件夹：**Add file → Upload files** → **Commit changes**。
+   - 文件名就是 App 里显示的风格名，同时用来匹配默认参数（保留胶片名称关键词，比如 `Portra 400`）。
    - LUTs 文件夹是空的也能正常编译运行，App 里只会显示“原片”风格。
-   - 单个文件超过 25MB 网页传不上去（64 尺寸的 LUT 一般 5–10MB，没问题）。
+   - 单个文件超过 25MB 网页传不上去（64³ 的 .cube 约 7MB，没问题）。
 
 ### 第 4 步：运行 GitHub Actions，下载 .ipa
 
@@ -221,28 +222,39 @@ Sources/ZeroSharpCamera/
 
 ---
 
-## 五、建议下载的胶片 LUT
+## 五、内置的胶片风格
 
-> ⚠️ 我所在的环境无法访问 G'MIC 官网核对，下面的名称按 RawTherapee Film Simulation Collection 中的胶片命名书写，
-> **以官网实际提供的文件名为准**。很多胶片会有带 `+`、`++`、`-` 的变体（更亮/更高对比/更低对比），
-> 建议先用不带符号的基础版本。
+全部来自 G'MIC 网站的胶片模拟 HaldCLUT（作者 Pat David 等，与 RawTherapee Film Simulation Collection 同源），
+8 位 64³，无损转换为 `LUTs/` 里的 .cube。文件名 = App 里显示的名字。
 
-| 类别 | 胶片 | 文件名里一般包含 | App 默认参数（颗粒 / 光晕 / 暗角 / 强度） |
+| 类别 | App 里的名字 | 原始文件（G'MIC 分类 / 文件名） | 默认参数（颗粒 / 光晕 / 暗角 / 强度） |
 |---|---|---|---|
-| 彩色负片 | Kodak Portra 160 | `Kodak Portra 160 NC` 或 `VC` | 细 0.22 / 0.30 / 0.10 / 85% |
-| 彩色负片 | Kodak Portra 400 | `Kodak Portra 400 NC` / `UC` / `VC` | 适中 0.32 / 0.35 / 0.12 / 85% |
-| 彩色负片 | Kodak Portra 800 | `Kodak Portra 800` | 较粗 0.45 / 0.40 / 0.14 / 85% |
-| 彩色负片 | Kodak Ektar 100 | `Kodak Ektar 100` | 很细 0.12 / 0.28 / 0.10 / 85% |
-| 彩色负片 | Kodak Gold 200 | `Kodak Gold 200`（若官网没有，可用 `Kodak Ultramax 400` 或 `Fuji Superia 200` 代替） | 0.30 / 0.35 / 0.14 / 85% |
-| 彩色负片 | Fuji Pro 400H | `Fuji 400H` | 0.30 / 0.32 / 0.10 / 85% |
-| 彩色负片 | Fuji Superia 400 | `Fuji Superia 400` | 0.40 / 0.35 / 0.12 / 85% |
-| 彩色反转片 | Fuji Velvia 50 | `Fuji Velvia 50` | 很细 0.12 / 0.12 / 0.15 / 80% |
-| 彩色反转片 | Fuji Provia 100F | `Fuji Provia 100F` | 0.15 / 0.12 / 0.12 / 85% |
-| 彩色反转片 | Kodak Kodachrome 64 | `Kodak Kodachrome 64` | 0.20 / 0.15 / 0.15 / 85% |
-| 黑白 | Kodak Tri-X 400 | `Kodak Tri-X 400` | 明显 0.60 / 0.12 / 0.15 / 100% |
-| 黑白 | Ilford HP5 Plus 400 | `Ilford HP5 Plus 400` | 明显 0.55 / 0.12 / 0.15 / 100% |
+| 彩色负片 | Portra 160 | Negative [New] / `kodak_portra_160` | 0.22 / 0.30 / 0.10 / 85% |
+| 彩色负片 | Portra 400 | Negative [New] / `kodak_portra_400` | 0.32 / 0.35 / 0.12 / 85% |
+| 彩色负片 | Portra 800 | Negative [New] / `kodak_portra_800` | 0.45 / 0.40 / 0.14 / 85% |
+| 彩色负片 | Ektar 100 | Negative [Color] / `kodak_ektar_100` | 0.12 / 0.28 / 0.10 / 85% |
+| 彩色负片 | Pro 400H | Negative [New] / `fuji_400h` | 0.30 / 0.32 / 0.10 / 85% |
+| 彩色负片 | Superia 400 | Negative [Old] / `fuji_superia_400` | 0.40 / 0.35 / 0.12 / 85% |
+| 彩色负片 | Reala 100 | Negative [Color] / `fuji_superia_reala_100` | 0.15 / 0.28 / 0.10 / 85% |
+| 彩色负片 | Agfa Vista 200 | Negative [Color] / `agfa_vista_200` | 0.30 / 0.35 / 0.14 / 85% |
+| 彩色反转片 | Velvia 50 | Slide [Color] / `fuji_velvia_50` | 0.12 / 0.12 / 0.15 / 80% |
+| 彩色反转片 | Provia 100F | Slide [Color] / `fuji_provia_100f` | 0.15 / 0.12 / 0.12 / 85% |
+| 彩色反转片 | Astia 100F | Slide [Color] / `fuji_astia_100f` | 0.15 / 0.12 / 0.12 / 85% |
+| 彩色反转片 | Kodachrome 64 | Slide [Color] / `kodak_kodachrome_64` | 0.20 / 0.15 / 0.15 / 85% |
+| 彩色反转片 | Ektachrome 100VS | Slide [Color] / `kodak_ektachrome_100_vs` | 0.15 / 0.12 / 0.12 / 85% |
+| 黑白 | Tri-X 400 | Black and White / `kodak_tri-x_400` | 0.60 / 0.12 / 0.15 / 100% |
+| 黑白 | HP5 Plus 400 | Black and White / `ilford_hp_5_plus_400` | 0.55 / 0.12 / 0.15 / 100% |
+| 黑白 | Acros 100 | Black and White / `fuji_neopan_acros_100` | 0.35 / 0.10 / 0.12 / 100% |
 
-- 分类规则：文件名命中上表关键词就用对应分类和默认值；没命中时，按 `velvia/provia/astia/kodachrome/ektachrome/chrome` 等词
+怎么选：日常人像街拍先试 **Portra 400**；风景蓝天 **Ektar 100**，更浓烈用 **Velvia 50**；
+柔和人像 **Astia 100F**；清新淡雅 **Pro 400H**；暖调怀旧 **Agfa Vista 200**；黑白 **Tri-X 400**（反差强）或 **Acros 100**（细腻）。
+
+没有收录的：
+- **Kodak Gold 200**：G'MIC 胶片包里没有。
+- **Print Films（Juan Melara 的 2383 等电影拷贝片）**：这类 LUT 一般是给 Log/Cineon 素材设计的，套在本 App 的 sRGB 图像上颜色会不对。
+- 拍立得（Instant）系列、`+`/`++`/`-` 变体：数量太多，需要的话可以自己从 .png 转换后加进 `LUTs/`。
+
+- 分类规则：文件名命中 `FilmStyleDefaults.swift` 里的关键词就用对应分类和默认值；没命中时，按 `velvia/provia/astia/kodachrome/ektachrome/chrome` 等词
   归为反转片，按 `ilford/delta/tmax/neopan/acros/hp5/tri-x` 等词归为黑白，其余归为负片。
   另外 App 会分析 LUT 数据本身，**输出完全没有色彩的自动归为黑白**（黑白风格不启用肤色/中性灰保护，避免给黑白图重新上色）。
 - 这些 LUT 是为普通 sRGB 显示参考照片设计的，App 会在基础处理完成之后、在 sRGB 空间中套用，不会直接套在线性数据或 RAW 上。

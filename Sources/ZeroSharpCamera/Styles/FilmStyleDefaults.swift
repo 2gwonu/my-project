@@ -58,6 +58,10 @@ enum FilmStyleDefaults {
                values: make(strength: 0.85, grain: 0.30, grainSize: 1.00, halation: 0.32, vignette: 0.10)),
         Preset(match: ["superia"], category: .negative,
                values: make(strength: 0.85, grain: 0.40, grainSize: 1.05, halation: 0.35, vignette: 0.12)),
+        Preset(match: ["reala"], category: .negative,
+               values: make(strength: 0.85, grain: 0.15, grainSize: 0.85, halation: 0.28, vignette: 0.10)),
+        Preset(match: ["vista"], category: .negative,
+               values: make(strength: 0.85, grain: 0.30, grainSize: 1.00, halation: 0.35, vignette: 0.14)),
         Preset(match: ["160c", "160s", "160ns", "pro 160"], category: .negative,
                values: make(strength: 0.85, grain: 0.22, grainSize: 0.90, halation: 0.30, vignette: 0.10)),
 
@@ -74,6 +78,8 @@ enum FilmStyleDefaults {
         // ---------- 黑白 ----------
         Preset(match: ["tri x", "trix"], category: .blackWhite,
                values: make(strength: 1.0, grain: 0.60, grainSize: 1.25, halation: 0.12, vignette: 0.15, skin: 0, neutral: 0)),
+        Preset(match: ["acros"], category: .blackWhite,
+               values: make(strength: 1.0, grain: 0.35, grainSize: 0.95, halation: 0.10, vignette: 0.12, skin: 0, neutral: 0)),
         Preset(match: ["hp5"], category: .blackWhite,
                values: make(strength: 1.0, grain: 0.55, grainSize: 1.20, halation: 0.12, vignette: 0.15, skin: 0, neutral: 0)),
         Preset(match: ["delta 3200", "tmax 3200", "t max 3200", "p3200"], category: .blackWhite,
