@@ -34,6 +34,7 @@ struct FrameParameters {
     var seed: Float = 0
     var dither = true
     var calibration: CalibrationCurve? = nil   // 仅取景框使用
+    var wbGains = SIMD3<Float>(1, 1, 1)        // 自动白平衡校正增益（AutoWhiteBalance）
 }
 
 struct PipelineOutput {
@@ -86,7 +87,7 @@ final class ImagePipeline {
             extent: extent,
             roiCallback: roi,
             arguments: [scene,
-                        Self.whiteBalanceGains(look.temperature),
+                        Self.whiteBalanceGains(look.temperature, auto: frame.wbGains),
                         gain,
                         CIVector(x: extent.midX, y: extent.midY),
                         Float(1 / max(halfDiag, 1)),
@@ -217,11 +218,13 @@ final class ImagePipeline {
     // MARK: - 工具
 
     /// 色温：在线性空间对 R/B 做相反的增益，再按亮度归一（中灰亮度不变）
-    static func whiteBalanceGains(_ t: Float) -> CIVector {
-        let r = exp2f(0.30 * t)
-        let b = exp2f(-0.30 * t)
-        let n = 0.2289746 * r + 0.6917385 + 0.0792869 * b
-        return CIVector(x: CGFloat(r / n), y: CGFloat(1 / n), z: CGFloat(b / n))
+    /// 色温滑块（-1 冷 … 1 暖）与自动白平衡校正合成一组全局增益，亮度不变
+    static func whiteBalanceGains(_ t: Float, auto: SIMD3<Float> = SIMD3<Float>(1, 1, 1)) -> CIVector {
+        let r = exp2f(0.30 * t) * auto.x
+        let g = auto.y
+        let b = exp2f(-0.30 * t) * auto.z
+        let n = 0.2289746 * r + 0.6917385 * g + 0.0792869 * b
+        return CIVector(x: CGFloat(r / n), y: CGFloat(g / n), z: CGFloat(b / n))
     }
 
     /// Metal 内核加载失败时的简化处理（界面会显示红色警告，不会悄悄降级）

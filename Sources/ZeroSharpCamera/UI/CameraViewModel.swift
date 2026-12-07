@@ -269,6 +269,7 @@ final class CameraViewModel: ObservableObject {
             biasEV: exposureBias,
             crop: currentLens.cropFactor,
             autoBrightness: settings.autoBrightness,
+            wbStrength: Float(settings.wbStrength),
             grainEnabled: settings.previewGrain,
             calibration: settings.previewCalibration ? calibrationStore.curve(for: currentLens.calibrationKey) : nil
         )

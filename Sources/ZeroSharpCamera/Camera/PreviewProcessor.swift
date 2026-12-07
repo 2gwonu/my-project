@@ -8,6 +8,7 @@ struct PreviewState {
     var biasEV: Float = 0
     var crop: CGFloat = 1
     var autoBrightness = true
+    var wbStrength: Float = 0.7
     var grainEnabled = true
     var calibration: CalibrationCurve? = nil
 }
@@ -60,6 +61,7 @@ final class PreviewProcessor {
     // 以下只在视频队列访问
     private var frameIndex: UInt64 = 0
     private var smoothedEV: Float = 0
+    private var smoothedWB = SIMD3<Float>(1, 1, 1)
     private var hasEV = false
 
     var onHistogram: (@Sendable ([Float]) -> Void)?
@@ -113,14 +115,21 @@ final class PreviewProcessor {
         }
 
         // 自动亮度（与成片同一算法），时间上平滑，避免闪烁
-        if st.autoBrightness && (frameIndex % 4 == 0 || !hasEV) {
-            if let samples = Readback.rgbaFloat(scene, maxSide: 96, context: context),
-               let ev = AutoExposure.compute(rgba: samples.values, whiteLevel: ToneCurve.previewWhiteLevel,
-                                             contrast: ToneCurve.contrastExponent(st.look.contrast)) {
-                smoothedEV = hasEV ? smoothedEV + 0.3 * (ev - smoothedEV) : ev
+        if (st.autoBrightness || st.wbStrength > 0.001) && (frameIndex % 4 == 0 || !hasEV) {
+            if let samples = Readback.rgbaFloat(scene, maxSide: 96, context: context) {
+                if st.autoBrightness,
+                   let ev = AutoExposure.compute(rgba: samples.values, whiteLevel: ToneCurve.previewWhiteLevel,
+                                                 contrast: ToneCurve.contrastExponent(st.look.contrast)) {
+                    smoothedEV = hasEV ? smoothedEV + 0.3 * (ev - smoothedEV) : ev
+                }
+                // 自动白平衡校正（与成片同一算法），同样做时间平滑
+                let wb = AutoWhiteBalance.compute(rgba: samples.values, whiteLevel: ToneCurve.previewWhiteLevel,
+                                                  strength: st.wbStrength)
+                smoothedWB = hasEV ? smoothedWB + 0.3 * (wb - smoothedWB) : wb
                 hasEV = true
             }
         }
+        if st.wbStrength <= 0.001 { smoothedWB = SIMD3<Float>(1, 1, 1) }
 
         let frame = FrameParameters(autoEV: st.autoBrightness ? smoothedEV : 0,
                                     biasEV: st.biasEV,
@@ -129,7 +138,8 @@ final class PreviewProcessor {
                                     grainEnabled: st.grainEnabled,
                                     seed: Float(frameIndex % 65_536),
                                     dither: true,
-                                    calibration: st.calibration)
+                                    calibration: st.calibration,
+                                    wbGains: smoothedWB)
         let out = pipeline.process(scene: scene, look: st.look, frame: frame)
         mailbox.put(out.image)
 

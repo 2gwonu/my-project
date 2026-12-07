@@ -10,6 +10,7 @@ struct ProcessingSettings {
     var luminanceNR: Float = 0.08
     var colorNR: Float = 0.5
     var autoBrightness = true
+    var wbStrength: Float = 0.7      // 自动白平衡校正强度（0 = 完全用拍摄时白平衡）
 }
 
 struct DevelopResult {
@@ -72,9 +73,10 @@ final class RAWDeveloper {
         guard let decoded = raw.outputImage else { throw DevelopError.cannotOpenRAW }
         let scene = Self.centerCrop(decoded, factor: crop)
 
-        // 自动亮度：用缩小的草稿解码做统计
+        // 自动亮度 + 自动白平衡校正：用缩小的草稿解码做统计
         var autoEV: Float = originalBaseline
-        if settings.autoBrightness {
+        var wbGains = SIMD3<Float>(1, 1, 1)
+        if settings.autoBrightness || settings.wbStrength > 0.001 {
             if let small = CIRAWFilter(imageData: dng, identifierHint: "com.adobe.raw-image") {
                 Self.configure(small, settings: settings)
                 let native = small.nativeSize
@@ -82,17 +84,22 @@ final class RAWDeveloper {
                 small.scaleFactor = min(1, 768 / max(longSide, 1))
                 small.isDraftModeEnabled = true
                 if let img = small.outputImage,
-                   let samples = Readback.rgbaFloat(Self.centerCrop(img, factor: crop), maxSide: 512, context: context),
-                   let ev = AutoExposure.compute(rgba: samples.values, whiteLevel: 1.0,
-                                                 contrast: ToneCurve.contrastExponent(look.contrast)) {
-                    autoEV = ev
+                   let samples = Readback.rgbaFloat(Self.centerCrop(img, factor: crop), maxSide: 512, context: context) {
+                    if settings.autoBrightness,
+                       let ev = AutoExposure.compute(rgba: samples.values, whiteLevel: 1.0,
+                                                     contrast: ToneCurve.contrastExponent(look.contrast)) {
+                        autoEV = ev
+                    }
+                    wbGains = AutoWhiteBalance.compute(rgba: samples.values, whiteLevel: 1.0,
+                                                       strength: settings.wbStrength)
                 }
             }
         }
 
         let frame = FrameParameters(autoEV: autoEV, biasEV: biasEV, whiteLevel: 1.0,
                                     outputGamut: settings.outputGamut, grainEnabled: true,
-                                    seed: Float(Int.random(in: 0..<65_536)), dither: true, calibration: nil)
+                                    seed: Float(Int.random(in: 0..<65_536)), dither: true, calibration: nil,
+                                    wbGains: wbGains)
         let out = pipeline.process(scene: scene, look: look, frame: frame)
         let extent = out.image.extent
 
