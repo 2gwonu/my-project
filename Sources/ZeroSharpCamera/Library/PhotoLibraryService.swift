@@ -110,18 +110,33 @@ enum PhotoLibraryService {
 
     /// 保存 JPEG/HEIC（主资源）+ 可选 DNG（附加资源 .alternatePhoto）。不写位置信息。
     ///
-    /// ⚠️ 相册有时会拒绝把 DNG 作为 JPEG 的附加资源（PHPhotosErrorDomain 3300“资源无效”），
-    /// 常见原因是两者的尺寸/方向不一致（例如 2x 裁切后的 JPEG 只有约 300 万像素，而 DNG 是 1200 万像素）。
-    /// 这时自动改为：JPEG 单独存一张，DNG 再单独存一张（相册里会看到两张），并明确提示，不会丢照片。
+    /// ⚠️ 相册有时会拒绝把 DNG 作为 JPEG 的附加资源（实测出现过 PHPhotosErrorDomain 3300）。
+    /// 原因 Apple 没有文档说明；这时自动改为：JPEG 单独存一张，DNG 再单独存一张（相册里会看到两张），
+    /// 并明确提示，不会丢照片。
     static func save(encoded: Data, uti: String, dng: Data?,
                      completion: @escaping @Sendable (Result<SavedAsset, Error>) -> Void) {
         guard canWrite else {
             completion(.failure(PhotoLibraryError.notAuthorized))
             return
         }
-        var resources: [(PHAssetResourceType, Data, String)] = [(.photo, encoded, uti)]
-        if let dng { resources.append((.alternatePhoto, dng, rawUTI)) }
-        create(resources: resources) { result in
+        // 按 Apple 示例的做法：照片用 Data 添加，DNG 先写成临时 .dng 文件再用文件 URL 添加（shouldMoveFile）。
+        // 开发者论坛有报告：DNG 用 Data 作为 .alternatePhoto 添加会被拒绝，用文件 URL 才能成功配对。
+        var pair: [NewResource] = [NewResource(type: .photo, source: .data(encoded), uti: uti)]
+        var tempURL: URL?
+        if let dng {
+            let url = FileManager.default.temporaryDirectory
+                .appendingPathComponent(UUID().uuidString)
+                .appendingPathExtension("dng")
+            do {
+                try dng.write(to: url, options: .atomic)
+                tempURL = url
+                pair.append(NewResource(type: .alternatePhoto, source: .file(url), uti: nil))
+            } catch {
+                pair.append(NewResource(type: .alternatePhoto, source: .data(dng), uti: rawUTI))
+            }
+        }
+        create(resources: pair) { result in
+            if let tempURL { try? FileManager.default.removeItem(at: tempURL) }   // 成功时已被移走，失败时清理
             switch result {
             case .success(let id):
                 completion(.success(SavedAsset(id: id, dngAssetID: nil, dngSeparate: false,
@@ -131,13 +146,13 @@ enum PhotoLibraryService {
                     completion(.failure(PhotoLibraryError.saveFailed(describe(pairError))))
                     return
                 }
-                // 合并失败 → 分开保存
-                create(resources: [(.photo, encoded, uti)]) { mainResult in
+                // 合并失败 → 分开保存（不丢照片）
+                create(resources: [NewResource(type: .photo, source: .data(encoded), uti: uti)]) { mainResult in
                     switch mainResult {
                     case .failure(let error):
                         completion(.failure(PhotoLibraryError.saveFailed(describe(error))))
                     case .success(let id):
-                        create(resources: [(.photo, dng, rawUTI)]) { dngResult in
+                        create(resources: [NewResource(type: .photo, source: .data(dng), uti: rawUTI)]) { dngResult in
                             let dngID = try? dngResult.get()
                             completion(.success(SavedAsset(id: id, dngAssetID: dngID, dngSeparate: true,
                                                            dngFailed: dngID == nil,
@@ -156,17 +171,34 @@ enum PhotoLibraryService {
         return "\(ns.localizedDescription)（\(ns.domain) \(ns.code)）"
     }
 
+    enum ResourceSource {
+        case data(Data)
+        case file(URL)
+    }
+
+    struct NewResource {
+        let type: PHAssetResourceType
+        let source: ResourceSource
+        let uti: String?
+    }
+
     /// 用给定的资源新建一张照片，返回它的 localIdentifier
-    private static func create(resources: [(PHAssetResourceType, Data, String)],
+    private static func create(resources: [NewResource],
                                completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         let box = PlaceholderBox()
         PHPhotoLibrary.shared().performChanges({
             let request = PHAssetCreationRequest.forAsset()
             request.creationDate = Date()
-            for (type, data, uti) in resources {
+            for r in resources {
                 let options = PHAssetResourceCreationOptions()
-                options.uniformTypeIdentifier = uti
-                request.addResource(with: type, data: data, options: options)
+                if let uti = r.uti { options.uniformTypeIdentifier = uti }
+                switch r.source {
+                case .data(let data):
+                    request.addResource(with: r.type, data: data, options: options)
+                case .file(let url):
+                    options.shouldMoveFile = true
+                    request.addResource(with: r.type, fileURL: url, options: options)
+                }
             }
             box.id = request.placeholderForCreatedAsset?.localIdentifier
         }, completionHandler: { success, error in
