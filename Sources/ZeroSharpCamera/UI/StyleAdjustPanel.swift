@@ -10,8 +10,9 @@ struct StyleAdjustPanel: View {
         VStack(spacing: 0) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(style.name).font(.headline)
-                    Text(style.category.title).font(.caption).foregroundStyle(.secondary)
+                    Text(style.title).font(.headline)
+                    Text(style.category == .original ? "不加滤镜" : "\(style.name) · \(style.category.title)")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
                 Button("重置") { onReset() }

@@ -71,6 +71,17 @@ struct FilmStyle: Identifiable, Hashable {
     let defaults: StyleAdjustments
     var isMonochrome: Bool = false
     var note: String? = nil
+    /// 通俗中文名（来自 FilmStyleDefaults），例如“温暖人像”。导入的 LUT 没有，直接显示文件名。
+    var nickname: String? = nil
+
+    /// 界面上的主标题：有中文名用中文名，否则用文件名
+    var title: String { category == .imported ? name : (nickname ?? name) }
+    /// 界面上的副标题：胶片型号；原片显示“不加滤镜”
+    var subtitle: String {
+        if category == .original { return "不加滤镜" }
+        if category == .imported { return "导入" }
+        return nickname == nil ? category.shortTitle : name
+    }
 
     var usesLUT: Bool { category != .original }
     var allowsProtection: Bool { usesLUT && !isMonochrome && category != .blackWhite }

@@ -75,6 +75,7 @@ enum StyleLibrary {
                                       source: .bundled(url), defaults: resolved.values)
                 style.isMonochrome = lut.isMonochrome
                 style.note = note(for: lut)
+                style.nickname = resolved.nickname
                 styles.append(style)
             } catch {
                 problems.append("\(url.lastPathComponent)：\(error.localizedDescription)")

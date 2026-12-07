@@ -152,7 +152,7 @@ struct RedevelopView: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
                         ForEach(model.styles) { s in
-                            Text(s.name)
+                            Text(s.title)
                                 .font(.footnote)
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 7)

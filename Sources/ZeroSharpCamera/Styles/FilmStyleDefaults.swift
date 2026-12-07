@@ -12,6 +12,8 @@ import Foundation
 //  没有匹配上的文件：按 slideKeywords / blackWhiteKeywords 判断分类，用对应的 fallback 默认值；
 //  另外 App 会分析 LUT 数据本身，输出完全没有色彩的自动归为“黑白”。
 //
+//  nickname 是 App 里显示的通俗中文名（如“温暖人像”），胶片型号（文件名）显示在它下面的小字里。
+//
 //  各参数含义（都是 0…1，除特别说明）：
 //    strength       风格强度（LUT 与原片的混合比例）
 //    grain          颗粒强度
@@ -27,6 +29,7 @@ enum FilmStyleDefaults {
 
     struct Preset {
         let match: [String]          // 任意一个关键词匹配即可
+        let nickname: String         // App 里显示的通俗中文名（胶片型号显示在下面一行小字）
         let category: StyleCategory
         let values: StyleAdjustments
     }
@@ -44,45 +47,49 @@ enum FilmStyleDefaults {
     // 负片：光晕略强；反转片：光晕弱、颗粒细；黑白：颗粒明显、光晕很弱（黑白胶片有防光晕层）
     static let presets: [Preset] = [
         // ---------- 彩色负片 ----------
-        Preset(match: ["portra 160"], category: .negative,
+        Preset(match: ["portra 160"], nickname: "柔和人像", category: .negative,
                values: make(strength: 0.85, grain: 0.22, grainSize: 0.90, halation: 0.30, vignette: 0.10)),
-        Preset(match: ["portra 400"], category: .negative,
+        Preset(match: ["portra 400"], nickname: "温暖人像", category: .negative,
                values: make(strength: 0.85, grain: 0.32, grainSize: 1.00, halation: 0.35, vignette: 0.12)),
-        Preset(match: ["portra 800"], category: .negative,
+        Preset(match: ["portra 800"], nickname: "暖调颗粒", category: .negative,
                values: make(strength: 0.85, grain: 0.45, grainSize: 1.15, halation: 0.40, vignette: 0.14)),
-        Preset(match: ["ektar"], category: .negative,
+        Preset(match: ["ektar"], nickname: "鲜艳风景", category: .negative,
                values: make(strength: 0.85, grain: 0.12, grainSize: 0.80, halation: 0.28, vignette: 0.10)),
-        Preset(match: ["gold 200", "kodak gold", "gold"], category: .negative,
+        Preset(match: ["gold 200", "kodak gold", "gold"], nickname: "金色怀旧", category: .negative,
                values: make(strength: 0.85, grain: 0.30, grainSize: 1.00, halation: 0.35, vignette: 0.14)),
-        Preset(match: ["400h", "pro 400h"], category: .negative,
+        Preset(match: ["400h", "pro 400h"], nickname: "清新日系", category: .negative,
                values: make(strength: 0.85, grain: 0.30, grainSize: 1.00, halation: 0.32, vignette: 0.10)),
-        Preset(match: ["superia"], category: .negative,
+        Preset(match: ["superia"], nickname: "富士日常", category: .negative,
                values: make(strength: 0.85, grain: 0.40, grainSize: 1.05, halation: 0.35, vignette: 0.12)),
-        Preset(match: ["reala"], category: .negative,
+        Preset(match: ["reala"], nickname: "真实自然", category: .negative,
                values: make(strength: 0.85, grain: 0.15, grainSize: 0.85, halation: 0.28, vignette: 0.10)),
-        Preset(match: ["vista"], category: .negative,
+        Preset(match: ["vista"], nickname: "暖黄怀旧", category: .negative,
                values: make(strength: 0.85, grain: 0.30, grainSize: 1.00, halation: 0.35, vignette: 0.14)),
-        Preset(match: ["160c", "160s", "160ns", "pro 160"], category: .negative,
+        Preset(match: ["160c", "160s", "160ns", "pro 160"], nickname: "淡雅人像", category: .negative,
                values: make(strength: 0.85, grain: 0.22, grainSize: 0.90, halation: 0.30, vignette: 0.10)),
 
         // ---------- 彩色反转片 ----------
-        Preset(match: ["velvia"], category: .slide,
+        Preset(match: ["velvia"], nickname: "浓郁风光", category: .slide,
                values: make(strength: 0.80, grain: 0.12, grainSize: 0.80, halation: 0.12, vignette: 0.15)),
-        Preset(match: ["provia"], category: .slide,
+        Preset(match: ["provia"], nickname: "通透标准", category: .slide,
                values: make(strength: 0.85, grain: 0.15, grainSize: 0.85, halation: 0.12, vignette: 0.12)),
-        Preset(match: ["kodachrome"], category: .slide,
+        Preset(match: ["kodachrome"], nickname: "复古经典", category: .slide,
                values: make(strength: 0.85, grain: 0.20, grainSize: 0.90, halation: 0.15, vignette: 0.15)),
-        Preset(match: ["astia", "sensia", "ektachrome", "elite chrome"], category: .slide,
+        Preset(match: ["astia"], nickname: "柔美肤色", category: .slide,
+               values: make(strength: 0.85, grain: 0.15, grainSize: 0.85, halation: 0.12, vignette: 0.12)),
+        Preset(match: ["ektachrome"], nickname: "高饱和", category: .slide,
+               values: make(strength: 0.85, grain: 0.15, grainSize: 0.85, halation: 0.12, vignette: 0.12)),
+        Preset(match: ["sensia", "elite chrome"], nickname: "日常反转", category: .slide,
                values: make(strength: 0.85, grain: 0.15, grainSize: 0.85, halation: 0.12, vignette: 0.12)),
 
         // ---------- 黑白 ----------
-        Preset(match: ["tri x", "trix"], category: .blackWhite,
+        Preset(match: ["tri x", "trix"], nickname: "硬朗黑白", category: .blackWhite,
                values: make(strength: 1.0, grain: 0.60, grainSize: 1.25, halation: 0.12, vignette: 0.15, skin: 0, neutral: 0)),
-        Preset(match: ["acros"], category: .blackWhite,
+        Preset(match: ["acros"], nickname: "细腻黑白", category: .blackWhite,
                values: make(strength: 1.0, grain: 0.35, grainSize: 0.95, halation: 0.10, vignette: 0.12, skin: 0, neutral: 0)),
-        Preset(match: ["hp5"], category: .blackWhite,
+        Preset(match: ["hp5"], nickname: "经典黑白", category: .blackWhite,
                values: make(strength: 1.0, grain: 0.55, grainSize: 1.20, halation: 0.12, vignette: 0.15, skin: 0, neutral: 0)),
-        Preset(match: ["delta 3200", "tmax 3200", "t max 3200", "p3200"], category: .blackWhite,
+        Preset(match: ["delta 3200", "tmax 3200", "t max 3200", "p3200"], nickname: "粗颗粒黑白", category: .blackWhite,
                values: make(strength: 1.0, grain: 0.80, grainSize: 1.45, halation: 0.12, vignette: 0.15, skin: 0, neutral: 0)),
     ]
 
@@ -113,20 +120,21 @@ enum FilmStyleDefaults {
     }
 
     /// 根据文件名（和是否黑白 LUT）决定分类与默认参数
-    static func resolve(fileName: String, isMonochrome: Bool) -> (category: StyleCategory, values: StyleAdjustments) {
+    static func resolve(fileName: String, isMonochrome: Bool)
+        -> (category: StyleCategory, values: StyleAdjustments, nickname: String?) {
         let n = normalize(fileName)
         for p in presets where p.match.contains(where: { contains(n, $0) }) {
             if isMonochrome && p.category != .blackWhite {
-                return (.blackWhite, fallbackBlackWhite)
+                return (.blackWhite, fallbackBlackWhite, nil)
             }
-            return (p.category, p.values)
+            return (p.category, p.values, p.nickname)
         }
         if isMonochrome || blackWhiteKeywords.contains(where: { contains(n, $0) }) {
-            return (.blackWhite, fallbackBlackWhite)
+            return (.blackWhite, fallbackBlackWhite, nil)
         }
         if slideKeywords.contains(where: { contains(n, $0) }) {
-            return (.slide, fallbackSlide)
+            return (.slide, fallbackSlide, nil)
         }
-        return (.negative, fallbackNegative)
+        return (.negative, fallbackNegative, nil)
     }
 }

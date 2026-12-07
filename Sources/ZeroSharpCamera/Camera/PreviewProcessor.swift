@@ -149,7 +149,7 @@ final class PreviewProcessor {
 
         // 风格列表的实时小预览（约 2 次/秒）：把小尺寸场景数据拷贝出来，交给缩略图渲染器
         if frameIndex % 15 == 0, let cb = onThumbnailSource,
-           let tiny = Readback.rgbaFloat(scene, maxSide: 120, context: context) {
+           let tiny = Readback.rgbaFloat(scene, maxSide: 220, context: context) {
             let data = tiny.values.withUnsafeBufferPointer { Data(buffer: $0) }
             let source = CIImage(bitmapData: data, bytesPerRow: tiny.width * 16,
                                  size: CGSize(width: tiny.width, height: tiny.height),

@@ -6,6 +6,7 @@ struct CameraScreen: View {
     @ObservedObject var settings: AppSettings
 
     @State private var showAdjust = false
+    @State private var showStyles = false
     @State private var showSettings = false
     @State private var showViewer = false
     @State private var focusPoint: CGPoint?
@@ -59,15 +60,47 @@ struct CameraScreen: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             }
 
-            StyleStripView(model: model) { showAdjust = true }
-                .padding(.top, 8)
+            currentStyleButton
+                .padding(.top, 10)
 
             bottomBar
                 .padding(.horizontal, 24)
-                .padding(.top, 6)
+                .padding(.top, 10)
                 .padding(.bottom, 10)
         }
         .overlay(alignment: .top) { toastView }
+        .overlay(alignment: .bottom) {
+            if showStyles {
+                StyleDrawer(model: model, isOpen: $showStyles) { showAdjust = true }
+                    .transition(.move(edge: .bottom))
+            }
+        }
+        .animation(.spring(response: 0.35, dampingFraction: 0.86), value: showStyles)
+    }
+
+    /// 取景框下方：显示当前风格，点一下打开风格抽屉
+    private var currentStyleButton: some View {
+        Button {
+            showStyles.toggle()
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "camera.filters")
+                    .font(.system(size: 14, weight: .medium))
+                Text(model.selectedStyle.title)
+                    .font(.system(size: 15, weight: .semibold))
+                Text(model.selectedStyle.subtitle)
+                    .font(.system(size: 12))
+                    .foregroundStyle(Color.white.opacity(0.55))
+                Image(systemName: "chevron.up")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(Color.white.opacity(0.6))
+            }
+            .lineLimit(1)
+            .foregroundStyle(.white)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 9)
+            .background(Color.white.opacity(0.1), in: Capsule())
+        }
     }
 
     private func previewArea(size: CGSize) -> some View {
@@ -147,7 +180,7 @@ struct CameraScreen: View {
                     .font(.system(size: 17, weight: .medium))
             }
             Spacer()
-            Text(model.selectedStyle.name)
+            Text(model.selectedStyle.title)
                 .font(.system(size: 13, weight: .semibold))
                 .lineLimit(1)
             Text(String(format: "%+.1f", model.exposureBias))
@@ -229,12 +262,12 @@ struct CameraScreen: View {
 
             Spacer()
 
-            Button { showAdjust = true } label: {
-                Image(systemName: "slider.horizontal.3")
+            Button { showStyles.toggle() } label: {
+                Image(systemName: "camera.filters")
                     .font(.system(size: 22, weight: .medium))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(showStyles ? Color.yellow : Color.white)
                     .frame(width: 54, height: 54)
-                    .background(.white.opacity(0.1), in: Circle())
+                    .background(Color.white.opacity(0.1), in: Circle())
             }
         }
     }
