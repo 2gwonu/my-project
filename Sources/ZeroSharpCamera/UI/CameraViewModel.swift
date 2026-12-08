@@ -590,6 +590,10 @@ final class CameraViewModel: ObservableObject {
         camera.focus(at: CGPoint(x: y, y: 1 - x))
     }
 
+    func resetMetering() {
+        camera.resetMetering()
+    }
+
     // MARK: - 拍摄
 
     /// 快门现在能不能按

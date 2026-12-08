@@ -32,6 +32,8 @@ struct ReadoutBar: View {
     let highlightBias: Float
     /// 高光保护在宽容度预留之外又压暗了（橙色）；只是胶片宽容度预留时用普通颜色
     let guardActive: Bool
+    /// 点“点测光”标签：取消点测光，回到整体测光
+    var onCancelSpot: () -> Void = {}
 
     var body: some View {
         HStack(spacing: 14) {
@@ -39,9 +41,20 @@ struct ReadoutBar: View {
             item(readout.shutter)
             if !readout.aperture.isEmpty { item(readout.aperture) }
             if spotMetering {
-                Label("点测光", systemImage: "scope")
-                    .labelStyle(.titleAndIcon)
+                Button(action: onCancelSpot) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "scope")
+                        Text("点测光")
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 11))
+                            .opacity(0.8)
+                    }
                     .foregroundStyle(Color.yellow)
+                    .padding(.vertical, 6)       // 点击区域大一点
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("取消点测光")
             } else if highlightBias < -0.05 {
                 Label(String(format: "保高光 %.1f", highlightBias), systemImage: "sun.max")
                     .labelStyle(.titleAndIcon)
@@ -53,7 +66,7 @@ struct ReadoutBar: View {
         .lineLimit(1)
         .frame(height: 18)
         .animation(.easeOut(duration: 0.2), value: spotMetering)
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .contain)
     }
 
     private func item(_ s: String) -> some View {

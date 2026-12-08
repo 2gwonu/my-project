@@ -82,7 +82,8 @@ struct CameraScreen: View {
 
             // 实时读数：ISO / 快门 / 光圈（专业相机的做法，一眼看出现在的曝光）
             ReadoutBar(readout: model.readout, spotMetering: model.spotMetering, highlightBias: model.highlightBias,
-                       guardActive: model.highlightGuardActive)
+                       guardActive: model.highlightGuardActive,
+                       onCancelSpot: { model.resetMetering() })
                 .padding(.top, 6)
 
             currentStyleButton

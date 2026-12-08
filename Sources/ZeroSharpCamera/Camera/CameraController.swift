@@ -543,6 +543,25 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         }
     }
 
+    /// 取消点测光：回到画面中心的连续对焦 / 整体测光，高光保护和宽容度预留重新生效
+    func resetMetering() {
+        sessionQueue.async { [self] in
+            guard spotActive, let device = deviceInput?.device else { return }
+            do {
+                try device.lockForConfiguration()
+            } catch {
+                return
+            }
+            setFocusExposure(device, point: CGPoint(x: 0.5, y: 0.5),
+                             focus: .continuousAutoFocus, exposure: .continuousAutoExposure,
+                             monitorSubjectAreaChange: false)
+            device.unlockForConfiguration()
+            spotActive = false
+            applyTotalBias()
+            onSpotMetering?(false)
+        }
+    }
+
     /// 设备必须已经 lockForConfiguration。
     private func setFocusExposure(_ device: AVCaptureDevice, point: CGPoint,
                                   focus: AVCaptureDevice.FocusMode, exposure: AVCaptureDevice.ExposureMode,
