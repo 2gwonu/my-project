@@ -114,6 +114,11 @@ struct NativeFilm: Hashable {
     /// 高光走向白色的去饱和程度（0…1）
     let pathToWhite: Float
 
+    /// 拍摄时为高光多留的余量（EV）：宽容度大的负片 / 黑白负片少曝光 0.7 档，冲洗时自动亮度补回，
+    /// 成片亮度不变，传感器在高光里多记录 0.7 档，胶片的肩部才有东西可压。
+    /// 反转片本来宽容度就小（2–2.5 档就到白），多留余量看不出区别，只会多一点暗部噪点，所以不留。
+    var captureHeadroom: Float { latitude >= 3 ? 0.7 : 0 }
+
     /// 对数编码范围：相对中灰 0.18 的档数
     static let logLo: Float = -10
     static let logHi: Float = 6.5

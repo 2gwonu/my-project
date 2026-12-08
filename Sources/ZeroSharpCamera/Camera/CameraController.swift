@@ -47,6 +47,10 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     private var highlightProtect = false
     /// 点按测光中（高光保护暂停）
     private var spotActive = false
+    /// 胶片宽容度预留（EV，≥ 0）：负片 / 黑白负片风格拍摄时额外少曝光这么多，冲洗时自动亮度补回
+    private var filmHeadroom: Float = 0
+    /// 上一次实际加到设备上的额外补偿（高光保护 + 宽容度预留）
+    private var appliedExtra: Float = 0
     private var lastReportedKelvin: Float = -1000
     /// 快门就绪状态（iOS 17 的 AVCapturePhotoOutputReadinessCoordinator，苹果推荐的快门按钮管理方式）
     private lazy var readiness: AVCapturePhotoOutputReadinessCoordinator = {
@@ -104,14 +108,33 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         // 只在系统连续自动曝光时介入；点按测光后曝光已锁定，不再调整
         guard highlightProtect, !spotActive, let device = deviceInput?.device,
               device.exposureMode == .continuousAutoExposure else { return }
-        let old = highlightGuard.bias
-        let new = highlightGuard.update(m, iso: device.iso)
-        if abs(new - old) > 0.01 { applyTotalBias() }
+        _ = highlightGuard.update(m, iso: device.iso)
+        // 高光保护变了，或者光线变化让 ISO 跨过了限幅门槛，都要重新设置
+        if abs(extraBias(iso: device.iso) - appliedExtra) > 0.01 { applyTotalBias() }
     }
 
-    /// 实际曝光补偿 = 用户的补偿 + 高光保护
+    /// 负片 / 黑白负片风格的宽容度预留。和高光保护一样只在“高光优先测光 + 自动亮度”都打开时生效。
+    func setFilmHeadroom(_ ev: Float) {
+        sessionQueue.async { [self] in
+            guard abs(filmHeadroom - ev) > 0.001 else { return }
+            filmHeadroom = ev
+            applyTotalBias()
+        }
+    }
+
+    /// 额外曝光补偿（≤ 0）= 高光保护 + 宽容度预留，按 ISO 限幅：
+    /// 光线好时最多少曝光 1.5 档（基础 ISO 下暗部噪点几乎看不出），越暗允许得越少，避免暗部噪点太多。
+    private func extraBias(iso: Float) -> Float {
+        guard highlightProtect, !spotActive else { return 0 }
+        let floor: Float = iso >= 3200 ? -0.3 : (iso >= 1600 ? -0.5 : (iso >= 800 ? -1.0 : -1.5))
+        let guardBias = highlightGuard.bias
+        return min(max(guardBias - filmHeadroom, min(floor, guardBias)), 0)
+    }
+
+    /// 实际曝光补偿 = 用户的补偿 + 高光保护 + 宽容度预留
     private func applyTotalBias() {
-        let extra = highlightGuard.bias
+        let extra = extraBias(iso: deviceInput?.device.iso ?? 100)
+        appliedExtra = extra
         onHighlightBias?(extra)
         guard let device = deviceInput?.device else { return }
         do {
@@ -376,10 +399,13 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             device.exposureMode = .continuousAutoExposure
         }
         applyWhiteBalance(to: device, switchingLens: true)
-        let bias = min(max(currentBias + highlightGuard.bias, device.minExposureTargetBias),
+        spotActive = false
+        let extra = extraBias(iso: device.iso)
+        appliedExtra = extra
+        onHighlightBias?(extra)
+        let bias = min(max(currentBias + extra, device.minExposureTargetBias),
                        device.maxExposureTargetBias)
         device.setExposureTargetBias(bias, completionHandler: nil)
-        spotActive = false
         onSpotMetering?(false)    // 换镜头后回到连续自动测光
     }
 
@@ -609,6 +635,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
                                       monitorSubjectAreaChange: false)
                 device.unlockForConfiguration()
                 self.spotActive = false
+                self.applyTotalBias()     // 回到整体测光：高光保护、宽容度预留重新生效
                 self.onSpotMetering?(false)
             }
         })

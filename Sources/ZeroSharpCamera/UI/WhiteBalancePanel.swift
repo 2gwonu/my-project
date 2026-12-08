@@ -133,10 +133,13 @@ struct ExposurePanel: View {
             Text(model.spotMetering
                  ? "按点按的位置测光：那一点亮度正常。移动手机、画面明显变化后自动回到整体测光。"
                  : model.highlightBias < -0.05
-                 ? String(format: "高光保护：拍摄时已自动少曝光 %.1f 档，成片亮度会补回来。", -model.highlightBias)
+                 ? (model.filmHeadroom > 0
+                    ? String(format: "保高光：拍摄时少曝光 %.1f 档（其中胶片宽容度预留 %.1f 档），成片亮度会补回来。",
+                             -model.highlightBias, min(model.filmHeadroom, -model.highlightBias))
+                    : String(format: "高光保护：拍摄时已自动少曝光 %.1f 档，成片亮度会补回来。", -model.highlightBias))
                  : "也可以直接在画面上下滑动调整。点按画面 = 在那一点对焦、测光。")
                 .font(.system(size: 11))
-                .foregroundStyle(model.highlightBias < -0.05 && !model.spotMetering ? Color.orange : Color.white.opacity(0.6))
+                .foregroundStyle(model.highlightGuardActive && !model.spotMetering ? Color.orange : Color.white.opacity(0.6))
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)

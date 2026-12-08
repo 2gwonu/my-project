@@ -81,7 +81,8 @@ struct CameraScreen: View {
             }
 
             // 实时读数：ISO / 快门 / 光圈（专业相机的做法，一眼看出现在的曝光）
-            ReadoutBar(readout: model.readout, spotMetering: model.spotMetering, highlightBias: model.highlightBias)
+            ReadoutBar(readout: model.readout, spotMetering: model.spotMetering, highlightBias: model.highlightBias,
+                       guardActive: model.highlightGuardActive)
                 .padding(.top, 6)
 
             currentStyleButton
@@ -297,7 +298,7 @@ struct CameraScreen: View {
                     .font(.system(size: 10, weight: .heavy))
                     // 高光保护正在压暗时，EV 两个字变橙色
                     .foregroundStyle(open ? Color.black.opacity(0.6)
-                                     : (target == .exposure && model.highlightBias < -0.05
+                                     : (target == .exposure && model.highlightGuardActive
                                         ? Color.orange : Color.white.opacity(0.55)))
                 Text(value)
                     .font(.system(size: 13, weight: .semibold).monospacedDigit())

@@ -30,6 +30,8 @@ struct ReadoutBar: View {
     @ObservedObject var readout: LiveReadout
     let spotMetering: Bool
     let highlightBias: Float
+    /// 高光保护在宽容度预留之外又压暗了（橙色）；只是胶片宽容度预留时用普通颜色
+    let guardActive: Bool
 
     var body: some View {
         HStack(spacing: 14) {
@@ -41,9 +43,9 @@ struct ReadoutBar: View {
                     .labelStyle(.titleAndIcon)
                     .foregroundStyle(Color.yellow)
             } else if highlightBias < -0.05 {
-                Label(String(format: "高光 %.1f", highlightBias), systemImage: "sun.max")
+                Label(String(format: "保高光 %.1f", highlightBias), systemImage: "sun.max")
                     .labelStyle(.titleAndIcon)
-                    .foregroundStyle(Color.orange)
+                    .foregroundStyle(guardActive ? Color.orange : Color.white.opacity(0.62))
             }
         }
         .font(.system(size: 11, weight: .semibold, design: .monospaced))

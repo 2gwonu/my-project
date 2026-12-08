@@ -77,7 +77,12 @@ final class CameraViewModel: ObservableObject {
     /// 快门就绪（系统 AVCapturePhotoOutputReadinessCoordinator 给出）
     @Published var shutterReady = true
     /// 高光保护当前自动压暗了多少（EV，≤ 0）
+    /// 拍摄时额外少曝光的量（≤ 0）= 胶片宽容度预留 + 高光保护
     @Published var highlightBias: Float = 0
+    /// 当前风格要求的胶片宽容度预留（EV，≥ 0）
+    @Published private(set) var filmHeadroom: Float = 0
+    /// 高光保护是否在宽容度预留之外又额外压暗了（界面上用橙色提示）
+    var highlightGuardActive: Bool { highlightBias < -(filmHeadroom + 0.05) }
 
     // MARK: 白平衡
     /// 当前白平衡方式（每次打开 App 都从“自动”开始，免得忘了关预设）
@@ -443,7 +448,19 @@ final class CameraViewModel: ObservableObject {
                        temperature: a.temperature)
     }
 
+    private var lastFilmHeadroom: Float = -1
+
+    /// 当前风格需要的宽容度预留（只有原生算法的负片 / 黑白负片才有）
+    private func updateFilmHeadroom() {
+        let h = settings.nativeFilm ? (selectedStyle.native?.captureHeadroom ?? 0) : 0
+        guard h != lastFilmHeadroom else { return }
+        lastFilmHeadroom = h
+        filmHeadroom = h
+        camera.setFilmHeadroom(h)
+    }
+
     func pushPreviewState() {
+        updateFilmHeadroom()
         let state = PreviewState(
             look: look(for: selectedStyle, adjustments: adjustments),
             biasEV: exposureBias,
