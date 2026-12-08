@@ -582,12 +582,13 @@ final class CameraViewModel: ObservableObject {
     }
 
     /// normalized：取景框内的归一化坐标（0…1，左上为原点）
-    func focus(atNormalized p: CGPoint) {
+    /// meter：false = 只对焦（点按）；true = 对焦 + 以这一点测光（长按）
+    func focus(atNormalized p: CGPoint, meter: Bool) {
         let c = crop
         let x = 0.5 + (p.x - 0.5) / c
         let y = 0.5 + (p.y - 0.5) / c
         // 竖屏 + 后置摄像头：设备坐标 = (y, 1 - x)
-        camera.focus(at: CGPoint(x: y, y: 1 - x))
+        camera.focus(at: CGPoint(x: y, y: 1 - x), meter: meter)
     }
 
     func resetMetering() {

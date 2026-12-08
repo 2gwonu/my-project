@@ -137,7 +137,7 @@ struct ExposurePanel: View {
                     ? String(format: "保高光：拍摄时少曝光 %.1f 档（其中胶片宽容度预留 %.1f 档），成片亮度会补回来。",
                              -model.highlightBias, min(model.filmHeadroom, -model.highlightBias))
                     : String(format: "高光保护：拍摄时已自动少曝光 %.1f 档，成片亮度会补回来。", -model.highlightBias))
-                 : "也可以直接在画面上下滑动调整。点按画面 = 在那一点对焦、测光。")
+                 : "也可以直接在画面上下滑动调整。点按画面 = 对焦（测光不变）；长按 = 对焦并以那一点测光。")
                 .font(.system(size: 11))
                 .foregroundStyle(model.highlightGuardActive && !model.spotMetering ? Color.orange : Color.white.opacity(0.6))
         }

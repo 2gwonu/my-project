@@ -14,6 +14,10 @@ struct CameraScreen: View {
     @State private var dragStartBias: Float?
     @State private var panel: ControlPanel?
     @State private var pinchStartZoom: CGFloat?
+    /// 手指按下的位置（长按测光用：SwiftUI 的长按手势不带位置）
+    @State private var touchDown: CGPoint?
+    /// 长按已经触发：松手时不要再当成点按
+    @State private var longPressFired = false
     @StateObject private var motion = MotionMonitor()
 
     /// 取景框底部弹出的控制面板
@@ -137,11 +141,44 @@ struct CameraScreen: View {
                 .frame(width: size.width, height: size.height)
                 .contentShape(Rectangle())
                 .gesture(
+                    // 点按 = 只对焦（测光不变）
                     SpatialTapGesture()
                         .onEnded { value in
+                            if longPressFired {
+                                longPressFired = false
+                                return
+                            }
                             let p = CGPoint(x: value.location.x / size.width, y: value.location.y / size.height)
-                            model.focus(atNormalized: p)
+                            model.focus(atNormalized: p, meter: false)
                             focusPoint = value.location
+                            focusToken += 1
+                        }
+                )
+                .simultaneousGesture(
+                    // 记录按下的位置
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { value in
+                            if touchDown == nil { touchDown = value.startLocation }
+                        }
+                        .onEnded { _ in
+                            touchDown = nil
+                            // 松手后稍等再清掉“长按已触发”：同一次松手如果还被识别成点按，先被它挡掉；
+                            // 如果点按没被识别，也不会挡住下一次正常的点按
+                            if longPressFired {
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { longPressFired = false }
+                            }
+                        }
+                )
+                .simultaneousGesture(
+                    // 长按 = 对焦 + 以这一点测光
+                    LongPressGesture(minimumDuration: 0.45, maximumDistance: 10)
+                        .onEnded { _ in
+                            guard let loc = touchDown else { return }
+                            longPressFired = true
+                            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                            let p = CGPoint(x: loc.x / size.width, y: loc.y / size.height)
+                            model.focus(atNormalized: p, meter: true)
+                            focusPoint = loc
                             focusToken += 1
                         }
                 )

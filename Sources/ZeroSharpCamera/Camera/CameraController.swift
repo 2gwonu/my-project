@@ -521,12 +521,28 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     // MARK: - 对焦 / 测光 / 曝光补偿
 
     /// devicePoint：设备坐标（0…1，横屏传感器方向）
-    func focus(at devicePoint: CGPoint) {
+    /// - Parameter meter: false = 只对焦（点按），测光不变：整体测光、高光保护、宽容度预留照常；
+    ///                    true = 对焦并以这一点测光（长按）
+    func focus(at devicePoint: CGPoint, meter: Bool) {
         sessionQueue.async { [self] in
             guard let device = deviceInput?.device else { return }
             do {
                 try device.lockForConfiguration()
             } catch {
+                return
+            }
+            if !meter {
+                // 只对焦：在该点对焦一次后保持；画面主体明显变化时（subjectAreaDidChange）回到中心连续对焦
+                if device.isFocusPointOfInterestSupported {
+                    device.focusPointOfInterest = devicePoint
+                }
+                if device.isFocusModeSupported(.autoFocus) {
+                    device.focusMode = .autoFocus
+                } else if device.isFocusModeSupported(.continuousAutoFocus) {
+                    device.focusMode = .continuousAutoFocus
+                }
+                device.isSubjectAreaChangeMonitoringEnabled = true
+                device.unlockForConfiguration()
                 return
             }
             // 点按 = 在该点对焦一次后保持；测光用“以该点为准的连续测光”（和系统相机一样）：
