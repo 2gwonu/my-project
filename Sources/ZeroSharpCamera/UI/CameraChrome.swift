@@ -20,9 +20,9 @@ final class LiveReadout: ObservableObject {
             s = "1/\(Int((1 / max(time, 1e-5)).rounded()))"
         }
         let a = f > 0 ? String(format: "ƒ%.1f", f) : ""
-        if i != iso { iso = i }
-        if s != shutter { shutter = s }
-        if a != aperture { aperture = a }
+        if i != self.iso { self.iso = i }
+        if s != self.shutter { self.shutter = s }
+        if a != self.aperture { self.aperture = a }
     }
 }
 
