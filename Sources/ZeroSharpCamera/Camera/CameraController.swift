@@ -123,10 +123,10 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     }
 
     /// 额外曝光补偿（≤ 0）= 高光保护 + 宽容度预留，按 ISO 限幅：
-    /// 光线好时最多少曝光 1.5 档（基础 ISO 下暗部噪点几乎看不出），越暗允许得越少，避免暗部噪点太多。
+    /// 光线好时（ISO < 400）合计最多少曝光 2 档（低 ISO 下补回 2 档的噪点很少），越暗允许得越少，避免暗部噪点太多。
     private func extraBias(iso: Float) -> Float {
         guard highlightProtect, !spotActive else { return 0 }
-        let floor: Float = iso >= 3200 ? -0.3 : (iso >= 1600 ? -0.5 : (iso >= 800 ? -1.0 : -1.5))
+        let floor: Float = iso >= 3200 ? -0.3 : (iso >= 1600 ? -0.5 : (iso >= 800 ? -1.0 : (iso >= 400 ? -1.5 : -2.0)))
         let guardBias = highlightGuard.bias
         return min(max(guardBias - filmHeadroom, min(floor, guardBias)), 0)
     }
