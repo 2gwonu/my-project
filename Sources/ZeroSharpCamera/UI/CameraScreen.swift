@@ -14,6 +14,7 @@ struct CameraScreen: View {
     @State private var dragStartBias: Float?
     @State private var panel: ControlPanel?
     @State private var pinchStartZoom: CGFloat?
+    @StateObject private var motion = MotionMonitor()
 
     /// 取景框底部弹出的控制面板
     enum ControlPanel { case exposure, whiteBalance }
@@ -32,6 +33,8 @@ struct CameraScreen: View {
             }
         }
         .task { model.start() }
+        .onAppear { motion.start() }
+        .onDisappear { motion.stop() }
         .sheet(isPresented: $showAdjust) {
             StyleAdjustPanel(style: model.selectedStyle, adjustments: $model.adjustments) {
                 model.resetAdjustments()
@@ -53,7 +56,10 @@ struct CameraScreen: View {
                 .preferredColorScheme(.dark)
         }
         // 看照片时相机整个停掉（省电、不发热），回来再启动
-        .onChange(of: showViewer) { _, open in model.viewerOpen = open }
+        .onChange(of: showViewer) { _, open in
+            model.viewerOpen = open
+            if open { motion.stop() } else { motion.start() }
+        }
         // 风格缩略图只在抽屉打开时渲染
         .onChange(of: showStyles) { _, open in model.thumbnailsWanted = open }
     }
@@ -74,8 +80,12 @@ struct CameraScreen: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             }
 
+            // 实时读数：ISO / 快门 / 光圈（专业相机的做法，一眼看出现在的曝光）
+            ReadoutBar(readout: model.readout, spotMetering: model.spotMetering, highlightBias: model.highlightBias)
+                .padding(.top, 6)
+
             currentStyleButton
-                .padding(.top, 10)
+                .padding(.top, 6)
 
             bottomBar
                 .padding(.horizontal, 24)
@@ -163,6 +173,10 @@ struct CameraScreen: View {
                 GridOverlay()
             }
 
+            if settings.showLevel {
+                LevelIndicator(level: motion.level)
+            }
+
             if model.shutterFlash {
                 Color.black.opacity(0.6).allowsHitTesting(false)
             }
@@ -197,7 +211,7 @@ struct CameraScreen: View {
             }
 
             if let p = focusPoint {
-                FocusIndicator(token: focusToken)
+                FocusIndicator(token: focusToken, locked: model.spotMetering)
                     .position(p)
                     .allowsHitTesting(false)
             }
@@ -242,6 +256,7 @@ struct CameraScreen: View {
             // 按苹果人机界面指南：可点区域至少 44×44pt
             Button { showSettings = true } label: {
                 Image(systemName: "gearshape").font(.system(size: 18, weight: .medium))
+                    .rotationEffect(.degrees(motion.uiAngle))
                     .frame(width: 36, height: 44)
                     .contentShape(Rectangle())
             }
@@ -249,6 +264,7 @@ struct CameraScreen: View {
             Button { settings.showHistogram.toggle() } label: {
                 Image(systemName: settings.showHistogram ? "chart.bar.fill" : "chart.bar")
                     .font(.system(size: 17, weight: .medium))
+                    .rotationEffect(.degrees(motion.uiAngle))
                     .frame(width: 36, height: 44)
                     .contentShape(Rectangle())
             }
@@ -307,12 +323,13 @@ struct CameraScreen: View {
                     withAnimation(.easeOut(duration: 0.15)) { model.selectLens(lens) }
                 } label: {
                     Text(model.lensButtonLabel(lens))
-                        .font(.system(size: 12, weight: .bold).monospacedDigit())
+                        .font(.system(size: selected ? 13 : 11, weight: .bold).monospacedDigit())
                         .lineLimit(1)
                         .minimumScaleFactor(0.7)
                         .foregroundStyle(selected ? Color.yellow : Color.white)
-                        .frame(width: selected ? 40 : 32, height: selected ? 40 : 32)
-                        .background(.black.opacity(0.45), in: Circle())
+                        .rotationEffect(.degrees(motion.uiAngle))
+                        .frame(width: selected ? 38 : 30, height: selected ? 38 : 30)
+                        .background(Color.black.opacity(selected ? 0.55 : 0.35), in: Circle())
                         .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
@@ -321,7 +338,10 @@ struct CameraScreen: View {
             }
         }
         .padding(.horizontal, 4)
-        .background(.black.opacity(0.2), in: Capsule())
+        // 毛玻璃底：亮的画面（天空、白墙）上也看得清
+        .background(.ultraThinMaterial, in: Capsule())
+        .environment(\.colorScheme, .dark)
+        .animation(.spring(response: 0.3, dampingFraction: 0.75), value: model.zoom)
     }
 
     private var bottomBar: some View {
@@ -343,12 +363,14 @@ struct CameraScreen: View {
                 .frame(width: 54, height: 54)
                 .clipShape(RoundedRectangle(cornerRadius: 8))
                 .overlay(RoundedRectangle(cornerRadius: 8).stroke(.white.opacity(0.3), lineWidth: 1))
+                .rotationEffect(.degrees(motion.uiAngle))
             }
             .disabled(model.recentAssetIDs.isEmpty && model.lastThumbnail == nil)
 
             Spacer()
 
-            ShutterButton(enabled: model.phase == .ready && !model.lensSwitching && model.interruption == nil) {
+            ShutterButton(enabled: model.phase == .ready && !model.lensSwitching && model.interruption == nil,
+                          developing: model.processingCount > 0) {
                 takePhoto()
             }
             .accessibilityLabel("拍照")
@@ -359,6 +381,7 @@ struct CameraScreen: View {
                 Image(systemName: "camera.filters")
                     .font(.system(size: 22, weight: .medium))
                     .foregroundStyle(showStyles ? Color.yellow : Color.white)
+                    .rotationEffect(.degrees(motion.uiAngle))
                     .frame(width: 54, height: 54)
                     .background(Color.white.opacity(0.1), in: Circle())
             }
@@ -385,59 +408,6 @@ struct CameraScreen: View {
                 .transition(.opacity)
                 .allowsHitTesting(false)
         }
-    }
-}
-
-struct ShutterButton: View {
-    let enabled: Bool
-    let action: () -> Void
-    @State private var pressed = false
-
-    var body: some View {
-        Button(action: action) {
-            ZStack {
-                Circle().stroke(.white, lineWidth: 4).frame(width: 78, height: 78)
-                Circle().fill(.white).frame(width: 64, height: 64)
-                    .scaleEffect(pressed ? 0.9 : 1)
-            }
-        }
-        .buttonStyle(PressStyle(pressed: $pressed))
-        .opacity(enabled ? 1 : 0.4)
-        .disabled(!enabled)
-    }
-}
-
-private struct PressStyle: ButtonStyle {
-    @Binding var pressed: Bool
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .onChange(of: configuration.isPressed) { _, newValue in
-                pressed = newValue
-            }
-    }
-}
-
-struct FocusIndicator: View {
-    let token: Int
-    @State private var visible = true
-    @State private var scale: CGFloat = 1.4
-
-    var body: some View {
-        RoundedRectangle(cornerRadius: 4)
-            .stroke(Color.yellow, lineWidth: 1.5)
-            .frame(width: 72, height: 72)
-            .scaleEffect(scale)
-            .opacity(visible ? 1 : 0)
-            .onAppear { animate() }
-            .onChange(of: token) { _, _ in animate() }
-    }
-
-    private func animate() {
-        visible = true
-        scale = 1.4
-        withAnimation(.easeOut(duration: 0.2)) { scale = 1 }
-        withAnimation(.easeIn(duration: 0.4).delay(1.2)) { visible = false }
     }
 }
 

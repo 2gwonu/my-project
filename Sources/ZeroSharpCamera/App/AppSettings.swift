@@ -20,6 +20,7 @@ final class AppSettings: ObservableObject {
         static let showGrid = "showGrid"
         static let highlightProtect = "highlightProtect"
         static let zebra = "zebra"
+        static let showLevel = "showLevel"
         static let averageMB = "averagePhotoMB"
     }
 
@@ -45,6 +46,7 @@ final class AppSettings: ObservableObject {
     @Published var highlightProtect: Bool { didSet { d.set(highlightProtect, forKey: K.highlightProtect) } }
     /// 取景框斑马纹（过曝警告）
     @Published var zebra: Bool { didSet { d.set(zebra, forKey: K.zebra) } }
+    @Published var showLevel: Bool { didSet { d.set(showLevel, forKey: K.showLevel) } }
     /// 最近拍摄的照片平均每张占用（MB，含 DNG），0 = 还没拍过
     @Published var averagePhotoMB: Double { didSet { d.set(averagePhotoMB, forKey: K.averageMB) } }
 
@@ -116,6 +118,7 @@ final class AppSettings: ObservableObject {
             K.showGrid: false,
             K.highlightProtect: true,
             K.zebra: false,
+            K.showLevel: true,
             K.averageMB: 0.0
         ])
         fileFormat = OutputFileFormat(rawValue: d.string(forKey: K.fileFormat) ?? "") ?? .jpeg
@@ -133,6 +136,7 @@ final class AppSettings: ObservableObject {
         showGrid = d.bool(forKey: K.showGrid)
         highlightProtect = d.bool(forKey: K.highlightProtect)
         zebra = d.bool(forKey: K.zebra)
+        showLevel = d.bool(forKey: K.showLevel)
         averagePhotoMB = d.double(forKey: K.averageMB)
     }
 

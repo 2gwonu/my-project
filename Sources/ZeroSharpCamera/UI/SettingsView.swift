@@ -78,6 +78,7 @@ struct SettingsView: View {
                     Toggle("取景框显示颗粒", isOn: $settings.previewGrain)
                     Toggle("显示直方图", isOn: $settings.showHistogram)
                     Toggle("网格线", isOn: $settings.showGrid)
+                    Toggle("水平仪", isOn: $settings.showLevel)
                     Toggle("过曝警告（斑马纹）", isOn: $settings.zebra)
                     Toggle("取景自动校准", isOn: $settings.previewCalibration)
                     HStack {

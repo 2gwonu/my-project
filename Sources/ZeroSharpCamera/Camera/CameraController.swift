@@ -74,6 +74,9 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     var onHighlightBias: (@Sendable (Float) -> Void)?
     /// 点按测光开始（true）/ 回到自动测光（false）
     var onSpotMetering: (@Sendable (Bool) -> Void)?
+    /// 实时曝光读数（ISO、快门秒数、光圈），约 4 次/秒
+    var onExposureReadout: (@Sendable (Float, Float, Float) -> Void)?
+    private var lastReadout: TimeInterval = 0    // 只在视频队列上用
 
     init(preview: PreviewProcessor) {
         self.preview = preview
@@ -812,18 +815,28 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
                 key = log2f(device.iso * t) - min(0, device.exposureTargetOffset)
             }
         }
-        // 这一帧实际的 ISO × 快门（帧自带的 Exif，和画面严格对应；没有时退回设备当前值）
-        var frameExposure: Float?
+        // 这一帧实际的 ISO 和快门（帧自带的 Exif，和画面严格对应；没有时退回设备当前值）
+        let device = (connection.inputPorts.first?.input as? AVCaptureDeviceInput)?.device
+        var frameISO: Float = 0, frameTime: Float = 0
         if let exif = CMGetAttachment(sampleBuffer, key: kCGImagePropertyExifDictionary,
                                       attachmentModeOut: nil) as? [String: Any],
            let t = (exif[kCGImagePropertyExifExposureTime as String] as? NSNumber)?.floatValue,
            let iso = (exif[kCGImagePropertyExifISOSpeedRatings as String] as? [NSNumber])?.first?.floatValue,
            t > 0, iso > 0 {
-            frameExposure = t * iso
-        } else if let device = (connection.inputPorts.first?.input as? AVCaptureDeviceInput)?.device {
-            let t = Float(CMTimeGetSeconds(device.exposureDuration))
-            if t > 0, device.iso > 0 { frameExposure = t * device.iso }
+            frameISO = iso
+            frameTime = t
+        } else if let device {
+            frameISO = device.iso
+            frameTime = Float(CMTimeGetSeconds(device.exposureDuration))
         }
+        let frameExposure: Float? = frameISO > 0 && frameTime > 0 ? frameISO * frameTime : nil
         preview.process(pixelBuffer: pixelBuffer, exposureKey: key, frameExposure: frameExposure)
+
+        // 界面上的实时读数（不需要每帧刷新）
+        let now = ProcessInfo.processInfo.systemUptime
+        if frameExposure != nil, now - lastReadout >= 0.25, let cb = onExposureReadout {
+            lastReadout = now
+            cb(frameISO, frameTime, device?.lensAperture ?? 0)
+        }
     }
 }

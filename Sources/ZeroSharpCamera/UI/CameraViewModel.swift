@@ -62,6 +62,8 @@ final class CameraViewModel: ObservableObject {
     @Published var processingCount = 0
     @Published var toast: String?
     @Published var shutterFlash = false
+    /// 实时曝光读数（单独的对象：每秒刷新几次，只让读数那一小块界面重绘）
+    let readout = LiveReadout()
     @Published var recentAssetIDs: [String] = []
     @Published var styleProblems: [String] = []
     @Published var calibrationSamples = 0
@@ -297,6 +299,9 @@ final class CameraViewModel: ObservableObject {
         }
         camera.onHighlightBias = { [weak self] bias in
             Task { @MainActor [weak self] in self?.highlightBias = bias }
+        }
+        camera.onExposureReadout = { [weak self] iso, time, aperture in
+            Task { @MainActor [weak self] in self?.readout.update(iso: iso, time: time, aperture: aperture) }
         }
         camera.onSpotMetering = { [weak self] on in
             Task { @MainActor [weak self] in
