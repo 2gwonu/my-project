@@ -207,6 +207,39 @@ float4 zsTone(sample_t s, float c, float S, float G, float capKnee,
     return float4(zs::compressChroma(Yo, d, gamutKnee), s.a);
 }
 
+// 原生版胶片风格的输入：场景线性（Display P3）→ 按“相对中灰的档数”对数编码到 0…1，交给原生版 LUT。
+// - contrastK：对比度滑块，在亮度的档数上围绕中灰缩放（颜色比例不变）；
+// - saturation：在线性空间缩放色度，加饱和时限制在不出现负值的范围内；
+// - clipLevel：传感器白点（场景单位）。任一通道接近它时颜色已不可信（另外两个通道还在涨，会出现
+//   天空发青、肤色发黄这类假色），这里平滑地往中性（最大通道）靠，同时推向编码上限（= 白）。
+float4 zsLogEncode(sample_t s, float lo, float span, float contrastK, float saturation, float clipLevel) {
+    float3 rgb = max(s.rgb, float3(0.0f));
+    float m = max(rgb.r, max(rgb.g, rgb.b));
+    float w = smoothstep(0.8f * clipLevel, clipLevel, m);
+
+    float Y = dot(rgb, zs::lumaP3());
+    if (Y > 1e-9f) {
+        if (contrastK != 1.0f) {
+            rgb *= pow(Y / 0.18f, contrastK - 1.0f);
+            Y = dot(rgb, zs::lumaP3());
+        }
+        if (saturation != 1.0f) {
+            float3 d = rgb - Y;
+            float k = saturation;
+            float dmin = min(d.r, min(d.g, d.b));
+            if (k > 1.0f && dmin < 0.0f) k = min(k, max(1.0f, Y / -dmin));
+            rgb = max(Y + d * k, float3(0.0f));
+        }
+    }
+
+    float m2 = max(rgb.r, max(rgb.g, rgb.b));
+    rgb = mix(rgb, float3(m2), w);
+    float3 v = (log2(max(rgb, float3(1e-9f)) / 0.18f) - lo) / span;
+    v = clamp(v, 0.0f, 1.0f);
+    v = mix(v, float3(1.0f), w);
+    return float4(v, s.a);
+}
+
 // 平滑色域映射到 sRGB（toSRGB > 0.5）或 Display P3 的 [0,1] 范围内。
 // 输入输出都是线性 Display P3（工作空间）。
 float4 zsGamutCompress(sample_t s, float toSRGB, float knee) {

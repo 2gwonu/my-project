@@ -77,6 +77,8 @@ struct FilmStyle: Identifiable, Hashable {
     var note: String? = nil
     /// 通俗中文名（来自 FilmStyleDefaults），例如“温暖人像”。导入的 LUT 没有，直接显示文件名。
     var nickname: String? = nil
+    /// 非空表示这是“原生版”：胶片曲线直接作用在 RAW 的场景线性数据上（见 NativeFilm）
+    var native: NativeFilm? = nil
 
     /// 界面上的主标题：有中文名用中文名，否则用文件名
     var title: String { category == .imported ? name : (nickname ?? name) }
@@ -92,6 +94,37 @@ struct FilmStyle: Identifiable, Hashable {
 
     static let original = FilmStyle(id: originalID, name: "原片", category: .original,
                                     source: .none, defaults: FilmStyleDefaults.original)
+}
+
+/// “原生版”胶片风格的参数。
+///
+/// 普通风格：RAW → 本 App 的数码色调曲线（已经把 RAW 压成一张 sRGB 照片）→ 再套 LUT。
+/// LUT 原本就是为“一张已经渲染好的照片”设计的，所以高光里传感器还有的层次，在套 LUT 之前就被数码曲线压掉了。
+///
+/// 原生版（专业胶片模拟软件的做法）：RAW 的场景线性数据先按“档数”做对数编码，
+/// 一张专门烘焙的 3D LUT 一次性完成“胶片影调曲线 + 胶片颜色”：
+/// - 影调：中灰及以下与普通版完全一致（数码曲线 + 原 LUT 的灰阶），
+///   中灰 +0.5 档以上换成胶片的肩部：在 latitude 档范围内平滑滚降到白（负片宽容度大、反转片小），C1 连续，没有折点；
+/// - 颜色：原 LUT 的颜色（去掉它自带的明暗变化，只保留色彩），所以色调和普通版是同一套；
+/// - 高光：传感器某个通道快到顶时，颜色已经不可信，平滑地往中性、往白走，不会出现假色（天空发青、肤色发黄）。
+/// 这不是“套到 RAW 上的 LUT 换个名字”：影调曲线是重新设计的，原 LUT 只提供颜色。
+struct NativeFilm: Hashable {
+    /// 中灰 +0.5 档以上，还要多少档才滚降到白
+    let latitude: Float
+    /// 高光走向白色的去饱和程度（0…1）
+    let pathToWhite: Float
+
+    /// 对数编码范围：相对中灰 0.18 的档数
+    static let logLo: Float = -10
+    static let logHi: Float = 6.5
+
+    /// 目前只做两个代表：负片 Portra 400、反转片 Velvia 50。其余风格不变。
+    static func preset(forFileName name: String) -> NativeFilm? {
+        let n = " " + FilmStyleDefaults.normalize(name) + " "
+        if n.contains(" portra 400 ") { return NativeFilm(latitude: 4.5, pathToWhite: 0.55) }
+        if n.contains(" velvia 50 ") { return NativeFilm(latitude: 2.0, pathToWhite: 0.15) }
+        return nil
+    }
 }
 
 struct StyleGroup: Identifiable {

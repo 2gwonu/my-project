@@ -56,6 +56,9 @@ struct PipelineOutput {
 ///  7. （仅取景框）自动校准曲线
 ///  8. 在输出编码空间加 ±1 LSB 三角抖动（zsDither），之后才由 CIContext 量化为 8 位
 ///
+/// 原生版胶片风格（BakedLUT.logDomain 非空）把 3、4 两步换成：zsLogEncode（场景线性 → 档数对数编码）
+/// → 原生版 LUT（胶片影调 + 胶片颜色，输出 sRGB 编码）→ 转回线性。见 NativeFilm。
+///
 /// 每个实例内部的 CIFilter 都被复用，不会每帧重新创建；每个线程/队列各用一个实例。
 final class ImagePipeline {
     private let blur1 = CIFilter.gaussianBlur()
@@ -99,16 +102,23 @@ final class ImagePipeline {
             img = applyHalation(img, kernels: k, curve: curve, amount: look.halation, extent: extent)
         }
 
-        // 3. 全局色调
         let sat: Float = look.saturation >= 0 ? 1 + 0.6 * look.saturation : 1 + look.saturation
-        img = k.tone.apply(
-            extent: extent,
-            arguments: [img, curve.c, curve.S, curve.G, ToneCurve.capKnee, sat, Float(0.80), Float(0.35)]
-        ) ?? img
+        if let lut = look.lut, let logDomain = lut.logDomain {
+            // 3+4. 原生版：影调曲线和胶片颜色都在 LUT 里，直接吃场景线性数据（不经过 zsTone）
+            img = applyNativeLUT(img, lut: lut, logDomain: logDomain, kernels: k, extent: extent,
+                                 contrastK: 1 + 0.35 * look.contrast, saturation: sat,
+                                 clipLevel: frame.whiteLevel * gain)
+        } else {
+            // 3. 全局色调
+            img = k.tone.apply(
+                extent: extent,
+                arguments: [img, curve.c, curve.S, curve.G, ToneCurve.capKnee, sat, Float(0.80), Float(0.35)]
+            ) ?? img
 
-        // 4. LUT
-        if let lut = look.lut {
-            img = applyLUT(img, lut: lut, kernels: k, extent: extent)
+            // 4. LUT
+            if let lut = look.lut {
+                img = applyLUT(img, lut: lut, kernels: k, extent: extent)
+            }
         }
         let statsImage = img
 
@@ -215,6 +225,23 @@ final class ImagePipeline {
         return linear.cropped(to: extent)
     }
 
+    private func applyNativeLUT(_ img: CIImage, lut: BakedLUT, logDomain: SIMD2<Float>, kernels k: ZSKernels,
+                                extent: CGRect, contrastK: Float, saturation: Float, clipLevel: Float) -> CIImage {
+        guard let encoded = k.logEncode.apply(
+            extent: extent,
+            arguments: [img, logDomain.x, logDomain.y - logDomain.x, contrastK, saturation, max(clipLevel, 1e-4)]
+        ) else { return img }
+        if cubeKey != lut.key {
+            cube.cubeDimension = Float(lut.dimension)
+            cube.cubeData = lut.data
+            cubeKey = lut.key
+        }
+        cube.inputImage = encoded
+        guard let out = cube.outputImage,
+              let linear = out.matchedToWorkingSpace(from: ColorSpaces.sRGB) else { return img }
+        return linear.cropped(to: extent)
+    }
+
     // MARK: - 工具
 
     /// 色温：在线性空间对 R/B 做相反的增益，再按亮度归一（中灰亮度不变）
@@ -231,7 +258,8 @@ final class ImagePipeline {
     private func fallback(scene: CIImage, look: LookParameters, frame: FrameParameters) -> PipelineOutput {
         let ev = frame.autoEV + frame.biasEV + look.exposureEV
         var img = scene.applyingFilter("CIExposureAdjust", parameters: [kCIInputEVKey: ev])
-        if let lut = look.lut, let enc = img.matchedFromWorkingSpace(to: ColorSpaces.sRGB) {
+        // 原生版 LUT 需要 zsLogEncode 准备输入，内核加载失败时没法正确使用，这里不套
+        if let lut = look.lut, lut.logDomain == nil, let enc = img.matchedFromWorkingSpace(to: ColorSpaces.sRGB) {
             if cubeKey != lut.key {
                 cube.cubeDimension = Float(lut.dimension)
                 cube.cubeData = lut.data

@@ -54,4 +54,33 @@ enum ColorMath {
     }
 
     static func clamp01(_ v: Float) -> Float { min(max(v, 0), 1) }
+
+    static func srgbToLinear3(_ v: SIMD3<Float>) -> SIMD3<Float> {
+        SIMD3<Float>(srgbToLinear(v.x), srgbToLinear(v.y), srgbToLinear(v.z))
+    }
+
+    static func linearToSRGB3(_ v: SIMD3<Float>) -> SIMD3<Float> {
+        SIMD3<Float>(linearToSRGB(max(v.x, 0)), linearToSRGB(max(v.y, 0)), linearToSRGB(max(v.z, 0)))
+    }
+
+    /// 线性 Display P3 → 线性 sRGB（与 ZeroKernels.metal 的 zs::p3ToSRGB 一致）
+    static func p3ToSRGB(_ c: SIMD3<Float>) -> SIMD3<Float> {
+        SIMD3<Float>( 1.2249402 * c.x - 0.2249402 * c.y,
+                     -0.0420570 * c.x + 1.0420570 * c.y,
+                     -0.0196376 * c.x - 0.0786360 * c.y + 1.0982736 * c.z)
+    }
+
+    /// 与 zs::compressChroma 一致：保持亮度和色相，只沿色度方向平滑收进 [0,1]³
+    static func compressChroma(Y: Float, d: SIMD3<Float>, knee: Float) -> SIMD3<Float> {
+        var x: Float = 0
+        for i in 0..<3 {
+            let di = d[i]
+            if di > 1e-7 { x = max(x, di / max(1 - Y, 1e-6)) }
+            else if di < -1e-7 { x = max(x, -di / max(Y, 1e-6)) }
+        }
+        if x <= knee { return SIMD3<Float>(repeating: Y) + d }
+        let r = 1 - knee
+        let xc = knee + r * tanhf((x - knee) / r)
+        return SIMD3<Float>(repeating: Y) + d * (xc / x)
+    }
 }

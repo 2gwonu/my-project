@@ -77,6 +77,17 @@ enum StyleLibrary {
                 style.note = note(for: lut)
                 style.nickname = resolved.nickname
                 styles.append(style)
+                // 原生版：作为单独的风格加在旁边，原来的风格完全不动
+                if !lut.isMonochrome, let film = NativeFilm.preset(forFileName: name) {
+                    let nativeID = id + "#native"
+                    store.set(lut, for: nativeID)
+                    var n = FilmStyle(id: nativeID, name: name + " 原生", category: resolved.category,
+                                      source: .bundled(url), defaults: resolved.values)
+                    n.nickname = resolved.nickname.map { $0 + "·原生" }
+                    n.native = film
+                    n.note = "原生版：胶片影调曲线直接作用在 RAW 的场景数据上，高光按胶片的方式滚降到白；颜色与普通版同源。"
+                    styles.append(n)
+                }
             } catch {
                 problems.append("\(url.lastPathComponent)：\(error.localizedDescription)")
             }

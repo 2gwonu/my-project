@@ -1,4 +1,5 @@
 import Foundation
+import simd
 
 /// 已经“烘焙”好、可直接交给 CIColorCube 的 LUT 数据（RGBA 32 位浮点，原文件尺寸）。
 final class BakedLUT {
@@ -7,13 +8,18 @@ final class BakedLUT {
     let data: Data
     let domainMin: SIMD3<Float>
     let domainMax: SIMD3<Float>
+    /// 非空：原生版 LUT，输入是“相对中灰的档数”对数编码（lo…hi 档 → 0…1），输出是 sRGB 编码。
+    /// 这种 LUT 自带影调曲线，处理链会跳过 zsTone，改用 zsLogEncode 直接喂场景线性数据。
+    let logDomain: SIMD2<Float>?
 
-    init(key: String, dimension: Int, data: Data, domainMin: SIMD3<Float>, domainMax: SIMD3<Float>) {
+    init(key: String, dimension: Int, data: Data, domainMin: SIMD3<Float>, domainMax: SIMD3<Float>,
+         logDomain: SIMD2<Float>? = nil) {
         self.key = key
         self.dimension = dimension
         self.data = data
         self.domainMin = domainMin
         self.domainMax = domainMax
+        self.logDomain = logDomain
     }
 
     var hasCustomDomain: Bool {
@@ -65,6 +71,136 @@ enum LUTBaker {
         return BakedLUT(key: key, dimension: n, data: data, domainMin: lut.domainMin, domainMax: lut.domainMax)
     }
 
+    // MARK: - 原生版
+
+    /// 烘焙原生版 LUT（说明见 NativeFilm）。输入：线性 Display P3 场景数据按档数对数编码；输出：sRGB 编码。
+    ///
+    /// 每个格点：
+    /// 1. 还原场景线性颜色，算亮度 Y（相对中灰的档数 s）；
+    /// 2. 胶片影调 T(s)：s ≤ +0.5 与普通版完全一致（数码曲线 → 原 LUT 灰阶 → 亮度），
+    ///    之上接一段 C1 连续的肩部 e = 1 − (1−e₀)·exp(−(αt + βt²))（sRGB 编码值），latitude 档内到 98.5%；
+    /// 3. 颜色按比例保持，高光按 pathToWhite 去饱和，再平滑收进 sRGB 色域；
+    /// 4. 套原 LUT 取颜色，但除掉原 LUT 在同亮度灰色上的明暗变化（影调只由 T 决定）；
+    /// 5. 风格强度：与“不套 LUT 的数码曲线版本”在 sRGB 编码空间混合，0 = 原片观感；再做肤色 / 中性灰保护。
+    static func bakeNative(_ lut: CubeLUT, key: String, film: NativeFilm, strength: Float,
+                           skinProtect: Float, neutralProtect: Float, allowProtection: Bool) -> BakedLUT {
+        let n = 48
+        let lo = NativeFilm.logLo
+        let hi = NativeFilm.logHi
+        let span = hi - lo
+        let s = ColorMath.clamp01(strength)
+        let skin = allowProtection ? ColorMath.clamp01(skinProtect) : 0
+        let neutral = allowProtection ? ColorMath.clamp01(neutralProtect) : 0
+        let src = LUTSampler(lut)
+        let ref = ToneCurve(contrast: ToneCurve.baseContrast, white: 0.18 * 8)
+
+        // 原 LUT 灰轴：编码灰度 g → 输出亮度（线性）
+        let greyCount = 1024
+        var greyY = [Float](repeating: 0, count: greyCount)
+        for i in 0..<greyCount {
+            let g = Float(i) / Float(greyCount - 1)
+            greyY[i] = ColorMath.dot3(ColorMath.srgbToLinear3(src.sample(SIMD3<Float>(repeating: g))), ColorMath.luma709)
+        }
+        func lutGrey(_ g: Float) -> Float {
+            let x = ColorMath.clamp01(g) * Float(greyCount - 1)
+            let i = min(Int(x), greyCount - 2)
+            let f = x - Float(i)
+            return greyY[i] + (greyY[i + 1] - greyY[i]) * f
+        }
+        // 普通版在中灰附近的影调（数码曲线 → 原 LUT 灰轴）
+        func original(_ stops: Float) -> Float {
+            lutGrey(ColorMath.linearToSRGB(ref.display(0.18 * exp2f(stops))))
+        }
+
+        // 肩部参数
+        let sk: Float = 0.5
+        let h: Float = 0.01
+        let ek = min(ColorMath.linearToSRGB(original(sk)), 0.97)
+        let mk = max((ColorMath.linearToSRGB(original(sk + h)) - ColorMath.linearToSRGB(original(sk - h))) / (2 * h), 0.02)
+        let L = max(film.latitude, 0.5)
+        let alpha = mk / (1 - ek)
+        let target = logf((1 - ek) / 0.015)
+        var beta = (target - alpha * L) / (L * L)
+        beta = max(beta, -alpha / (2 * max(L + 3, hi - sk + 0.5)))   // 保证整个范围单调
+
+        // 影调表：档数 → 显示线性亮度（胶片版、普通版各一张）
+        let tCount = 2048
+        var tFilm = [Float](repeating: 0, count: tCount)
+        var tRef = [Float](repeating: 0, count: tCount)
+        for i in 0..<tCount {
+            let st = lo + span * Float(i) / Float(tCount - 1)
+            if st <= sk {
+                tFilm[i] = original(st)
+            } else {
+                let t = st - sk
+                let e = 1 - (1 - ek) * expf(-(alpha * t + beta * t * t))
+                tFilm[i] = ColorMath.srgbToLinear(min(e, 0.998))
+            }
+            tRef[i] = ref.display(0.18 * exp2f(st))
+        }
+        func table(_ tab: [Float], _ st: Float) -> Float {
+            let x = min(max((st - lo) / span, 0), 1) * Float(tCount - 1)
+            let i = min(Int(x), tCount - 2)
+            let f = x - Float(i)
+            return tab[i] + (tab[i + 1] - tab[i]) * f
+        }
+
+        // 场景线性（P3）+ 目标亮度 → sRGB 编码（颜色按比例、高光去饱和、平滑收进色域）
+        func render(_ rgb: SIMD3<Float>, Y: Float, Yo: Float, pathToWhite: Float) -> SIMD3<Float> {
+            var d = rgb * (Yo / Y) - SIMD3<Float>(repeating: Yo)
+            d *= 1 - pathToWhite * ColorMath.smoothstep(0.55, 1.0, Yo)
+            let p3 = SIMD3<Float>(repeating: Yo) + d
+            let lin = ColorMath.p3ToSRGB(p3)
+            let Ys = ColorMath.dot3(lin, ColorMath.luma709)
+            if Ys >= 1 { return SIMD3<Float>(repeating: 1) }
+            if Ys <= 0 { return SIMD3<Float>(repeating: 0) }
+            let c = ColorMath.compressChroma(Y: Ys, d: lin - SIMD3<Float>(repeating: Ys), knee: 0.85)
+            return ColorMath.linearToSRGB3(simd_clamp(c, SIMD3<Float>(repeating: 0), SIMD3<Float>(repeating: 1)))
+        }
+
+        let inv = 1 / Float(n - 1)
+        var out = [Float](repeating: 1, count: n * n * n * 4)
+        out.withUnsafeMutableBufferPointer { dst in
+            for b in 0..<n {
+                for g in 0..<n {
+                    for r in 0..<n {
+                        let idx = r + n * (g + n * b)
+                        let v = SIMD3<Float>(Float(r), Float(g), Float(b)) * inv
+                        let rgb = SIMD3<Float>(0.18 * exp2f(lo + span * v.x),
+                                               0.18 * exp2f(lo + span * v.y),
+                                               0.18 * exp2f(lo + span * v.z))
+                        let Y = max(ColorMath.dot3(rgb, ColorMath.lumaP3), 1e-9)
+                        let st = log2f(Y / 0.18)
+
+                        // 普通（不套 LUT）的版本：强度 0 的终点
+                        let base = render(rgb, Y: Y, Yo: table(tRef, st), pathToWhite: 0.35)
+
+                        // 胶片版
+                        let x = render(rgb, Y: Y, Yo: table(tFilm, st), pathToWhite: film.pathToWhite)
+                        let yin = ColorMath.dot3(ColorMath.srgbToLinear3(x), ColorMath.luma709)
+                        let yf = lutGrey(ColorMath.linearToSRGB(yin))
+                        var col = ColorMath.srgbToLinear3(src.sample(x)) * (yin / max(yf, 1e-6))
+                        col = simd_clamp(col, SIMD3<Float>(repeating: 0), SIMD3<Float>(repeating: 1.2))
+                        let filmOut = ColorMath.linearToSRGB3(col)
+
+                        var o = base + (filmOut - base) * s
+                        if skin > 0 || neutral > 0 {
+                            o = protect(input: base, output: o, skin: skin, neutral: neutral)
+                        }
+                        dst[4 * idx] = o.x
+                        dst[4 * idx + 1] = o.y
+                        dst[4 * idx + 2] = o.z
+                        dst[4 * idx + 3] = 1
+                    }
+                }
+            }
+        }
+        let data = out.withUnsafeBufferPointer { Data(buffer: $0) }
+        return BakedLUT(key: key, dimension: n, data: data,
+                        domainMin: SIMD3<Float>(repeating: 0), domainMax: SIMD3<Float>(repeating: 1),
+                        logDomain: SIMD2<Float>(lo, hi))
+    }
+
     /// 保护：保留 LUT 带来的明暗变化，但把颜色（色相 + 饱和度）拉回到原始输入。
     static func protect(input i: SIMD3<Float>, output o: SIMD3<Float>, skin: Float, neutral: Float) -> SIMD3<Float> {
         let w = ColorMath.luma709
@@ -108,6 +244,39 @@ enum LUTBaker {
     }
 }
 
+/// 对 .cube 数据做三线性采样（输入是 LUT 自己的定义域）
+struct LUTSampler {
+    let n: Int
+    let values: [Float]
+    let dmin: SIMD3<Float>
+    let invSpan: SIMD3<Float>
+
+    init(_ lut: CubeLUT) {
+        n = lut.size
+        values = lut.values
+        dmin = lut.domainMin
+        invSpan = 1 / (lut.domainMax - lut.domainMin)
+    }
+
+    func sample(_ c: SIMD3<Float>) -> SIMD3<Float> {
+        let m = Float(n - 1)
+        let p = simd_clamp((c - dmin) * invSpan, SIMD3<Float>(repeating: 0), SIMD3<Float>(repeating: 1)) * m
+        let i0 = SIMD3<Int>(min(Int(p.x), n - 2), min(Int(p.y), n - 2), min(Int(p.z), n - 2))
+        let f = p - SIMD3<Float>(Float(i0.x), Float(i0.y), Float(i0.z))
+        func at(_ r: Int, _ g: Int, _ b: Int) -> SIMD3<Float> {
+            let k = 3 * (r + n * (g + n * b))
+            return SIMD3<Float>(values[k], values[k + 1], values[k + 2])
+        }
+        let c00 = at(i0.x, i0.y, i0.z) + (at(i0.x + 1, i0.y, i0.z) - at(i0.x, i0.y, i0.z)) * f.x
+        let c10 = at(i0.x, i0.y + 1, i0.z) + (at(i0.x + 1, i0.y + 1, i0.z) - at(i0.x, i0.y + 1, i0.z)) * f.x
+        let c01 = at(i0.x, i0.y, i0.z + 1) + (at(i0.x + 1, i0.y, i0.z + 1) - at(i0.x, i0.y, i0.z + 1)) * f.x
+        let c11 = at(i0.x, i0.y + 1, i0.z + 1) + (at(i0.x + 1, i0.y + 1, i0.z + 1) - at(i0.x, i0.y + 1, i0.z + 1)) * f.x
+        let c0 = c00 + (c10 - c00) * f.y
+        let c1 = c01 + (c11 - c01) * f.y
+        return c0 + (c1 - c0) * f.z
+    }
+}
+
 /// 线程安全的 LUT 缓存：解析结果 + 烘焙结果
 final class LUTStore {
     static let shared = LUTStore()
@@ -148,11 +317,20 @@ final class LUTStore {
         }
         lock.unlock()
 
-        let result = LUTBaker.bake(lut, key: key,
+        let result: BakedLUT
+        if let film = style.native {
+            result = LUTBaker.bakeNative(lut, key: key, film: film,
+                                         strength: Float(q(a.strength)) / 100,
+                                         skinProtect: Float(q(a.skinProtect)) / 100,
+                                         neutralProtect: Float(q(a.neutralProtect)) / 100,
+                                         allowProtection: allow)
+        } else {
+            result = LUTBaker.bake(lut, key: key,
                                    strength: Float(q(a.strength)) / 100,
                                    skinProtect: Float(q(a.skinProtect)) / 100,
                                    neutralProtect: Float(q(a.neutralProtect)) / 100,
                                    allowProtection: allow)
+        }
         lock.lock()
         baked[key] = result
         bakedOrder.append(key)
