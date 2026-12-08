@@ -211,11 +211,11 @@ float4 zsTone(sample_t s, float c, float S, float G, float capKnee,
 // - contrastK：对比度滑块，在亮度的档数上围绕中灰缩放（颜色比例不变）；
 // - saturation：在线性空间缩放色度，加饱和时限制在不出现负值的范围内；
 // - clipLevel：传感器白点（场景单位）。任一通道接近它时颜色已不可信（另外两个通道还在涨，会出现
-//   天空发青、肤色发黄这类假色），这里平滑地往中性（最大通道）靠，同时推向编码上限（= 白）。
+//   天空发青、肤色发黄这类假色），这里在最后 1 档内平滑地往中性（最大通道）靠；变白由 zsClipFade 在输出端完成。
 float4 zsLogEncode(sample_t s, float lo, float span, float contrastK, float saturation, float clipLevel) {
     float3 rgb = max(s.rgb, float3(0.0f));
     float m = max(rgb.r, max(rgb.g, rgb.b));
-    float w = smoothstep(0.8f * clipLevel, clipLevel, m);
+    float w = smoothstep(0.5f * clipLevel, clipLevel, m);
 
     float Y = dot(rgb, zs::lumaP3());
     if (Y > 1e-9f) {
@@ -236,8 +236,19 @@ float4 zsLogEncode(sample_t s, float lo, float span, float contrastK, float satu
     rgb = mix(rgb, float3(m2), w);
     float3 v = (log2(max(rgb, float3(1e-9f)) / 0.18f) - lo) / span;
     v = clamp(v, 0.0f, 1.0f);
-    v = mix(v, float3(1.0f), w);
     return float4(v, s.a);
+}
+
+// 原生版 LUT 之后：传感器快到顶的地方（同 zsLogEncode 的权重）在近似感知均匀的 γ2.2 空间里平滑淡到白，
+// 这样到顶处是干净的白，过渡约 1 档，不会出现一圈灰色平台或突然跳白。
+float4 zsClipFade(sample_t o, sample_t scene, float clipLevel) {
+    float3 rgb = max(scene.rgb, float3(0.0f));
+    float m = max(rgb.r, max(rgb.g, rgb.b));
+    float w = smoothstep(0.5f * clipLevel, clipLevel, m);
+    if (w <= 0.0f) return o;
+    float3 g = pow(max(o.rgb, float3(0.0f)), float3(1.0f / 2.2f));
+    g = mix(g, float3(1.0f), w);
+    return float4(pow(g, float3(2.2f)), o.a);
 }
 
 // 平滑色域映射到 sRGB（toSRGB > 0.5）或 Display P3 的 [0,1] 范围内。

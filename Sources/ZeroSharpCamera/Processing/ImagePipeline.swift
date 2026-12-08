@@ -227,9 +227,10 @@ final class ImagePipeline {
 
     private func applyNativeLUT(_ img: CIImage, lut: BakedLUT, logDomain: SIMD2<Float>, kernels k: ZSKernels,
                                 extent: CGRect, contrastK: Float, saturation: Float, clipLevel: Float) -> CIImage {
+        let clip = max(clipLevel, 1e-4)
         guard let encoded = k.logEncode.apply(
             extent: extent,
-            arguments: [img, logDomain.x, logDomain.y - logDomain.x, contrastK, saturation, max(clipLevel, 1e-4)]
+            arguments: [img, logDomain.x, logDomain.y - logDomain.x, contrastK, saturation, clip]
         ) else { return img }
         if cubeKey != lut.key {
             cube.cubeDimension = Float(lut.dimension)
@@ -239,7 +240,8 @@ final class ImagePipeline {
         cube.inputImage = encoded
         guard let out = cube.outputImage,
               let linear = out.matchedToWorkingSpace(from: ColorSpaces.sRGB) else { return img }
-        return linear.cropped(to: extent)
+        let faded = k.clipFade.apply(extent: extent, arguments: [linear.cropped(to: extent), img, clip]) ?? linear
+        return faded.cropped(to: extent)
     }
 
     // MARK: - 工具

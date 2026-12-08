@@ -15,6 +15,32 @@ struct ProcessingSettings {
     var wbFixed: SIMD3<Float>? = nil
     /// 固定的 RAW 白平衡（色温 K, 色调）；重新冲洗时沿用原片的值。nil = 用 DNG 的拍摄时白平衡（自动模式下再求解）
     var wbNeutral: SIMD2<Float>? = nil
+    /// 使用苹果 RAW 9 解码器（iOS 27 起才有，系统默认不启用，需要 App 主动选择）
+    var useRAW9 = false
+}
+
+/// 记录最近一次冲洗实际用到的 RAW 解码器版本，设置页里显示
+enum RAWDecoderInfo {
+    private static let currentKey = "rawDecoder.current"
+    private static let supportedKey = "rawDecoder.supported"
+
+    static var current: String? { UserDefaults.standard.string(forKey: currentKey) }
+    static var supported: [String] { UserDefaults.standard.stringArray(forKey: supportedKey) ?? [] }
+    /// 这台手机（这个系统版本）对 iPhone 的 DNG 是否提供 RAW 9
+    static var raw9Available: Bool { supported.contains { $0.hasPrefix("9") } }
+
+    static func record(_ raw: CIRAWFilter) {
+        let d = UserDefaults.standard
+        d.set(raw.decoderVersion.rawValue, forKey: currentKey)
+        d.set(raw.supportedDecoderVersions.map(\.rawValue), forKey: supportedKey)
+    }
+
+    /// "8" → "8"，"8.dng" → "8（DNG）"
+    static func describe(_ v: String) -> String {
+        let lower = v.lowercased()
+        if lower.hasSuffix(".dng") { return String(v.dropLast(4)) + "（DNG）" }
+        return v
+    }
 }
 
 struct DevelopResult {
@@ -50,6 +76,16 @@ final class RAWDeveloper {
 
     /// 对 CIRAWFilter 做“几乎零处理”设置。每一项都先检查是否支持。
     static func configure(_ raw: CIRAWFilter, settings: ProcessingSettings) {
+        // 解码器版本要最先设：换版本会把其他参数恢复成该版本的默认值。
+        // RAW 9 用名字（rawValue 以 "9" 开头）在系统给出的列表里找，不直接引用 iOS 27 才有的符号；
+        // 系统不提供时什么都不改，用系统默认的版本。
+        if settings.useRAW9 {
+            let current = raw.decoderVersion.rawValue.lowercased()
+            let nine = raw.supportedDecoderVersions.filter { $0.rawValue.hasPrefix("9") }
+            if let pick = nine.first(where: { $0.rawValue.lowercased().contains("dng") == current.contains("dng") }) ?? nine.first {
+                raw.decoderVersion = pick
+            }
+        }
         if raw.isSharpnessSupported { raw.sharpnessAmount = 0 }          // 不锐化
         if raw.isDetailSupported { raw.detailAmount = 0 }                // 不做细节增强
         if raw.isLocalToneMapSupported { raw.localToneMapAmount = 0 }    // 不做局部色调映射
@@ -75,6 +111,7 @@ final class RAWDeveloper {
         }
         let originalBaseline = raw.baselineExposure
         Self.configure(raw, settings: settings)
+        RAWDecoderInfo.record(raw)
         if scale < 0.999 {
             raw.scaleFactor = scale
         }

@@ -140,6 +140,13 @@ final class CameraViewModel: ObservableObject {
             .removeDuplicates()
             .sink { cam.setHighlightProtection($0) }
             .store(in: &cancellables)
+        settings.$nativeFilm
+            .dropFirst()
+            .removeDuplicates()
+            .sink { [weak self] _ in
+                Task { @MainActor [weak self] in self?.prewarmLUTs() }
+            }
+            .store(in: &cancellables)
         settings.objectWillChange
             .sink { [weak self] _ in
                 Task { @MainActor [weak self] in self?.pushPreviewState() }
@@ -390,6 +397,19 @@ final class CameraViewModel: ObservableObject {
                 let saved = idToSelect ?? UserDefaults.standard.string(forKey: "selectedStyleID") ?? FilmStyle.originalID
                 let id = result.styles.contains { $0.id == saved } ? saved : FilmStyle.originalID
                 self.select(styleID: id)
+                self.prewarmLUTs()
+            }
+        }
+    }
+
+    /// 在后台先把所有风格的 LUT 烘焙好，第一次打开风格抽屉时不卡
+    func prewarmLUTs() {
+        let store = lutStore
+        let native = settings.nativeFilm
+        let jobs = styles.map { ($0, adjustmentStore.adjustments(for: $0)) }
+        Task.detached(priority: .utility) {
+            for (style, a) in jobs {
+                _ = store.baked(for: style, adjustments: a, useNative: native)
             }
         }
     }
@@ -412,7 +432,7 @@ final class CameraViewModel: ObservableObject {
     }
 
     func look(for style: FilmStyle, adjustments a: StyleAdjustments) -> LookParameters {
-        LookParameters(lut: lutStore.baked(for: style, adjustments: a),
+        LookParameters(lut: lutStore.baked(for: style, adjustments: a, useNative: settings.nativeFilm),
                        grain: a.grain,
                        grainSize: a.grainSize,
                        halation: a.halation,

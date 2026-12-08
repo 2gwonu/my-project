@@ -8,6 +8,7 @@ struct ZSKernels {
     let halationAdd: CIColorKernel
     let tone: CIColorKernel
     let logEncode: CIColorKernel
+    let clipFade: CIColorKernel
     let gamut: CIColorKernel
     let grain: CIKernel
     let dither: CIKernel
@@ -36,6 +37,7 @@ enum KernelLibrary {
                 halationAdd: try CIColorKernel(functionName: "zsHalationAdd", fromMetalLibraryData: data),
                 tone: try CIColorKernel(functionName: "zsTone", fromMetalLibraryData: data),
                 logEncode: try CIColorKernel(functionName: "zsLogEncode", fromMetalLibraryData: data),
+                clipFade: try CIColorKernel(functionName: "zsClipFade", fromMetalLibraryData: data),
                 gamut: try CIColorKernel(functionName: "zsGamutCompress", fromMetalLibraryData: data),
                 grain: try CIKernel(functionName: "zsGrain", fromMetalLibraryData: data),
                 dither: try CIKernel(functionName: "zsDither", fromMetalLibraryData: data),

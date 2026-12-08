@@ -62,6 +62,33 @@ struct SettingsView: View {
                 }
 
                 Section {
+                    HStack {
+                        Text("当前解码器版本")
+                        Spacer()
+                        Text(RAWDecoderInfo.current.map(RAWDecoderInfo.describe) ?? "还没拍过照片")
+                            .foregroundStyle(.secondary)
+                    }
+                    if !RAWDecoderInfo.supported.isEmpty {
+                        HStack {
+                            Text("系统提供的版本")
+                            Spacer()
+                            Text(RAWDecoderInfo.supported.map(RAWDecoderInfo.describe).joined(separator: "、"))
+                                .foregroundStyle(.secondary)
+                                .multilineTextAlignment(.trailing)
+                        }
+                    }
+                    if RAWDecoderInfo.raw9Available {
+                        Toggle("使用 RAW 9 解码（实验）", isOn: $settings.useRAW9)
+                    }
+                } header: {
+                    Text("RAW 解码")
+                } footer: {
+                    Text(RAWDecoderInfo.raw9Available
+                         ? "RAW 9 是苹果在 iOS 27 推出的新解码器：用神经网络同时做去马赛克和降噪，苹果说它更清晰、颜色更准、噪点更少。系统默认不启用，需要 App 主动选择，所以这里默认关闭。\n\n注意：它的降噪是解码器内置的，画面会更“干净”，传感器的自然颗粒会少一些；“色彩降噪”滑块对它无效。锐化、局部色调映射仍然是关闭的。想要最原始的质感就保持关闭；可以各拍几张对比。"
+                         : "显示的是最近一次冲洗时苹果 RAW 解码器的版本（App 没有指定，用的是系统默认的版本）。\n\n苹果的 RAW 9 解码器需要 iOS 27，而且系统默认不启用；如果这台手机的系统提供了它，这里会出现开关。")
+                }
+
+                Section {
                     Toggle("自动亮度（全局曝光校正）", isOn: $settings.autoBrightness)
                     Toggle("高光优先测光（拍摄时防过曝）", isOn: $settings.highlightProtect)
                         .disabled(!settings.autoBrightness)
@@ -93,7 +120,8 @@ struct SettingsView: View {
                     Text("每次拍照后，App 会比较拍照那一刻的取景画面和最终成片，自动修正取景框的亮度与色彩。\n\n很暗的环境里，系统会给取景画面额外提亮（RAW 没有这一步），取景框会比成片亮。App 按光线强弱分别记录这个差别：在某种暗度下拍过一张后，同样暗的地方取景框就和成片一样暗。很暗的地方取景框不显示颜色（那里的颜色只是噪声）。\n\n系统视频流仍有少量无法关闭的处理，取景框只能高度接近成片。")
                 }
 
-                Section("风格") {
+                Section {
+                    Toggle("胶片原生算法（推荐）", isOn: $settings.nativeFilm)
                     NavigationLink("管理导入的 LUT") {
                         LUTManagerView(model: model)
                     }
@@ -107,6 +135,10 @@ struct SettingsView: View {
                             Text(p).font(.caption).foregroundStyle(.orange)
                         }
                     }
+                } header: {
+                    Text("风格")
+                } footer: {
+                    Text("原生算法（专业胶片模拟软件的做法）：胶片的影调曲线直接作用在 RAW 的数据上，高光按每款胶片的宽容度平滑过渡到白——负片宽容度大，亮天空、窗外还有层次；反转片宽容度小，高光更“冲”。传感器快过曝的地方不会出现假色（天空发青、亮肤色发黄）。中灰以下的亮度和颜色与经典算法完全一样。\n\n关闭 = 经典算法：先冲成一张普通照片再套 LUT。\n\n老 iPhone 质感和导入的 LUT 始终用经典算法。")
                 }
 
                 Section("关于") {

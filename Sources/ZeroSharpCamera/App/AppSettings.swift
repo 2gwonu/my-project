@@ -22,6 +22,8 @@ final class AppSettings: ObservableObject {
         static let zebra = "zebra"
         static let showLevel = "showLevel"
         static let averageMB = "averagePhotoMB"
+        static let nativeFilm = "nativeFilm"
+        static let raw9 = "useRAW9"
     }
 
     private let d = UserDefaults.standard
@@ -49,6 +51,10 @@ final class AppSettings: ObservableObject {
     @Published var showLevel: Bool { didSet { d.set(showLevel, forKey: K.showLevel) } }
     /// 最近拍摄的照片平均每张占用（MB，含 DNG），0 = 还没拍过
     @Published var averagePhotoMB: Double { didSet { d.set(averagePhotoMB, forKey: K.averageMB) } }
+    /// 胶片风格用“原生算法”（胶片曲线直接作用在 RAW 场景数据上）；关闭 = 经典算法（先冲成照片再套 LUT）
+    @Published var nativeFilm: Bool { didSet { d.set(nativeFilm, forKey: K.nativeFilm) } }
+    /// 苹果 RAW 9 解码器（只有系统提供时才生效）
+    @Published var useRAW9: Bool { didSet { d.set(useRAW9, forKey: K.raw9) } }
 
     /// 存储方案（一键设置文件格式、压缩质量、是否存 DNG）
     enum StoragePreset: String, CaseIterable, Identifiable {
@@ -119,7 +125,9 @@ final class AppSettings: ObservableObject {
             K.highlightProtect: true,
             K.zebra: false,
             K.showLevel: true,
-            K.averageMB: 0.0
+            K.averageMB: 0.0,
+            K.nativeFilm: true,
+            K.raw9: false
         ])
         fileFormat = OutputFileFormat(rawValue: d.string(forKey: K.fileFormat) ?? "") ?? .jpeg
         quality = d.double(forKey: K.quality)
@@ -138,6 +146,8 @@ final class AppSettings: ObservableObject {
         zebra = d.bool(forKey: K.zebra)
         showLevel = d.bool(forKey: K.showLevel)
         averagePhotoMB = d.double(forKey: K.averageMB)
+        nativeFilm = d.bool(forKey: K.nativeFilm)
+        useRAW9 = d.bool(forKey: K.raw9)
     }
 
     var processing: ProcessingSettings {
@@ -148,6 +158,7 @@ final class AppSettings: ObservableObject {
                            luminanceNR: Float(luminanceNR),
                            colorNR: Float(colorNR),
                            autoBrightness: autoBrightness,
-                           wbStrength: Float(wbStrength))
+                           wbStrength: Float(wbStrength),
+                           useRAW9: useRAW9)
     }
 }

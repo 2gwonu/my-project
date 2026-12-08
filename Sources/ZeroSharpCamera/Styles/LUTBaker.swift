@@ -96,10 +96,9 @@ enum LUTBaker {
 
         // 原 LUT 灰轴：编码灰度 g → 输出亮度（线性）
         let greyCount = 1024
-        var greyY = [Float](repeating: 0, count: greyCount)
-        for i in 0..<greyCount {
+        let greyY: [Float] = (0..<greyCount).map { i in
             let g = Float(i) / Float(greyCount - 1)
-            greyY[i] = ColorMath.dot3(ColorMath.srgbToLinear3(src.sample(SIMD3<Float>(repeating: g))), ColorMath.luma709)
+            return ColorMath.dot3(ColorMath.srgbToLinear3(src.sample(SIMD3<Float>(repeating: g))), ColorMath.luma709)
         }
         func lutGrey(_ g: Float) -> Float {
             let x = ColorMath.clamp01(g) * Float(greyCount - 1)
@@ -120,23 +119,20 @@ enum LUTBaker {
         let L = max(film.latitude, 0.5)
         let alpha = mk / (1 - ek)
         let target = logf((1 - ek) / 0.015)
-        var beta = (target - alpha * L) / (L * L)
-        beta = max(beta, -alpha / (2 * max(L + 3, hi - sk + 0.5)))   // 保证整个范围单调
+        // 保证整个范围单调
+        let beta = max((target - alpha * L) / (L * L), -alpha / (2 * max(L + 3, hi - sk + 0.5)))
 
         // 影调表：档数 → 显示线性亮度（胶片版、普通版各一张）
         let tCount = 2048
-        var tFilm = [Float](repeating: 0, count: tCount)
-        var tRef = [Float](repeating: 0, count: tCount)
-        for i in 0..<tCount {
+        let tFilm: [Float] = (0..<tCount).map { i in
             let st = lo + span * Float(i) / Float(tCount - 1)
-            if st <= sk {
-                tFilm[i] = original(st)
-            } else {
-                let t = st - sk
-                let e = 1 - (1 - ek) * expf(-(alpha * t + beta * t * t))
-                tFilm[i] = ColorMath.srgbToLinear(min(e, 0.998))
-            }
-            tRef[i] = ref.display(0.18 * exp2f(st))
+            if st <= sk { return original(st) }
+            let t = st - sk
+            let e = 1 - (1 - ek) * expf(-(alpha * t + beta * t * t))
+            return ColorMath.srgbToLinear(min(e, 0.998))
+        }
+        let tRef: [Float] = (0..<tCount).map { i in
+            ref.display(0.18 * exp2f(lo + span * Float(i) / Float(tCount - 1)))
         }
         func table(_ tab: [Float], _ st: Float) -> Float {
             let x = min(max((st - lo) / span, 0), 1) * Float(tCount - 1)
@@ -161,7 +157,8 @@ enum LUTBaker {
         let inv = 1 / Float(n - 1)
         var out = [Float](repeating: 1, count: n * n * n * 4)
         out.withUnsafeMutableBufferPointer { dst in
-            for b in 0..<n {
+            // 每个 b 平面写入互不重叠的区域，可以多核并行（48³ 一次约十几毫秒）
+            DispatchQueue.concurrentPerform(iterations: n) { b in
                 for g in 0..<n {
                     for r in 0..<n {
                         let idx = r + n * (g + n * b)
@@ -304,11 +301,14 @@ final class LUTStore {
         return luts[id]
     }
 
-    func baked(for style: FilmStyle, adjustments a: StyleAdjustments) -> BakedLUT? {
+    /// - Parameter useNative: 设置里的“原生算法”。风格本身有原生参数时才生效。
+    func baked(for style: FilmStyle, adjustments a: StyleAdjustments, useNative: Bool) -> BakedLUT? {
         guard style.usesLUT, let lut = lut(for: style.id) else { return nil }
         func q(_ v: Float) -> Int { Int((v * 100).rounded()) }
         let allow = style.allowsProtection
+        let native = useNative ? style.native : nil
         let key = "\(style.id)|\(q(a.strength))|\(allow ? q(a.skinProtect) : 0)|\(allow ? q(a.neutralProtect) : 0)"
+            + (native == nil ? "" : "|native")
 
         lock.lock()
         if let hit = baked[key] {
@@ -318,7 +318,7 @@ final class LUTStore {
         lock.unlock()
 
         let result: BakedLUT
-        if let film = style.native {
+        if let film = native {
             result = LUTBaker.bakeNative(lut, key: key, film: film,
                                          strength: Float(q(a.strength)) / 100,
                                          skinProtect: Float(q(a.skinProtect)) / 100,
@@ -334,7 +334,7 @@ final class LUTStore {
         lock.lock()
         baked[key] = result
         bakedOrder.append(key)
-        while bakedOrder.count > 40 {
+        while bakedOrder.count > 60 {
             let old = bakedOrder.removeFirst()
             baked[old] = nil
         }

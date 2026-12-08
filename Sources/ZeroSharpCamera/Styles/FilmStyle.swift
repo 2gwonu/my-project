@@ -77,7 +77,7 @@ struct FilmStyle: Identifiable, Hashable {
     var note: String? = nil
     /// 通俗中文名（来自 FilmStyleDefaults），例如“温暖人像”。导入的 LUT 没有，直接显示文件名。
     var nickname: String? = nil
-    /// 非空表示这是“原生版”：胶片曲线直接作用在 RAW 的场景线性数据上（见 NativeFilm）
+    /// 原生算法的参数（见 NativeFilm）。非空且设置里打开了“原生算法”时，这个风格走原生算法。
     var native: NativeFilm? = nil
 
     /// 界面上的主标题：有中文名用中文名，否则用文件名
@@ -96,12 +96,12 @@ struct FilmStyle: Identifiable, Hashable {
                                     source: .none, defaults: FilmStyleDefaults.original)
 }
 
-/// “原生版”胶片风格的参数。
+/// 胶片风格“原生算法”的参数。
 ///
 /// 普通风格：RAW → 本 App 的数码色调曲线（已经把 RAW 压成一张 sRGB 照片）→ 再套 LUT。
 /// LUT 原本就是为“一张已经渲染好的照片”设计的，所以高光里传感器还有的层次，在套 LUT 之前就被数码曲线压掉了。
 ///
-/// 原生版（专业胶片模拟软件的做法）：RAW 的场景线性数据先按“档数”做对数编码，
+/// 原生算法（专业胶片模拟软件的做法）：RAW 的场景线性数据先按“档数”做对数编码，
 /// 一张专门烘焙的 3D LUT 一次性完成“胶片影调曲线 + 胶片颜色”：
 /// - 影调：中灰及以下与普通版完全一致（数码曲线 + 原 LUT 的灰阶），
 ///   中灰 +0.5 档以上换成胶片的肩部：在 latitude 档范围内平滑滚降到白（负片宽容度大、反转片小），C1 连续，没有折点；
@@ -118,12 +118,33 @@ struct NativeFilm: Hashable {
     static let logLo: Float = -10
     static let logHi: Float = 6.5
 
-    /// 目前只做两个代表：负片 Portra 400、反转片 Velvia 50。其余风格不变。
-    static func preset(forFileName name: String) -> NativeFilm? {
+    /// 每款胶片的宽容度（高光还能保留几档）和高光去饱和程度。
+    /// 依据是各类胶片公认的特性：彩色负片过曝宽容度大（3–5 档），反转片小（约 1.5–2.5 档），
+    /// 黑白负片介于两者之间。具体数值是按这些特性估的，不是实测胶片得来的。
+    /// 数码直出（老 iPhone）本来就是模仿数码相机的直出，不用胶片肩部；导入的 LUT 不知道是什么，保持原样。
+    static func preset(forFileName name: String, category: StyleCategory) -> NativeFilm? {
         let n = " " + FilmStyleDefaults.normalize(name) + " "
-        if n.contains(" portra 400 ") { return NativeFilm(latitude: 4.5, pathToWhite: 0.55) }
-        if n.contains(" velvia 50 ") { return NativeFilm(latitude: 2.0, pathToWhite: 0.15) }
-        return nil
+        func has(_ k: String) -> Bool { n.contains(" " + k + " ") }
+        switch category {
+        case .negative:
+            if has("portra 160") || has("portra 400") { return NativeFilm(latitude: 4.5, pathToWhite: 0.55) }
+            if has("portra 800") { return NativeFilm(latitude: 4.0, pathToWhite: 0.50) }
+            if has("400h") { return NativeFilm(latitude: 4.5, pathToWhite: 0.60) }   // 高光发淡、偏粉彩
+            if has("ektar") { return NativeFilm(latitude: 3.5, pathToWhite: 0.40) }  // 反差和饱和度都高的负片
+            if has("reala") { return NativeFilm(latitude: 4.0, pathToWhite: 0.50) }
+            return NativeFilm(latitude: 3.5, pathToWhite: 0.45)                      // Superia、Vista、Gold 等日常负片
+        case .slide:
+            if has("velvia") { return NativeFilm(latitude: 2.0, pathToWhite: 0.15) }
+            if has("ektachrome") || has("kodachrome") { return NativeFilm(latitude: 2.0, pathToWhite: 0.20) }
+            if has("astia") { return NativeFilm(latitude: 2.5, pathToWhite: 0.30) }  // 柔和的反转片
+            return NativeFilm(latitude: 2.5, pathToWhite: 0.25)                      // Provia 等
+        case .blackWhite:
+            if has("acros") { return NativeFilm(latitude: 3.0, pathToWhite: 0.5) }
+            if has("hp5") { return NativeFilm(latitude: 4.0, pathToWhite: 0.5) }
+            return NativeFilm(latitude: 3.5, pathToWhite: 0.5)                       // Tri-X 等
+        case .original, .digital, .imported:
+            return nil
+        }
     }
 }
 
