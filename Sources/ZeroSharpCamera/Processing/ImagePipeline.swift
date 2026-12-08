@@ -246,6 +246,14 @@ final class ImagePipeline {
 
     // MARK: - 工具
 
+    /// 把一张已经渲染好的普通照片（显示参考）按取景框同样的参考曲线反推成近似场景线性数据（风格样张用）
+    static func unrenderDisplay(_ img: CIImage) -> CIImage {
+        let ref = ToneCurve.previewReference
+        guard let k = KernelLibrary.kernels,
+              let s = k.unrender.apply(extent: img.extent, arguments: [img, ref.c, ref.S, ref.G]) else { return img }
+        return s
+    }
+
     /// 色温：在线性空间对 R/B 做相反的增益，再按亮度归一（中灰亮度不变）
     /// 色温滑块（-1 冷 … 1 暖）与自动白平衡校正合成一组全局增益，亮度不变
     static func whiteBalanceGains(_ t: Float, auto: SIMD3<Float> = SIMD3<Float>(1, 1, 1)) -> CIVector {

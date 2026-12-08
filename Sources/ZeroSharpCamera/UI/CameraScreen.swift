@@ -64,8 +64,8 @@ struct CameraScreen: View {
             model.viewerOpen = open
             if open { motion.stop() } else { motion.start() }
         }
-        // 风格缩略图只在抽屉打开时渲染
-        .onChange(of: showStyles) { _, open in model.thumbnailsWanted = open }
+        // 风格样张只在抽屉打开时渲染（打开那一刻定格一次，不实时刷新）
+        .onChange(of: showStyles) { _, open in model.setDrawerOpen(open) }
     }
 
     // MARK: - 主界面

@@ -26,7 +26,7 @@ final class CameraViewModel: ObservableObject {
     private var pendingLens: LensKind?
 
     // MARK: 省电：看不见的东西不算
-    /// 风格抽屉打开（才渲染风格缩略图）
+    /// 要不要从取景画面抓一帧给风格抽屉（抓到一帧就自动关掉）
     var thumbnailsWanted = false { didSet { if thumbnailsWanted != oldValue { pushPreviewState() } } }
     /// 取景框被设置页挡住（暂停取景处理）
     var previewPaused = false { didSet { if previewPaused != oldValue { pushPreviewState() } } }
@@ -58,6 +58,28 @@ final class CameraViewModel: ObservableObject {
         }
     }
     @Published var styleThumbnails: [String: CGImage] = [:]
+
+    // MARK: 风格抽屉的样张
+    enum StyleSampleMode: String { case viewfinder, reference }
+    /// 取景：打开抽屉那一刻的取景画面（定格，不实时刷新）；样张：用户自选的一张照片
+    @Published var sampleMode: StyleSampleMode =
+        StyleSampleMode(rawValue: UserDefaults.standard.string(forKey: "styleSampleMode") ?? "") ?? .viewfinder {
+        didSet {
+            guard sampleMode != oldValue else { return }
+            UserDefaults.standard.set(sampleMode.rawValue, forKey: "styleSampleMode")
+            refreshStyleSamples(newSnapshot: true)
+        }
+    }
+    /// 样张大图：当前风格 / 原片（按住对比）
+    @Published private(set) var referenceLarge: CGImage?
+    @Published private(set) var referenceOriginalLarge: CGImage?
+    @Published private(set) var hasReference = StyleReference.exists
+    @Published private(set) var loadingReference = false
+    private var drawerOpen = false
+    private var viewfinderSample: (image: CIImage, frame: FrameParameters)?
+    private var referenceSample: StyleReference.Sources?
+    private var sampleRenderScheduled = false
+    private lazy var sampleContext = GPU.makeContext()
     @Published var lastThumbnail: UIImage?
     @Published var processingCount = 0
     @Published var toast: String?
@@ -338,7 +360,7 @@ final class CameraViewModel: ObservableObject {
         }
         camera.preview.onThumbnailSource = { [weak self] image, frame in
             Task { @MainActor [weak self] in
-                self?.renderThumbnails(source: image, frame: frame)
+                self?.receiveViewfinderSample(image, frame)
             }
         }
     }
@@ -461,6 +483,7 @@ final class CameraViewModel: ObservableObject {
 
     func pushPreviewState() {
         updateFilmHeadroom()
+        if drawerOpen { scheduleSampleRender() }
         let state = PreviewState(
             look: look(for: selectedStyle, adjustments: adjustments),
             biasEV: exposureBias,
@@ -480,14 +503,134 @@ final class CameraViewModel: ObservableObject {
         camera.preview.update(state)
     }
 
-    private func renderThumbnails(source: CIImage, frame: FrameParameters) {
-        var looks: [(String, LookParameters)] = []
-        for style in styles {
-            looks.append((style.id, look(for: style, adjustments: adjustmentStore.adjustments(for: style))))
+    // MARK: - 风格抽屉的样张
+
+    func setDrawerOpen(_ open: Bool) {
+        drawerOpen = open
+        if open {
+            refreshStyleSamples(newSnapshot: true)
+        } else {
+            thumbnailsWanted = false
         }
-        thumbnailRenderer.render(source: source, frame: frame, looks: looks) { result in
+    }
+
+    /// newSnapshot：取景模式下重新定格一帧
+    func refreshStyleSamples(newSnapshot: Bool = false) {
+        guard drawerOpen else { return }
+        switch sampleMode {
+        case .viewfinder:
+            if newSnapshot || viewfinderSample == nil {
+                thumbnailsWanted = true
+            } else {
+                scheduleSampleRender()
+            }
+        case .reference:
+            thumbnailsWanted = false
+            if referenceSample == nil && hasReference {
+                loadReference()
+            } else {
+                scheduleSampleRender()
+            }
+        }
+    }
+
+    private func receiveViewfinderSample(_ image: CIImage, _ frame: FrameParameters) {
+        guard thumbnailsWanted else { return }
+        thumbnailsWanted = false      // 定格：只要这一帧
+        viewfinderSample = (image, frame)
+        scheduleSampleRender()
+    }
+
+    /// 合并短时间内的多次请求（拖滑块时不会每一下都重渲染）
+    private func scheduleSampleRender() {
+        guard drawerOpen, !sampleRenderScheduled else { return }
+        sampleRenderScheduled = true
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 120_000_000)
+            guard let self else { return }
+            self.sampleRenderScheduled = false
+            self.renderStyleSamples()
+        }
+    }
+
+    private func renderStyleSamples() {
+        guard drawerOpen else { return }
+        let mode = sampleMode
+        let source: (image: CIImage, frame: FrameParameters)?
+        switch mode {
+        case .viewfinder: source = viewfinderSample
+        case .reference: source = referenceSample.map { (image: $0.small, frame: $0.frame) }
+        }
+        guard let source else { return }
+        var jobs: [ThumbnailRenderer.Job] = styles.map { style in
+            ThumbnailRenderer.Job(key: style.id, source: source.image, frame: source.frame,
+                                  look: look(for: style, adjustments: adjustmentStore.adjustments(for: style)))
+        }
+        if mode == .reference, let ref = referenceSample {
+            var withGrain = ref.frame
+            withGrain.grainEnabled = true
+            jobs.append(ThumbnailRenderer.Job(key: "big:selected", source: ref.large, frame: withGrain,
+                                              look: look(for: selectedStyle, adjustments: adjustments)))
+            jobs.append(ThumbnailRenderer.Job(key: "big:original", source: ref.large, frame: ref.frame,
+                                              look: look(for: .original, adjustments: FilmStyleDefaults.original)))
+        }
+        thumbnailRenderer.render(jobs) { result in
             Task { @MainActor [weak self] in
-                self?.styleThumbnails = result
+                guard let self, self.sampleMode == mode else { return }
+                var thumbs = result
+                let selected = thumbs.removeValue(forKey: "big:selected")
+                let original = thumbs.removeValue(forKey: "big:original")
+                self.styleThumbnails = thumbs
+                if mode == .reference {
+                    self.referenceLarge = selected
+                    self.referenceOriginalLarge = original
+                }
+            }
+        }
+    }
+
+    private func loadReference() {
+        guard !loadingReference else { return }
+        loadingReference = true
+        let ctx = sampleContext
+        Task.detached(priority: .userInitiated) {
+            let sources = StyleReference.loadSources(context: ctx)
+            await MainActor.run {
+                self.loadingReference = false
+                self.referenceSample = sources
+                self.hasReference = sources != nil
+                self.scheduleSampleRender()
+            }
+        }
+    }
+
+    /// 从相册选了一张样张
+    func setReference(data: Data) {
+        loadingReference = true
+        let ctx = sampleContext
+        Task.detached(priority: .userInitiated) {
+            var sources: StyleReference.Sources?
+            do {
+                try StyleReference.save(data)
+                sources = StyleReference.loadSources(context: ctx)
+            } catch {
+                sources = nil
+            }
+            await MainActor.run {
+                self.loadingReference = false
+                guard let sources else {
+                    self.showToast("无法读取这张照片")
+                    return
+                }
+                self.referenceSample = sources
+                self.hasReference = true
+                self.referenceLarge = nil
+                self.referenceOriginalLarge = nil
+                if self.sampleMode != .reference {
+                    self.sampleMode = .reference
+                } else {
+                    self.scheduleSampleRender()
+                }
             }
         }
     }

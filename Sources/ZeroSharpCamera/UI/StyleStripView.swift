@@ -1,7 +1,11 @@
+import PhotosUI
 import SwiftUI
 import UIKit
 
-/// 从底部滑出的“风格抽屉”：分类筛选 + 横向风格卡片（每张卡片是实时小预览）+ 颗粒快捷调节。
+/// 从底部滑出的“风格抽屉”：样张来源（取景定格 / 自选样张）+ 分类筛选 + 横向风格卡片 + 颗粒快捷调节。
+/// - 取景：打开抽屉那一刻的取景画面定格下来，每张卡片是这个画面套上该风格（不实时刷新，可点 ↻ 重新定格）；
+/// - 样张：从相册选一张照片（最好有人、天空、绿植、白色的东西），所有风格都在它上面对比；
+///   上方大图是当前风格，按住看原片。
 /// 点卡片切换风格；再点一次已选中的卡片，或点右上角“调节”，打开完整调节面板。
 /// 往下拖顶部把手、点 ✕、或再点一次下方的风格按钮都能收起。
 struct StyleDrawer: View {
@@ -11,6 +15,8 @@ struct StyleDrawer: View {
 
     /// nil = 全部
     @State private var filter: StyleCategory?
+    @State private var pickerItem: PhotosPickerItem?
+    @State private var showOriginal = false
     @GestureState private var dragOffset: CGFloat = 0
 
     private var categories: [StyleCategory] {
@@ -26,6 +32,10 @@ struct StyleDrawer: View {
     var body: some View {
         VStack(spacing: 12) {
             header
+            sampleSourceRow
+            if model.sampleMode == .reference {
+                referencePanel
+            }
             if categories.count > 1 {
                 categoryChips
             }
@@ -83,6 +93,98 @@ struct StyleDrawer: View {
                     if value.translation.height > 70 { isOpen = false }
                 }
         )
+    }
+
+    // MARK: - 样张来源
+
+    private var sampleSourceRow: some View {
+        HStack(spacing: 10) {
+            Picker("样张", selection: $model.sampleMode) {
+                Text("取景画面").tag(CameraViewModel.StyleSampleMode.viewfinder)
+                Text("我的样张").tag(CameraViewModel.StyleSampleMode.reference)
+            }
+            .pickerStyle(.segmented)
+            .frame(maxWidth: 220)
+            Spacer()
+            if model.sampleMode == .viewfinder {
+                Button {
+                    model.refreshStyleSamples(newSnapshot: true)
+                } label: {
+                    Label("重新定格", systemImage: "arrow.clockwise")
+                        .font(.footnote.weight(.medium))
+                }
+            } else if model.hasReference {
+                PhotosPicker(selection: $pickerItem, matching: .images) {
+                    Label("换一张", systemImage: "photo")
+                        .font(.footnote.weight(.medium))
+                }
+            }
+        }
+        .foregroundStyle(.white)
+        .padding(.horizontal, 18)
+        .onChange(of: pickerItem) { _, item in
+            guard let item else { return }
+            Task {
+                if let data = try? await item.loadTransferable(type: Data.self) {
+                    model.setReference(data: data)
+                }
+                pickerItem = nil
+            }
+        }
+    }
+
+    /// 样张大图：当前风格；按住看原片
+    private var referencePanel: some View {
+        Group {
+            if model.hasReference {
+                ZStack(alignment: .bottomLeading) {
+                    Color.black.opacity(0.25)
+                    if let img = showOriginal ? model.referenceOriginalLarge : model.referenceLarge {
+                        Image(decorative: img, scale: 1)
+                            .resizable()
+                            .aspectRatio(contentMode: .fit)
+                    } else {
+                        ProgressView().tint(.white).frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                    Text(showOriginal ? "原片" : "按住看原片")
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(.black.opacity(0.5), in: Capsule())
+                        .foregroundStyle(showOriginal ? Color.yellow : Color.white)
+                        .padding(8)
+                }
+                .frame(height: 230)
+                .frame(maxWidth: .infinity)
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { _ in if !showOriginal { showOriginal = true } }
+                        .onEnded { _ in showOriginal = false }
+                )
+            } else {
+                PhotosPicker(selection: $pickerItem, matching: .images) {
+                    VStack(spacing: 8) {
+                        if model.loadingReference {
+                            ProgressView().tint(.white)
+                        } else {
+                            Image(systemName: "photo.badge.plus").font(.system(size: 28, weight: .light))
+                        }
+                        Text("从相册选一张照片当样张").font(.subheadline.weight(.medium))
+                        Text("最好同时有人、天空、绿植和白色的东西。\n所有风格都在这张照片上渲染，方便对比。")
+                            .font(.caption)
+                            .multilineTextAlignment(.center)
+                            .foregroundStyle(.white.opacity(0.6))
+                    }
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 150)
+                    .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+                }
+                .foregroundStyle(.white)
+            }
+        }
+        .padding(.horizontal, 18)
     }
 
     // MARK: - 分类

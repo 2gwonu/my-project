@@ -294,34 +294,55 @@ final class PreviewProcessor {
     }
 }
 
-/// 风格列表小预览渲染（独立队列、独立的处理链实例）
+/// 风格抽屉的样张渲染（独立队列、独立的处理链实例）。
+/// 忙的时候新请求不会丢：只保留最新的一个，当前这批渲染完马上接着渲染它。
 final class ThumbnailRenderer {
-    private let queue = DispatchQueue(label: "zs.thumbnails", qos: .utility)
+    struct Job {
+        let key: String
+        let source: CIImage
+        let frame: FrameParameters
+        let look: LookParameters
+    }
+
+    private let queue = DispatchQueue(label: "zs.thumbnails", qos: .userInitiated)
     private let context = GPU.makeContext()
     private let pipeline = ImagePipeline()
     private let lock = NSLock()
     private var busy = false
+    private var pending: (jobs: [Job], completion: @Sendable ([String: CGImage]) -> Void)?
 
-    func render(source: CIImage, frame: FrameParameters, looks: [(String, LookParameters)],
-                completion: @escaping @Sendable ([String: CGImage]) -> Void) {
+    func render(_ jobs: [Job], completion: @escaping @Sendable ([String: CGImage]) -> Void) {
         lock.lock()
-        if busy { lock.unlock(); return }
+        if busy {
+            pending = (jobs, completion)
+            lock.unlock()
+            return
+        }
         busy = true
         lock.unlock()
+        run(jobs, completion)
+    }
 
+    private func run(_ jobs: [Job], _ completion: @escaping @Sendable ([String: CGImage]) -> Void) {
         queue.async { [self] in
             var result: [String: CGImage] = [:]
-            for (id, look) in looks {
-                let out = pipeline.process(scene: source, look: look, frame: frame)
+            for job in jobs {
+                let out = pipeline.process(scene: job.source, look: job.look, frame: job.frame)
                 if let cg = context.createCGImage(out.image, from: out.image.extent,
                                                   format: .RGBA8, colorSpace: ColorSpaces.sRGB) {
-                    result[id] = cg
+                    result[job.key] = cg
                 }
             }
-            lock.lock()
-            busy = false
-            lock.unlock()
             completion(result)
+            lock.lock()
+            if let next = pending {
+                pending = nil
+                lock.unlock()
+                run(next.jobs, next.completion)
+            } else {
+                busy = false
+                lock.unlock()
+            }
         }
     }
 }
