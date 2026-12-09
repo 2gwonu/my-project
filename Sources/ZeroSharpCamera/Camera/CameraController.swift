@@ -749,12 +749,20 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
                 .max(by: { CMTimeCompare($0, $1) < 0 }), CMTimeCompare(d, longest) > 0 {
                 d = longest
             }
-            device.activeVideoMaxFrameDuration = d
+            Self.setMaxFrameDuration(device, d)
         } else if fps < 30 {
-            device.activeVideoMaxFrameDuration = CMTime(value: 1, timescale: fps)
+            Self.setMaxFrameDuration(device, CMTime(value: 1, timescale: fps))
+        } else if device.activeFormat.videoSupportedFrameRateRanges.contains(where: { $0.minFrameRate <= 15 }) {
+            Self.setMaxFrameDuration(device, CMTime(value: 1, timescale: 15))
         } else {
             device.activeVideoMaxFrameDuration = .invalid
-            Self.capSlowestFrameRate(device)
+        }
+    }
+
+    /// 只在值真的变化时才设置：每次设置帧率范围，相机都可能重新配置一次（换镜头时会多卡一下）
+    private static func setMaxFrameDuration(_ device: AVCaptureDevice, _ d: CMTime) {
+        if CMTimeCompare(device.activeVideoMaxFrameDuration, d) != 0 {
+            device.activeVideoMaxFrameDuration = d
         }
     }
 
