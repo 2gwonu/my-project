@@ -45,7 +45,7 @@ struct FrameParameters {
 ///
 /// 原理：光越暗，每个像素收到的光子越少，随机起伏（噪声）占比越大；颜色是红绿蓝三种像素对比算出来的，
 /// 三者各自乱跳，算出的颜色就成了红绿紫的彩色斑点。人眼对颜色细节远不如对明暗细节敏感（JPEG 本来就把颜色存成一半分辨率），
-/// 所以只把颜色在小范围里平均（亮度一点不动，不涂抹细节、不锐化），并在很暗、颜色几乎全是噪声的地方把颜色淡掉。
+/// 所以只把颜色在小范围里平均（在线性光里算；亮度一点不动，不涂抹细节、不锐化），并在很暗、颜色几乎全是噪声的地方把颜色淡掉。
 /// 取景视频系统已经叠帧降过噪、很暗处本来就不显示颜色，所以颜色淡出两边都做（保持一致），颜色模糊只给 RAW 成片。
 enum LowLight {
     /// 从这个 ISO 开始，每多一档 ISO，画面就暗一档（相当于给感光度设了上限：暗场景拍出来就是暗的，噪声也不被放大）。
@@ -74,10 +74,10 @@ enum LowLight {
         return s < 0.001 ? 0 : 8 * s * Float(longSide) / 4032
     }
 
-    /// 颜色淡出的亮度范围（曝光增益之后场景线性的 Oklab L；中灰 0.18 ≈ 0.56）：
-    /// 0.10（中灰下约 7.5 档）以下完全无色，0.25（中灰下约 3.6 档）以上不动
-    static let fadeLo: Float = 0.10
-    static let fadeHi: Float = 0.25
+    /// 颜色淡出的亮度范围（曝光增益之后场景线性的亮度 Y；中灰 = 0.18）：
+    /// 0.001（中灰下约 7.5 档）以下完全无色，0.0156（中灰下约 3.5 档）以上不动
+    static let fadeLo: Float = 0.001
+    static let fadeHi: Float = 0.0156
 }
 
 struct PipelineOutput {
@@ -91,7 +91,8 @@ struct PipelineOutput {
 ///
 /// 顺序（全部在 RGBAh 半浮点、线性 Display P3 工作空间中进行）：
 ///  1. 场景线性：色温增益 × 全局曝光 × 光学暗角             （zsSceneGrade）
-///  1.5 高 ISO 暗光：去彩色噪点 + 很暗处颜色淡出，亮度不动     （zsToOklab / zsChromaMerge，见 LowLight）
+///  1.5 高 ISO 暗光：去彩色噪点 + 很暗处颜色淡出，亮度不动     （zsChromaMerge，见 LowLight）
+///  4.5 高 ISO：套完风格后再去一次彩色噪点（LUT 会把暗处的明暗噪点变成颜色），只给 RAW 成片
 ///  2. 光晕：平滑阈值提取高光 → 三级高斯模糊 → 红橙色叠加      （zsHalationMask / zsHalationAdd）
 ///  3. 全局色调：log 空间 S 曲线 + 柔和高光滚降 + 饱和度 + 色域映射（zsTone）
 ///  4. 胶片 LUT：先平滑映射进 sRGB 色域 → 转 sRGB 编码 → CIColorCube（浮点数据）→ 转回线性
@@ -148,14 +149,7 @@ final class ImagePipeline {
 
         // 1.5 暗光：去彩色噪点、很暗处颜色淡出（只换颜色，亮度不动；见 LowLight）
         if frame.chromaNRSigma > 0.01 || frame.darkChromaFade > 0.001 {
-            let lab = k.toOklab.apply(extent: extent, arguments: [img]) ?? img
-            let useBlur = frame.chromaNRSigma > 0.01
-            let blurred = useBlur
-                ? lab.clampedToExtent().applyingGaussianBlur(sigma: Double(frame.chromaNRSigma)).cropped(to: extent)
-                : lab
-            img = k.chromaMerge.apply(extent: extent,
-                                      arguments: [img, blurred, Float(useBlur ? 1 : 0), frame.darkChromaFade,
-                                                  LowLight.fadeLo, LowLight.fadeHi]) ?? img
+            img = cleanChroma(img, sigma: frame.chromaNRSigma, fade: frame.darkChromaFade, kernels: k, extent: extent)
         }
 
         // 2. 光晕
@@ -180,6 +174,13 @@ final class ImagePipeline {
             if let lut = look.lut {
                 img = applyLUT(img, lut: lut, kernels: k, extent: extent)
             }
+        }
+        // 4.5 高 ISO：套完风格后再去一次彩色噪点（只给 RAW 成片）。
+        // 胶片 LUT 的颜色随明暗变（暗部偏某种色调），暗处的明暗噪点经过 LUT 就变成了彩色噪点
+        // （实测 17 个 LUT：纯灰只带明暗噪点，过 Velvia / Kodachrome / Superia 后彩点 0.03–0.04，黑白 LUT 为 0）。
+        // 只把颜色在小范围平均：风格本身的色调（平均颜色）保留，乱跳的颜色去掉；不淡出（不动风格的暗部色调）
+        if frame.chromaNRSigma > 0.01 && (look.lut != nil) {
+            img = cleanChroma(img, sigma: frame.chromaNRSigma, fade: 0, kernels: k, extent: extent)
         }
         let statsImage = img
 
@@ -235,6 +236,17 @@ final class ImagePipeline {
         }
 
         return PipelineOutput(image: img.cropped(to: extent), statsImage: statsImage.cropped(to: extent))
+    }
+
+    /// 只换颜色、亮度不动：在线性光里用附近的平均颜色、自己的亮度（sigma > 0 时），很暗处颜色按 fade 淡出。见 LowLight
+    private func cleanChroma(_ img: CIImage, sigma: Float, fade: Float, kernels k: ZSKernels, extent: CGRect) -> CIImage {
+        let useBlur = sigma > 0.01
+        let blurred = useBlur
+            ? img.clampedToExtent().applyingGaussianBlur(sigma: Double(sigma)).cropped(to: extent)
+            : img
+        return k.chromaMerge.apply(extent: extent,
+                                   arguments: [img, blurred, Float(useBlur ? 1 : 0), fade,
+                                               LowLight.fadeLo, LowLight.fadeHi]) ?? img
     }
 
     // MARK: - 光晕

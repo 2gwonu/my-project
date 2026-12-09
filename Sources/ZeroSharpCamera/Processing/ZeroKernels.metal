@@ -32,30 +32,6 @@ inline float3 sRGBToP3(float3 c) {
                   0.0170826f * c.r + 0.0723974f * c.g + 0.9105199f * c.b);
 }
 
-// ---------- Oklab（输入为线性 Display P3） ----------
-
-inline float signedCbrt(float x) { return x < 0.0f ? -pow(-x, 1.0f / 3.0f) : pow(x, 1.0f / 3.0f); }
-
-inline float3 oklabFromP3(float3 c) {
-    float l = 0.4813798376f * c.r + 0.4621183866f * c.g + 0.0565017758f * c.b;
-    float m = 0.2288319142f * c.r + 0.6532168435f * c.g + 0.1179512422f * c.b;
-    float s = 0.0839457165f * c.r + 0.2241653082f * c.g + 0.6918889753f * c.b;
-    l = signedCbrt(l); m = signedCbrt(m); s = signedCbrt(s);
-    return float3(0.2104542553f * l + 0.7936177850f * m - 0.0040720468f * s,
-                  1.9779984951f * l - 2.4285922050f * m + 0.4505937099f * s,
-                  0.0259040371f * l + 0.7827717662f * m - 0.8086757660f * s);
-}
-
-inline float3 p3FromOklab(float3 o) {
-    float l = o.x + 0.3963377774f * o.y + 0.2158037573f * o.z;
-    float m = o.x - 0.1055613458f * o.y - 0.0638541728f * o.z;
-    float s = o.x - 0.0894841775f * o.y - 1.2914855480f * o.z;
-    l = l * l * l; m = m * m * m; s = s * s * s;
-    return float3( 3.1277689383f * l - 2.2571357420f * m + 0.1293668035f * s,
-                  -1.0910088660f * l + 2.4133315575f * m - 0.3223226912f * s,
-                  -0.0260106265f * l - 0.5080415326f * m + 1.5340521591f * s);
-}
-
 // ---------- 平滑压缩函数（C1 连续，没有折点） ----------
 
 // x <= knee 时原样输出；x > knee 时用 tanh 平滑压向 1（渐近，不会硬切）。
@@ -191,23 +167,23 @@ float4 zsUnrender(sample_t s, float c, float S, float G) {
     return float4(zs::sRGBToP3(o), s.a);
 }
 
-// 暗光彩色噪点第一步：线性 P3 → Oklab（L, a, b 放进 RGB 三个通道），之后对它做高斯模糊
-float4 zsToOklab(sample_t s) {
-    return float4(zs::oklabFromP3(s.rgb), s.a);
-}
-
-// 暗光彩色噪点第二步：亮度 L 一点不动，只换颜色。
-//  · useBlur > 0.5：颜色取模糊后的“色度 / 亮度”比例再乘回这个像素自己的亮度
-//    （a = L × 模糊(a) / 模糊(L)），暗像素挨着亮的彩色物体时只借到同样的色相和纯度，不会多出一圈浓色边；
-//  · fade：很暗的地方颜色平滑淡出（那里的颜色几乎全是噪声），L 在 lo 以下完全无色、hi 以上不动。
-float4 zsChromaMerge(sample_t s, sample_t blurred, float useBlur, float fade, float lo, float hi) {
-    float3 o = zs::oklabFromP3(s.rgb);
-    float2 ab = o.yz;
+// 暗光去彩色噪点：亮度 Y 一点不动，只换颜色。全部在线性光里算（不能在 Oklab 这类开立方的空间里平均：
+// 噪声大时，三个通道噪声大小不同，开立方后再平均会系统地偏色——模拟里中性灰的暗部会变成黄绿色，实测照片也是）。
+//  · useBlur > 0.5：颜色 = 模糊后的 RGB × (这个像素的 Y / 模糊后的 Y)，即用附近的平均颜色（色度）、自己的亮度；
+//  · fade：很暗的地方颜色平滑淡出成同亮度的灰（那里的颜色几乎全是噪声）。按模糊后的亮度判断（有模糊时）：
+//    逐像素的亮度本身带噪声，用它判断会让亮的噪点留色、暗的噪点去色，反而造出彩点。yLo 以下完全无色、yHi 以上不动。
+float4 zsChromaMerge(sample_t s, sample_t blurred, float useBlur, float fade, float yLo, float yHi) {
+    float3 l = zs::lumaP3();
+    float Y = dot(s.rgb, l);
+    float3 rgb = s.rgb;
+    float Yf = Y;
     if (useBlur > 0.5f) {
-        ab = o.x * blurred.yz / max(blurred.x, 1e-4f);
+        float bY = dot(blurred.rgb, l);
+        rgb = blurred.rgb * (Y / max(bY, 1e-5f));
+        Yf = bY;
     }
-    float w = mix(1.0f, smoothstep(lo, hi, o.x), clamp(fade, 0.0f, 1.0f));
-    return float4(zs::p3FromOklab(float3(o.x, ab * w)), s.a);
+    float w = mix(1.0f, smoothstep(yLo, yHi, Yf), clamp(fade, 0.0f, 1.0f));
+    return float4(float3(Y) + (rgb - float3(Y)) * w, s.a);
 }
 
 // 场景线性阶段：色温增益 × 全局曝光增益 × 光学暗角。
