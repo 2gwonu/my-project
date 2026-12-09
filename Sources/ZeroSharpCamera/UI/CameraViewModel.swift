@@ -38,6 +38,8 @@ final class CameraViewModel: ObservableObject {
         }
     }
     @Published var lensSwitching = false
+    /// 上次换镜头耗时（毫秒）：相机重新配置完成、新镜头第一帧画面到达。设置页里显示，便于排查卡顿
+    @Published var lastLensTiming: (config: Int, firstFrame: Int)?
     @Published var biasRange: ClosedRange<Float> = -2...2
     @Published var exposureBias: Float = 0 {
         didSet {
@@ -362,6 +364,11 @@ final class CameraViewModel: ObservableObject {
                     self.requestLens(self.bestLens(for: self.zoom))
                 }
                 self.pushPreviewState()
+            }
+        }
+        camera.onLensTiming = { [weak self] config, frame in
+            Task { @MainActor [weak self] in
+                self?.lastLensTiming = (config, frame)
             }
         }
         camera.onError = { [weak self] message in

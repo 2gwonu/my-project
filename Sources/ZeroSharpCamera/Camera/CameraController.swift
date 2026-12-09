@@ -2,6 +2,7 @@ import AVFoundation
 import CoreImage
 import Foundation
 import ImageIO
+import QuartzCore
 
 /// 相机会话：镜头探测、格式选择、关闭系统 HDR / 局部色调映射 / 防抖、Bayer RAW 拍摄、对焦测光。
 /// 所有 AVCaptureSession 操作都在 sessionQueue 上串行执行。
@@ -42,6 +43,11 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     private var deviceObservations: [NSKeyValueObservation] = []
     private var pressureLevel: AVCaptureDevice.SystemPressureState.Level = .nominal
     private let wbReportLock = NSLock()
+    /// 换镜头计时（sessionQueue 写、videoQueue 读，用锁保护）
+    private let switchTimingLock = NSLock()
+    private var switchStartedAt: CFTimeInterval?
+    private var switchConfigMS = 0
+    private weak var switchTarget: AVCaptureDevice?
     /// 高光优先测光（只在 sessionQueue 访问）
     private let highlightGuard = HighlightGuard()
     private var highlightProtect = false
@@ -70,6 +76,8 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
 
     var onReady: (@Sendable ([LensOption], ClosedRange<Float>, LensKind) -> Void)?
     var onLensChanged: (@Sendable (LensKind, Bool, ClosedRange<Float>) -> Void)?
+    /// 换镜头耗时（毫秒）：相机重新配置用时、从点按到新镜头第一帧画面的用时
+    var onLensTiming: (@Sendable (Int, Int) -> Void)?
     var onError: (@Sendable (String) -> Void)?
     var onShutter: (@Sendable () -> Void)?
     var onRAW: (@Sendable (Result<CapturedRAW, Error>) -> Void)?
@@ -221,9 +229,9 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         session.automaticallyConfiguresCaptureDeviceForWideColor = false
         if session.canSetSessionPreset(.photo) { session.sessionPreset = .photo }
 
-        // 允许“最高画质”优先级：4800 万 ProRAW 需要它（Apple 开发者论坛的实测结论）。
-        // 单帧 Bayer RAW 拍摄时每张照片仍然用 .speed，不受影响。
-        photoOutput.maxPhotoQualityPrioritization = .quality
+        // 拍照管线的“最高画质优先级”：只有 4800 万 ProRAW 需要 .quality（Apple 开发者论坛的实测结论）。
+        // 单帧 Bayer RAW 每张都用 .speed，用不到多帧合成，管线按 .speed 配置就够了，见 applyPipelineWeight。
+        photoOutput.maxPhotoQualityPrioritization = proRAWPreferred ? .quality : .speed
 
         guard session.canAddOutput(photoOutput) else {
             session.commitConfiguration()
@@ -339,6 +347,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
                 device.unlockForConfiguration()
             } catch {}
             configureLocked(device)
+            applyPipelineWeight()
             session.commitConfiguration()
             if refreshRAWFormat() {
                 finishAttach(device)
@@ -358,6 +367,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         session.addInput(input)
         deviceInput = input
         if session.canSetSessionPreset(.photo) { session.sessionPreset = .photo }
+        applyPipelineWeight()
         session.commitConfiguration()
 
         var ok = false
@@ -384,6 +394,21 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
 
         if ok { finishAttach(device) }
         return ok
+    }
+
+    /// 拍照管线按实际要拍的东西配置，越轻换镜头时重新配置越快（必须在 begin/commitConfiguration 之内调用）。
+    /// - 最高画质优先级：只有 ProRAW 需要 .quality；Bayer RAW 只拍单帧（.speed），.quality 会让系统为
+    ///   多帧合成多准备一套缓冲区，每次换镜头都要重新分配。
+    /// - 零快门延迟（iOS 17 起系统默认打开）：系统一直缓存一圈全尺寸画面，按快门时从里面取帧，同样每次换镜头都要重建。
+    ///   单帧 Bayer RAW 用不上，只在 ProRAW 时保留系统默认。
+    private func applyPipelineWeight() {
+        let q: AVCapturePhotoOutput.QualityPrioritization = proRAWPreferred ? .quality : .speed
+        if photoOutput.maxPhotoQualityPrioritization != q {
+            photoOutput.maxPhotoQualityPrioritization = q
+        }
+        if photoOutput.isZeroShutterLagSupported, photoOutput.isZeroShutterLagEnabled != proRAWPreferred {
+            photoOutput.isZeroShutterLagEnabled = proRAWPreferred
+        }
     }
 
     private func finishAttach(_ device: AVCaptureDevice) {
@@ -544,6 +569,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     // MARK: - 镜头切换
 
     func select(lens: LensKind) {
+        let t0 = CACurrentMediaTime()   // 从点按算起（包括排队等相机队列的时间）
         sessionQueue.async { [self] in
             guard isConfigured else { return }
             let target = lens.physical
@@ -559,7 +585,13 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
                 return
             }
             // 不清空取景画面：切换期间保留最后一帧（界面上加一层模糊），和系统相机一样
+            switchTimingLock.lock(); switchStartedAt = nil; switchTimingLock.unlock()
             if attach(device: device) {
+                switchTimingLock.lock()
+                switchStartedAt = t0
+                switchConfigMS = Int((CACurrentMediaTime() - t0) * 1000)
+                switchTarget = device
+                switchTimingLock.unlock()
                 activeLens = lens
                 preview.resetAutoExposure()
                 onLensChanged?(lens, true, biasRange(device))
@@ -1104,6 +1136,18 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
 
     // MARK: - 取景帧
 
+    private func reportSwitchTimingIfNeeded(_ device: AVCaptureDevice?) {
+        switchTimingLock.lock()
+        guard let t0 = switchStartedAt, let device, device === switchTarget else {
+            switchTimingLock.unlock()
+            return
+        }
+        switchStartedAt = nil
+        let config = switchConfigMS
+        switchTimingLock.unlock()
+        onLensTiming?(config, Int((CACurrentMediaTime() - t0) * 1000))
+    }
+
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer,
                        from connection: AVCaptureConnection) {
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
@@ -1117,6 +1161,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         }
         // 这一帧实际的 ISO 和快门（帧自带的 Exif，和画面严格对应；没有时退回设备当前值）
         let device = (connection.inputPorts.first?.input as? AVCaptureDeviceInput)?.device
+        reportSwitchTimingIfNeeded(device)
         var frameISO: Float = 0, frameTime: Float = 0
         var frameF: Float = device?.lensAperture ?? 0
         if let exif = CMGetAttachment(sampleBuffer, key: kCGImagePropertyExifDictionary,

@@ -159,6 +159,17 @@ struct SettingsView: View {
                     Text("原生算法（专业胶片模拟软件的做法）：胶片的影调曲线直接作用在 RAW 的数据上，高光按每款胶片的宽容度平滑过渡到白——负片宽容度大，亮天空、窗外还有层次；反转片宽容度小，高光更“冲”。传感器快过曝的地方不会出现假色（天空发青、亮肤色发黄）。中灰以下的亮度和颜色与经典算法完全一样。\n\n关闭 = 经典算法：先冲成一张普通照片再套 LUT。\n\n老 iPhone 质感和导入的 LUT 始终用经典算法。")
                 }
 
+                if let t = model.lastLensTiming {
+                    Section {
+                        LabeledContent("相机重新配置", value: "\(t.config) 毫秒")
+                        LabeledContent("新镜头出画面", value: "\(t.firstFrame) 毫秒")
+                    } header: {
+                        Text("上次换镜头耗时")
+                    } footer: {
+                        Text("从点镜头按钮算起。换镜头还卡的话，把这两个数字告诉 Claude，方便定位是哪一步慢。")
+                    }
+                }
+
                 Section("关于") {
                     NavigationLink("画质说明与已知限制") { NotesView() }
                     NavigationLink("致谢") { CreditsView() }
