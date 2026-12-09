@@ -335,7 +335,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             deviceInput = input
             do {
                 try device.lockForConfiguration()
-                device.activeFormat = cached
+                if device.activeFormat != cached { device.activeFormat = cached }
                 device.unlockForConfiguration()
             } catch {}
             configureLocked(device)
@@ -417,29 +417,31 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         defer { device.unlockForConfiguration() }
         let f = device.activeFormat
 
-        if f.supportedColorSpaces.contains(.sRGB) {
+        // 每一项都只在值不同时才设置（每次设置都可能让相机重新配置，换镜头会多卡一下）
+        if f.supportedColorSpaces.contains(.sRGB), device.activeColorSpace != .sRGB {
             device.activeColorSpace = .sRGB   // 不使用 P3 / HLG / Apple Log
         }
         // 必须先关掉“自动调整”，才能手动设置 isVideoHDREnabled，否则会抛异常
-        device.automaticallyAdjustsVideoHDREnabled = false
-        if f.isVideoHDRSupported {
+        if device.automaticallyAdjustsVideoHDREnabled { device.automaticallyAdjustsVideoHDREnabled = false }
+        if f.isVideoHDRSupported, device.isVideoHDREnabled {
             device.isVideoHDREnabled = false
         }
         // ⚠️ 关于 isGlobalToneMappingEnabled（与需求原文不同，这里设为 true，原因如下）：
         // Apple 文档：默认值 false 表示“不同像素可以使用不同的色调曲线”，也就是局部色调映射；
         // 设为 true 才是“整幅画面用同一条全局色调曲线”。我们的目标是去掉局部色调映射，
         // 所以在格式支持时把它打开（true）。如果设为 false，等于保留系统默认的局部色调映射。
-        if f.isGlobalToneMappingSupported {
+        if f.isGlobalToneMappingSupported, !device.isGlobalToneMappingEnabled {
             device.isGlobalToneMappingEnabled = true
         }
-        if f.videoSupportedFrameRateRanges.contains(where: { $0.minFrameRate <= 30 && $0.maxFrameRate >= 30 }) {
-            device.activeVideoMinFrameDuration = CMTime(value: 1, timescale: 30)
+        let thirty = CMTime(value: 1, timescale: 30)
+        if f.videoSupportedFrameRateRanges.contains(where: { $0.minFrameRate <= 30 && $0.maxFrameRate >= 30 }),
+           CMTimeCompare(device.activeVideoMinFrameDuration, thirty) != 0 {
+            device.activeVideoMinFrameDuration = thirty
         }
-        Self.capSlowestFrameRate(device)
-        if device.isFocusModeSupported(.continuousAutoFocus) {
+        if device.isFocusModeSupported(.continuousAutoFocus), device.focusMode != .continuousAutoFocus {
             device.focusMode = .continuousAutoFocus
         }
-        if device.isExposureModeSupported(.continuousAutoExposure) {
+        if device.isExposureModeSupported(.continuousAutoExposure), device.exposureMode != .continuousAutoExposure {
             device.exposureMode = .continuousAutoExposure
         }
         // 手动对焦不跨镜头保留；手动 ISO / 快门保留（按新镜头的范围限幅）
@@ -498,7 +500,10 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         } else {
             target = dims.min { abs(area($0) - 12_000_000) < abs(area($1) - 12_000_000) }
         }
-        if let target {
+        // 只在尺寸真的变化时才设置：会话运行中改照片尺寸会让整条拍摄管线重新配置一次（苹果文档），
+        // 主摄 / 超广角 / 长焦都是 4032×3024，换镜头时不用重设
+        if let target, target.width != photoOutput.maxPhotoDimensions.width
+            || target.height != photoOutput.maxPhotoDimensions.height {
             photoOutput.maxPhotoDimensions = target
         }
         onCaptureInfo?(proRAWActive, area(photoOutput.maxPhotoDimensions))
@@ -1007,7 +1012,8 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     /// 设备必须已经 lockForConfiguration。
     private func applyWhiteBalance(to device: AVCaptureDevice, switchingLens: Bool) {
         func auto() {
-            if device.isWhiteBalanceModeSupported(.continuousAutoWhiteBalance) {
+            if device.isWhiteBalanceModeSupported(.continuousAutoWhiteBalance),
+               device.whiteBalanceMode != .continuousAutoWhiteBalance {
                 device.whiteBalanceMode = .continuousAutoWhiteBalance
             }
         }
