@@ -42,7 +42,7 @@ enum StyleReference {
     static func loadSources(context: CIContext) -> Sources? {
         guard exists, let img = CIImage(contentsOf: url) else { return nil }
 
-        func scene(_ maxSide: CGFloat) -> (image: CIImage, values: [Float])? {
+        func scene(_ maxSide: CGFloat) -> (image: CIImage, values: [Float], width: Int, height: Int)? {
             let d = Readback.downscaled(img, maxSide: maxSide)
             let unrendered = ImagePipeline.unrenderDisplay(d.image)
             guard let s = Readback.rgbaFloat(unrendered, maxSide: maxSide, context: context) else { return nil }
@@ -50,11 +50,12 @@ enum StyleReference {
             let ci = CIImage(bitmapData: data, bytesPerRow: s.width * 16,
                              size: CGSize(width: s.width, height: s.height),
                              format: .RGBAf, colorSpace: ColorSpaces.linearP3)
-            return (ci, s.values)
+            return (ci, s.values, s.width, s.height)
         }
         guard let small = scene(240), let large = scene(720) else { return nil }
         // 亮度按 App 自己的自动亮度来（和拍这个场景时一致）
-        let ev = AutoExposure.compute(rgba: small.values, whiteLevel: ToneCurve.previewWhiteLevel,
+        let ev = AutoExposure.compute(rgba: small.values, width: small.width, height: small.height,
+                                      whiteLevel: ToneCurve.previewWhiteLevel,
                                       contrast: ToneCurve.baseContrast) ?? 0
         let frame = FrameParameters(autoEV: ev, biasEV: 0, whiteLevel: ToneCurve.previewWhiteLevel,
                                     outputGamut: .sRGB, grainEnabled: false, seed: 7, dither: false,

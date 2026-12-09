@@ -78,7 +78,9 @@ final class ImagePipeline {
             return fallback(scene: scene, look: look, frame: frame)
         }
 
-        let totalEV = frame.autoEV + frame.biasEV + look.exposureEV
+        // 原生版胶片 LUT 带曝光校准（见 BakedLUT.exposureTrim）
+        let trim: Float = look.lut.flatMap { $0.logDomain != nil ? $0.exposureTrim : nil } ?? 0
+        let totalEV = frame.autoEV + frame.biasEV + look.exposureEV + trim
         let gain = exp2f(totalEV)
         let curve = ToneCurve(contrast: ToneCurve.contrastExponent(look.contrast),
                               white: frame.whiteLevel * gain)

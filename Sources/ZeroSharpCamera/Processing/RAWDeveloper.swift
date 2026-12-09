@@ -133,7 +133,7 @@ final class RAWDeveloper {
                 let samples = draft.values
                 if settings.autoBrightness || autoWB {
                     if settings.autoBrightness,
-                       let ev = AutoExposure.compute(rgba: samples, whiteLevel: 1.0,
+                       let ev = AutoExposure.compute(rgba: samples, width: draft.width, height: draft.height, whiteLevel: 1.0,
                                                      contrast: ToneCurve.contrastExponent(look.contrast)) {
                         autoEV = ev
                     }

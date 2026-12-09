@@ -210,7 +210,8 @@ final class PreviewProcessor {
 
                 // 自动亮度（与成片同一算法），时间上平滑，避免闪烁。
                 // 点按测光 / 关闭自动亮度时也照常计算（只是不用），切回来时直接是当前画面的正确值
-                if let ev = AutoExposure.compute(rgba: samples.values, whiteLevel: ToneCurve.previewWhiteLevel,
+                if let ev = AutoExposure.compute(rgba: samples.values, width: samples.width, height: samples.height,
+                                                 whiteLevel: ToneCurve.previewWhiteLevel,
                                                  contrast: ToneCurve.contrastExponent(st.look.contrast)) {
                     let sceneEV = ev + frameLogE
                     smoothedSceneEV = hasEV ? smoothedSceneEV + 0.4 * (sceneEV - smoothedSceneEV) : sceneEV
