@@ -364,6 +364,12 @@ final class CameraViewModel: ObservableObject {
                     self.requestLens(self.bestLens(for: self.zoom))
                 }
                 self.pushPreviewState()
+                // 没有接着换下一颗镜头时，告诉取景框新画面可以接上了
+                if !ok && !self.lensSwitching {
+                    self.previewMailbox.send(.cancel)
+                } else if !self.lensSwitching {
+                    self.previewMailbox.send(.settle(expectedCrop: self.crop))
+                }
             }
         }
         camera.onLensTiming = { [weak self] config, frame in
@@ -786,13 +792,25 @@ final class CameraViewModel: ObservableObject {
         guard abs(clamped - zoom) > 0.0005 || !interactive else { return }
         // 用户自己变焦：退出微距（下面会换回这个倍率最合适的镜头）
         if macroActive { macroActive = false }
+        let from = displayedZoom
         zoom = clamped
         let best = bestLens(for: clamped)
         if clamped < baseZoom(currentLens) - 0.001 || (!interactive && best != currentLens) {
-            requestLens(best)
+            requestLens(best, from: from)
+        } else if !interactive && !lensSwitching && abs(displayedZoom - from) > 0.01 {
+            // 同一颗镜头换倍率（例如 1× → 2×）：取景画面平滑缩放过去，不再一下跳过去
+            previewMailbox.send(.begin(fromZoom: from, toZoom: displayedZoom, waitsForLens: false))
+            pushPreviewState()
+            previewMailbox.send(.settle(expectedCrop: crop))
+            return
         }
         pushPreviewState()
     }
+
+    /// 取景框现在看到的视角（等效倍率）：当前镜头的基础倍率和裁切后倍率取大
+    private var displayedZoom: CGFloat { max(zoom, baseZoom(currentLens)) }
+
+    private var previewMailbox: FrameMailbox { camera.preview.mailbox }
 
     /// 双指缩放结束：换到最合适的镜头
     func endZoomGesture() {
@@ -800,14 +818,19 @@ final class CameraViewModel: ObservableObject {
         if best != currentLens { requestLens(best) }
     }
 
-    private func requestLens(_ kind: LensKind) {
+    private func requestLens(_ kind: LensKind, from: CGFloat? = nil) {
         let target = kind.physical
         if lensSwitching {
             pendingLens = target
+            previewMailbox.send(.begin(fromZoom: from ?? displayedZoom, toZoom: max(zoom, baseZoom(target)),
+                                       waitsForLens: true))
             return
         }
         guard target != currentLens else { return }
         lensSwitching = true
+        // 取景框：定格当前画面、平滑缩放到新镜头的视角，新镜头出画面后淡入（见 PreviewRenderer）
+        previewMailbox.send(.begin(fromZoom: from ?? displayedZoom, toZoom: max(zoom, baseZoom(target)),
+                                   waitsForLens: true))
         camera.select(lens: target)
     }
 

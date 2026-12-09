@@ -1179,7 +1179,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         let frameExposure: Float? = frameISO > 0 && frameTime > 0 ? frameISO * frameTime : nil
         let frameEV100 = AutoExposure.ev100(iso: frameISO, exposureTime: frameTime, fNumber: frameF)
         preview.process(pixelBuffer: pixelBuffer, exposureKey: key, frameExposure: frameExposure,
-                        frameEV100: frameEV100)
+                        frameEV100: frameEV100, source: device.map { ObjectIdentifier($0).hashValue } ?? 0)
 
         let now = ProcessInfo.processInfo.systemUptime
         if now - lastMeterTick >= 0.2 {

@@ -295,15 +295,7 @@ struct CameraScreen: View {
                 Color.black.opacity(0.6).allowsHitTesting(false)
             }
 
-            // 换镜头时保留最后一帧并加一层模糊（和系统相机一样），不再黑屏转圈
-            if model.lensSwitching {
-                Rectangle()
-                    .fill(.ultraThinMaterial)
-                    .environment(\.colorScheme, .dark)
-                    .opacity(0.85)
-                    .allowsHitTesting(false)
-                    .transition(.opacity)
-            }
+            // 换镜头的过渡（定格画面平滑缩放 → 轻微模糊 → 新画面淡入）在取景渲染器里做，见 PreviewRenderer
 
             if model.phase == .preparing {
                 ProgressView().tint(.white).allowsHitTesting(false)

@@ -34,12 +34,27 @@ final class FrameMailbox {
     struct Frame {
         let image: CIImage
         let version: Int
+        /// 来自哪颗镜头（设备对象的标识），换镜头过渡用来认出新镜头的第一帧
+        let source: Int
+        /// 这一帧用的中心裁切倍数
+        let crop: CGFloat
+    }
+
+    /// 换镜头 / 换倍率的过渡请求（主线程发出，取景渲染器在主线程处理）
+    enum TransitionEvent {
+        /// 开始过渡：画面从 fromZoom 平滑缩放到 toZoom；waitsForLens = 要等新镜头的画面
+        case begin(fromZoom: CGFloat, toZoom: CGFloat, waitsForLens: Bool)
+        /// 相机已经换好、取景参数已更新：之后裁切倍数等于 expectedCrop 的帧就是新画面
+        case settle(expectedCrop: CGFloat)
+        /// 换镜头失败：直接回到实时画面
+        case cancel
     }
 
     private let lock = NSLock()
-    private var image: CIImage?
+    private var frame: Frame?
     private var version = 0
     private var onNewFrame: (() -> Void)?
+    private var onTransition: ((TransitionEvent) -> Void)?
 
     /// 有新帧时通知显示层（显示层按需绘制，不空转）
     func setOnNewFrame(_ handler: (() -> Void)?) {
@@ -48,10 +63,24 @@ final class FrameMailbox {
         lock.unlock()
     }
 
-    func put(_ newImage: CIImage) {
+    func setOnTransition(_ handler: ((TransitionEvent) -> Void)?) {
         lock.lock()
-        image = newImage
+        onTransition = handler
+        lock.unlock()
+    }
+
+    /// 只在主线程调用
+    func send(_ event: TransitionEvent) {
+        lock.lock()
+        let handler = onTransition
+        lock.unlock()
+        handler?(event)
+    }
+
+    func put(_ newImage: CIImage, source: Int, crop: CGFloat) {
+        lock.lock()
         version &+= 1
+        frame = Frame(image: newImage, version: version, source: source, crop: crop)
         let notify = onNewFrame
         lock.unlock()
         notify?()
@@ -60,13 +89,12 @@ final class FrameMailbox {
     func latest() -> Frame? {
         lock.lock()
         defer { lock.unlock() }
-        guard let image else { return nil }
-        return Frame(image: image, version: version)
+        return frame
     }
 
     func clear() {
         lock.lock()
-        image = nil
+        frame = nil
         version &+= 1
         lock.unlock()
     }
@@ -168,7 +196,7 @@ final class PreviewProcessor {
     ///   - frameExposure: 这一帧的 ISO × 快门时间（秒）；没有时按不变处理
     ///   - frameEV100: 这一帧的 EV100（快门、ISO、光圈）；自动亮度用它判断场景本来有多亮
     func process(pixelBuffer: CVPixelBuffer, exposureKey: Float? = nil, frameExposure: Float? = nil,
-                 frameEV100: Float? = nil) {
+                 frameEV100: Float? = nil, source: Int = 0) {
         lock.lock()
         let st = state
         let reset = needsEVReset
@@ -283,7 +311,7 @@ final class PreviewProcessor {
                 shown = p
             }
         }
-        mailbox.put(shown)
+        mailbox.put(shown, source: source, crop: st.crop)
 
         guard let analysis else { return }
         // 小图走同一条处理链（不加颗粒、不抖动）：校准统计 + 直方图
