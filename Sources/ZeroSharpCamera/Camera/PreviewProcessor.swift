@@ -189,6 +189,7 @@ final class PreviewProcessor {
     private var autoMix: Float = 1
     private var lastAnalysis: TimeInterval = 0
     private var lastFrameLogE: Float?
+    private var lastFrameISO: Float?
     private var analysisCount = 0
 
     /// - Parameters:
@@ -196,7 +197,7 @@ final class PreviewProcessor {
     ///   - frameExposure: 这一帧的 ISO × 快门时间（秒）；没有时按不变处理
     ///   - frameEV100: 这一帧的 EV100（快门、ISO、光圈）；自动亮度用它判断场景本来有多亮
     func process(pixelBuffer: CVPixelBuffer, exposureKey: Float? = nil, frameExposure: Float? = nil,
-                 frameEV100: Float? = nil, source: Int = 0, upright: Bool = false) {
+                 frameEV100: Float? = nil, frameISO: Float? = nil, source: Int = 0, upright: Bool = false) {
         lock.lock()
         let st = state
         let reset = needsEVReset
@@ -255,7 +256,7 @@ final class PreviewProcessor {
                 if let ev = AutoExposure.compute(rgba: samples.values, width: samples.width, height: samples.height,
                                                  whiteLevel: ToneCurve.previewWhiteLevel,
                                                  contrast: ToneCurve.contrastExponent(st.look.contrast),
-                                                 frameEV100: frameEV100, captureOffset: offset) {
+                                                 frameEV100: frameEV100, captureOffset: offset, iso: frameISO) {
                     let sceneEV = ev + frameLogE
                     smoothedSceneEV = hasEV ? smoothedSceneEV + 0.4 * (sceneEV - smoothedSceneEV) : sceneEV
                 }
@@ -283,7 +284,7 @@ final class PreviewProcessor {
         autoMix += 0.2 * ((st.autoBrightness ? 1 : 0) - autoMix)
         // 和成片的自动亮度同一个范围（-3…+5 EV），任何情况下都不会超出
         smoothedEV = min(max(smoothedSceneEV - frameLogE, -3), 5)
-        let frame = FrameParameters(autoEV: autoMix * smoothedEV + smoothedOffset,
+        var frame = FrameParameters(autoEV: autoMix * smoothedEV + smoothedOffset,
                                     biasEV: st.biasEV,
                                     whiteLevel: ToneCurve.previewWhiteLevel,
                                     outputGamut: .sRGB,
@@ -292,6 +293,8 @@ final class PreviewProcessor {
                                     dither: true,
                                     calibration: st.calibration,
                                     wbGains: smoothedWB)
+        // 很暗处颜色淡出：和成片同一规则（按这一帧的 ISO）
+        if let iso = frameISO ?? lastFrameISO { frame.darkChromaFade = LowLight.fade(iso: iso); lastFrameISO = iso }
         // 取景画面只是一份“处理配方”，真正的 GPU 渲染只在显示时做一次
         let out = pipeline.process(scene: scene, look: st.look, frame: frame)
         var shown = out.image

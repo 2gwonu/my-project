@@ -1347,7 +1347,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         // 前置的取景视频已经由系统转成竖屏（见 configureConnections），后置还是传感器原始方向
         let upright = abs(connection.videoRotationAngle - 90) < 1
         preview.process(pixelBuffer: pixelBuffer, exposureKey: key, frameExposure: frameExposure,
-                        frameEV100: frameEV100, source: device.map { ObjectIdentifier($0).hashValue } ?? 0,
+                        frameEV100: frameEV100, frameISO: frameISO > 0 ? frameISO : nil, source: device.map { ObjectIdentifier($0).hashValue } ?? 0,
                         upright: upright)
 
         let now = ProcessInfo.processInfo.systemUptime

@@ -117,6 +117,7 @@ final class RAWDeveloper {
         }
         let originalBaseline = raw.baselineExposure
         let shotEV100 = Self.ev100(dng: dng)
+        let shotISO = Self.iso(dng: dng)
         Self.configure(raw, settings: settings)
         RAWDecoderInfo.record(raw)
         if scale < 0.999 {
@@ -143,7 +144,8 @@ final class RAWDeveloper {
                        let ev = AutoExposure.compute(rgba: samples, width: draft.width, height: draft.height, whiteLevel: 1.0,
                                                      contrast: ToneCurve.contrastExponent(look.contrast),
                                                      frameEV100: shotEV100,
-                                                     captureOffset: settings.captureOffset) {
+                                                     captureOffset: settings.captureOffset,
+                                                     iso: shotISO) {
                         autoEV = ev
                     }
                     if autoWB {
@@ -183,10 +185,12 @@ final class RAWDeveloper {
         if settings.mirror { decoded = decoded.oriented(.upMirrored) }
         let scene = Self.centerCrop(decoded, factor: crop)
 
-        let frame = FrameParameters(autoEV: autoEV, biasEV: biasEV, whiteLevel: 1.0,
+        var frame = FrameParameters(autoEV: autoEV, biasEV: biasEV, whiteLevel: 1.0,
                                     outputGamut: settings.outputGamut, grainEnabled: true,
                                     seed: Float(Int.random(in: 0..<65_536)), dither: true, calibration: nil,
                                     wbGains: wbGains)
+        frame.chromaNRSigma = LowLight.chromaSigma(iso: shotISO, longSide: max(scene.extent.width, scene.extent.height))
+        frame.darkChromaFade = LowLight.fade(iso: shotISO)
         let out = pipeline.process(scene: scene, look: look, frame: frame)
         let finalImage = settings.aspect.crop(out.image)
         let extent = finalImage.extent
@@ -201,6 +205,7 @@ final class RAWDeveloper {
         var statsFrame = frame
         statsFrame.grainEnabled = false
         statsFrame.dither = false
+        statsFrame.chromaNRSigma = 0      // 240 像素的统计小图按格子平均，不需要（取景框也不做）
         if let src = statsSource,
            let px = Readback.rgba8(pipeline.process(scene: src, look: look, frame: statsFrame).statsImage,
                                    maxSide: PreviewProcessor.analysisSize, context: context,
@@ -242,6 +247,17 @@ final class RAWDeveloper {
               let iso = (exif[kCGImagePropertyExifISOSpeedRatings as String] as? [NSNumber])?.first?.floatValue
         else { return nil }
         return AutoExposure.ev100(iso: iso, exposureTime: t, fNumber: n)
+    }
+
+    /// DNG 的拍摄 ISO（Exif）
+    static func iso(dng: Data) -> Float? {
+        guard let src = CGImageSourceCreateWithData(dng as CFData, nil),
+              let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [String: Any],
+              let exif = props[kCGImagePropertyExifDictionary as String] as? [String: Any],
+              let iso = (exif[kCGImagePropertyExifISOSpeedRatings as String] as? [NSNumber])?.first?.floatValue,
+              iso > 0
+        else { return nil }
+        return iso
     }
 
     private func draftSamples(_ filter: CIRAWFilter, crop: CGFloat) -> (values: [Float], width: Int, height: Int)? {

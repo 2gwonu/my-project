@@ -52,9 +52,10 @@ enum AutoExposure {
     ///   - contrast: 色调曲线指数
     ///   - frameEV100: 这批数据拍摄时的 EV100（快门、ISO、光圈）；nil = 不知道
     ///   - captureOffset: 拍摄时故意少曝的量（EV，≤ 0）；只在不知道 EV100 时用来判断暗场景
+    ///   - iso: 拍摄 ISO；超过 LowLight.isoCeiling 的部分整体压暗（暗处保持暗，见 LowLight）
     /// - Returns: 全局曝光（EV），nil 表示样本不足
     static func compute(rgba: [Float], width: Int, height: Int, whiteLevel: Float, contrast: Float,
-                        frameEV100: Float? = nil, captureOffset: Float = 0) -> Float? {
+                        frameEV100: Float? = nil, captureOffset: Float = 0, iso: Float? = nil) -> Float? {
         let n = rgba.count / 4
         guard n >= 16 else { return nil }
         let useCenter = width > 0 && height > 0 && width * height == n
@@ -165,6 +166,8 @@ enum AutoExposure {
         var ev = min(metered, evHighlight)
         // 不比“保住高光所需”再暗太多
         ev = max(ev, min(evHighlight, evMid) - filmMeterFloor)
+        // 暗处保持暗：ISO 超过上限的部分不再提亮
+        ev -= LowLight.darkening(iso: iso)
         return min(max(ev, -3), 5)
     }
 }

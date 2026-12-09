@@ -10,6 +10,9 @@ struct ZSKernels {
     let logEncode: CIColorKernel
     let clipFade: CIColorKernel
     let gamut: CIColorKernel
+    /// 暗光彩色噪点：线性 P3 → Oklab、只换颜色（见 ImagePipeline 第 1.5 步）
+    let toOklab: CIColorKernel
+    let chromaMerge: CIColorKernel
     let grain: CIKernel
     let dither: CIKernel
     /// 取景框斑马纹（可选：加载失败只是没有斑马纹，不影响画质处理）
@@ -41,6 +44,8 @@ enum KernelLibrary {
                 logEncode: try CIColorKernel(functionName: "zsLogEncode", fromMetalLibraryData: data),
                 clipFade: try CIColorKernel(functionName: "zsClipFade", fromMetalLibraryData: data),
                 gamut: try CIColorKernel(functionName: "zsGamutCompress", fromMetalLibraryData: data),
+                toOklab: try CIColorKernel(functionName: "zsToOklab", fromMetalLibraryData: data),
+                chromaMerge: try CIColorKernel(functionName: "zsChromaMerge", fromMetalLibraryData: data),
                 grain: try CIKernel(functionName: "zsGrain", fromMetalLibraryData: data),
                 dither: try CIKernel(functionName: "zsDither", fromMetalLibraryData: data),
                 zebra: try? CIKernel(functionName: "zsZebra", fromMetalLibraryData: data),

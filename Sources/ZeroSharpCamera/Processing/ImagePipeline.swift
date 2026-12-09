@@ -35,6 +35,49 @@ struct FrameParameters {
     var dither = true
     var calibration: CalibrationCurve? = nil   // 仅取景框使用
     var wbGains = SIMD3<Float>(1, 1, 1)        // 自动白平衡校正增益（AutoWhiteBalance）
+    /// 暗光去彩色噪点：颜色模糊半径（这张图的像素；0 = 不做）。只给 RAW 成片用（取景视频系统已经降过噪）
+    var chromaNRSigma: Float = 0
+    /// 暗光颜色淡出强度（0…1，按 ISO 定，取景框和成片一样，见 LowLight）
+    var darkChromaFade: Float = 0
+}
+
+/// 高 ISO 的暗光处理（“暗处保持暗、没有彩色斑点”，像老 iPhone 那样）。
+///
+/// 原理：光越暗，每个像素收到的光子越少，随机起伏（噪声）占比越大；颜色是红绿蓝三种像素对比算出来的，
+/// 三者各自乱跳，算出的颜色就成了红绿紫的彩色斑点。人眼对颜色细节远不如对明暗细节敏感（JPEG 本来就把颜色存成一半分辨率），
+/// 所以只把颜色在小范围里平均（亮度一点不动，不涂抹细节、不锐化），并在很暗、颜色几乎全是噪声的地方把颜色淡掉。
+/// 取景视频系统已经叠帧降过噪、很暗处本来就不显示颜色，所以颜色淡出两边都做（保持一致），颜色模糊只给 RAW 成片。
+enum LowLight {
+    /// 从这个 ISO 开始，每多一档 ISO，画面就暗一档（相当于给感光度设了上限：暗场景拍出来就是暗的，噪声也不被放大）。
+    /// 老 iPhone 的上限约 ISO 2000；iPhone 15 Pro 主摄传感器面积约大 4 倍（约 2 档），同样的噪声水平约在 ISO 6400–8000
+    static let isoCeiling: Float = 6400
+
+    /// 超过上限的部分（档，≥ 0）
+    static func darkening(iso: Float?) -> Float {
+        guard let iso, iso > isoCeiling else { return 0 }
+        return log2f(iso / isoCeiling)
+    }
+
+    /// ISO 在 lo…hi（按档）之间平滑从 0 过渡到 1
+    private static func ramp(_ iso: Float?, _ lo: Float, _ hi: Float) -> Float {
+        guard let iso, iso > 0 else { return 0 }
+        return ColorMath.smoothstep(log2f(lo), log2f(hi), log2f(iso))
+    }
+
+    /// 颜色淡出强度：ISO 1600 以下不做，6400 起全开
+    static func fade(iso: Float?) -> Float { ramp(iso, 1600, 6400) }
+
+    /// 颜色模糊半径（4032 像素长边时，最多 8 像素；ISO 800 以下不做）。
+    /// 8 像素是长边的 0.2%，正常看照片看不出颜色变“软”；对 ISO 12500 这种约 5–10 像素大小的彩色斑块才压得住
+    static func chromaSigma(iso: Float?, longSide: CGFloat) -> Float {
+        let s = ramp(iso, 800, 6400)
+        return s < 0.001 ? 0 : 8 * s * Float(longSide) / 4032
+    }
+
+    /// 颜色淡出的亮度范围（曝光增益之后场景线性的 Oklab L；中灰 0.18 ≈ 0.56）：
+    /// 0.10（中灰下约 7.5 档）以下完全无色，0.25（中灰下约 3.6 档）以上不动
+    static let fadeLo: Float = 0.10
+    static let fadeHi: Float = 0.25
 }
 
 struct PipelineOutput {
@@ -48,6 +91,7 @@ struct PipelineOutput {
 ///
 /// 顺序（全部在 RGBAh 半浮点、线性 Display P3 工作空间中进行）：
 ///  1. 场景线性：色温增益 × 全局曝光 × 光学暗角             （zsSceneGrade）
+///  1.5 高 ISO 暗光：去彩色噪点 + 很暗处颜色淡出，亮度不动     （zsToOklab / zsChromaMerge，见 LowLight）
 ///  2. 光晕：平滑阈值提取高光 → 三级高斯模糊 → 红橙色叠加      （zsHalationMask / zsHalationAdd）
 ///  3. 全局色调：log 空间 S 曲线 + 柔和高光滚降 + 饱和度 + 色域映射（zsTone）
 ///  4. 胶片 LUT：先平滑映射进 sRGB 色域 → 转 sRGB 编码 → CIColorCube（浮点数据）→ 转回线性
@@ -101,6 +145,18 @@ final class ImagePipeline {
                         Float(1 / max(halfDiag, 1)),
                         look.vignette]
         ) ?? scene
+
+        // 1.5 暗光：去彩色噪点、很暗处颜色淡出（只换颜色，亮度不动；见 LowLight）
+        if frame.chromaNRSigma > 0.01 || frame.darkChromaFade > 0.001 {
+            let lab = k.toOklab.apply(extent: extent, arguments: [img]) ?? img
+            let useBlur = frame.chromaNRSigma > 0.01
+            let blurred = useBlur
+                ? lab.clampedToExtent().applyingGaussianBlur(sigma: Double(frame.chromaNRSigma)).cropped(to: extent)
+                : lab
+            img = k.chromaMerge.apply(extent: extent,
+                                      arguments: [img, blurred, Float(useBlur ? 1 : 0), frame.darkChromaFade,
+                                                  LowLight.fadeLo, LowLight.fadeHi]) ?? img
+        }
 
         // 2. 光晕
         if look.halation > 0.001 {
