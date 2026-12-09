@@ -18,6 +18,8 @@ struct CaptureContext {
     let isMonochrome: Bool
     /// 拍摄地点（设置里打开“记录拍摄地点”且有可靠定位时才有）
     let location: CLLocation?
+    /// 色卡校准模式下拍的（只学颜色，不动亮度曲线和暗处曝光表）
+    var chartCalibration: Bool = false
 }
 
 struct CapturedRAW {

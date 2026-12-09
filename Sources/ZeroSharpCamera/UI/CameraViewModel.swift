@@ -102,6 +102,10 @@ final class CameraViewModel: ObservableObject {
     @Published var recentAssetIDs: [String] = []
     @Published var styleProblems: [String] = []
     @Published var calibrationSamples = 0
+    /// 色卡校准模式（不保存，App 重启后是关的；每颗镜头拍够 chartTarget 张自动关）
+    @Published var chartMode = false { didSet { if chartMode != oldValue { chartShots = 0 } } }
+    @Published var chartShots = 0
+    static let chartTarget = 3
     /// 点按测光中：亮度由相机对点按位置的测光决定（画面明显变化后自动回到整体测光）
     @Published var spotMetering = false
     /// 当前实际拍摄格式（显示在顶栏）
@@ -985,7 +989,8 @@ final class CameraViewModel: ObservableObject {
             exposureKey: camera.preview.currentExposureKey,
             settings: processing,
             isMonochrome: style.isMonochrome || style.category == .blackWhite,
-            location: settings.saveLocation ? location.currentLocation : nil
+            location: settings.saveLocation ? location.currentLocation : nil,
+            chartCalibration: chartMode
         )
         processingCount += 1
         camera.capture(context: context)
@@ -1061,7 +1066,28 @@ final class CameraViewModel: ObservableObject {
         }
 
         // 自动校准：比较拍照那一刻的取景帧和成片
-        if settings.previewCalibration, let preview = context.previewStats, let final = stats {
+        if context.chartCalibration {
+            // 色卡校准：只学颜色。色卡的亮度分布和真实照片完全不同，拿它学亮度曲线会把曲线带歪
+            // （模拟：只拍色卡、亮度曲线照学时，有的颜色反而比不校正差 3；不学亮度曲线时最多差 0.16）
+            if context.isMonochrome {
+                showToast("黑白风格下不能做色卡校准，请先换成彩色风格")
+            } else if let preview = context.previewStats, let final = stats,
+                      calibrationStore.updateColorOnly(lensKey: context.lens.calibrationKey, preview: preview, final: final) {
+                calibrationSamples = calibrationStore.totalSamples
+                pushPreviewState()
+                if chartMode {
+                    chartShots += 1
+                    if chartShots >= Self.chartTarget {
+                        chartMode = false
+                        showToast("色卡校准完成（这颗镜头）。换其他镜头可以再开一次")
+                    } else {
+                        showToast("色卡校准：已拍 \(chartShots)/\(Self.chartTarget) 张，稍微换个角度再拍")
+                    }
+                }
+            } else {
+                showToast("这张没认出色卡（太糊、太暗或过曝），没有用来校准，再拍一张")
+            }
+        } else if settings.previewCalibration, let preview = context.previewStats, let final = stats {
             let lensKey = context.lens.calibrationKey
             // 先看曝光差：暗处取景视频被系统额外提亮时，差的是曝光，记进按光线分档的曝光修正表，
             // 不进校准曲线（否则会把正常光线下的取景也带暗）

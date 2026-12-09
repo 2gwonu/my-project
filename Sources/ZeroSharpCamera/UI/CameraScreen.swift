@@ -408,6 +408,20 @@ struct CameraScreen: View {
                 .padding(.vertical, 3)
                 .background(model.rawIsProRAW ? Color.orange.opacity(0.85) : Color.white.opacity(0.18),
                             in: RoundedRectangle(cornerRadius: 5))
+            if model.chartMode {
+                // 色卡校准模式：点一下退出
+                Button { model.chartMode = false } label: {
+                    Text("色卡 \(model.chartShots)/\(CameraViewModel.chartTarget) ✕")
+                        .font(.system(size: 11, weight: .bold).monospacedDigit())
+                        .foregroundStyle(.black)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(Color.yellow, in: RoundedRectangle(cornerRadius: 5))
+                        .frame(height: 44)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("退出色卡校准")
+            }
             Spacer()
             panelChip(.whiteBalance, label: "WB", value: model.wbBadge, changed: model.wbChoice != .auto)
             panelChip(.exposure, label: "EV", value: String(format: "%+.1f", model.exposureBias),

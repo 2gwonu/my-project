@@ -247,6 +247,26 @@ final class CalibrationStore {
         return result
     }
 
+    /// 色卡校准用：只更新按颜色校准，不动亮度曲线（色卡的亮度分布和真实照片完全不同）。
+    /// 返回 false = 这张没配出足够的格子（太糊、过曝、太暗），什么都没改
+    func updateColorOnly(lensKey: String, preview: ImageStats, final: ImageStats) -> Bool {
+        var result = curve(for: lensKey)
+        guard let cells = PreviewColorModel.pairCells(preview: preview, final: final) else { return false }
+        let usable = cells.w.filter { $0 > 0.05 }.count
+        guard usable >= 100 else { return false }
+        let p = cells.p.map { PreviewColorModel.oklabFromEncoded(result.toneMapped($0)) }
+        let f = cells.f.map(PreviewColorModel.oklabFromEncoded)
+        guard let fit = PreviewColorModel.update(preview: p, final: f, weight: cells.w,
+                                                 oldA: result.normalA, oldB: result.normalB) else { return false }
+        result.hue = fit.params
+        result.normalA = fit.A
+        result.normalB = fit.B
+        result.count += 1
+        map[lensKey] = result
+        save()
+        return true
+    }
+
     /// Fritsch–Carlson 单调三次插值：平滑、不过冲
     static func monotoneCubic(xs: [Float], ys: [Float], at x: Float) -> Float {
         let n = xs.count
