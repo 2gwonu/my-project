@@ -48,14 +48,23 @@ struct FrameParameters {
 /// 所以只把颜色在小范围里平均（在线性光里算；亮度一点不动，不涂抹细节、不锐化），并在很暗、颜色几乎全是噪声的地方把颜色淡掉。
 /// 取景视频系统已经叠帧降过噪、很暗处本来就不显示颜色，所以颜色淡出两边都做（保持一致），颜色模糊只给 RAW 成片。
 enum LowLight {
-    /// 从这个 ISO 开始，每多一档 ISO，画面就暗一档（相当于给感光度设了上限：暗场景拍出来就是暗的，噪声也不被放大）。
+    /// 感光度上限（“等效 ISO”）：超过的部分不再提亮——暗场景拍出来就是暗的，噪点不被放大。
     /// 老 iPhone 的上限约 ISO 2000；iPhone 15 Pro 主摄传感器面积约大 4 倍（约 2 档），同样的噪声水平约在 ISO 6400–8000
     static let isoCeiling: Float = 6400
 
-    /// 超过上限的部分（档，≥ 0）
-    static func darkening(iso: Float?) -> Float {
-        guard let iso, iso > isoCeiling else { return 0 }
-        return log2f(iso / isoCeiling)
+    /// 噪点由“最后显示成中灰的那块地方收到了多少光”决定，不只看拍摄 ISO：
+    /// 相机曝光不够（ISO 到顶、快门到顶）时，冲洗再提亮 N 档，噪点也同样放大 N 档。
+    /// 所以等效 ISO = 拍摄 ISO × 2^(冲洗提亮 − 正常曝光应有的提亮)，限制在 isoCeiling 以内：
+    ///   提亮 ≤ normalEV + log2(上限 / 拍摄 ISO)
+    /// normalEV：曝光正常时这条处理链的提亮量。RAW（传感器白 = 1）按 ISO 12232 饱和法，
+    /// 正常曝光的 18% 灰落在白点的 12.8%（10/78），提亮 log2(0.18/0.128) ≈ 0.5 档；
+    /// 取景视频是相机按正常曝光渲染好的，反推回去提亮约 0 档。
+    static let rawNormalEV: Float = 0.5
+
+    /// 限制后的提亮量（EV）。只往暗的方向改
+    static func limited(ev: Float, iso: Float?, normalEV: Float) -> Float {
+        guard let iso, iso > 0 else { return ev }
+        return min(ev, normalEV + log2f(isoCeiling / iso))
     }
 
     /// ISO 在 lo…hi（按档）之间平滑从 0 过渡到 1

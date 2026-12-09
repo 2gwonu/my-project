@@ -145,7 +145,7 @@ final class RAWDeveloper {
                                                      contrast: ToneCurve.contrastExponent(look.contrast),
                                                      frameEV100: shotEV100,
                                                      captureOffset: settings.captureOffset,
-                                                     iso: shotISO) {
+                                                     iso: shotISO, normalEV: LowLight.rawNormalEV) {
                         autoEV = ev
                     }
                     if autoWB {
