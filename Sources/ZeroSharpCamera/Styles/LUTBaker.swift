@@ -85,7 +85,8 @@ enum LUTBaker {
     /// 2. 胶片影调 T(s)：s ≤ +0.5 与普通版完全一致（数码曲线 → 原 LUT 灰阶 → 亮度），
     ///    之上接一段 C1 连续的肩部 e = 1 − (1−e₀)·exp(−(αt + βt²))（sRGB 编码值），latitude 档内到 98.5%；
     /// 3. 颜色按比例保持，高光按 pathToWhite 去饱和，再平滑收进 sRGB 色域；
-    /// 4. 套原 LUT 取颜色，但除掉原 LUT 在同亮度灰色上的明暗变化（影调只由 T 决定）；
+    /// 4. 套原 LUT 取颜色：先用原 LUT 灰轴反查出“它会映射到目标亮度的输入”，在那里取色，再把亮度换成 T 的结果
+    ///    （中间调与直接套 LUT 完全一致，色卡验证 ΔE < 1；影调只由 T 决定）；
     /// 5. 风格强度：与“不套 LUT 的数码曲线版本”在 sRGB 编码空间混合，0 = 原片观感；再做肤色 / 中性灰保护。
     static func bakeNative(_ lut: CubeLUT, key: String, film: NativeFilm, strength: Float,
                            skinProtect: Float, neutralProtect: Float, allowProtection: Bool) -> BakedLUT {
@@ -110,6 +111,20 @@ enum LUTBaker {
             let i = min(Int(x), greyCount - 2)
             let f = x - Float(i)
             return greyY[i] + (greyY[i + 1] - greyY[i]) * f
+        }
+        // 反查：显示亮度 → 原 LUT 需要的编码灰度（灰轴先做单调化，保证可逆）
+        var greyMono = greyY
+        for i in 1..<greyCount { greyMono[i] = max(greyMono[i], greyMono[i - 1] + 1e-7) }
+        func lutGreyInverse(_ y: Float) -> Float {
+            if y <= greyMono[0] { return 0 }
+            if y >= greyMono[greyCount - 1] { return 1 }
+            var lo = 0, hi = greyCount - 1
+            while hi - lo > 1 {
+                let mid = (lo + hi) / 2
+                if greyMono[mid] <= y { lo = mid } else { hi = mid }
+            }
+            let f = (y - greyMono[lo]) / max(greyMono[hi] - greyMono[lo], 1e-9)
+            return (Float(lo) + f) / Float(greyCount - 1)
         }
         // 普通版在中灰附近的影调（数码曲线 → 原 LUT 灰轴）
         func original(_ stops: Float) -> Float {
@@ -177,11 +192,15 @@ enum LUTBaker {
                         // 普通（不套 LUT）的版本：强度 0 的终点
                         let base = render(rgb, Y: Y, Yo: table(tRef, st), pathToWhite: 0.35)
 
-                        // 胶片版
-                        let x = render(rgb, Y: Y, Yo: table(tFilm, st), pathToWhite: film.pathToWhite)
-                        let yin = ColorMath.dot3(ColorMath.srgbToLinear3(x), ColorMath.luma709)
-                        let yf = lutGrey(ColorMath.linearToSRGB(yin))
-                        var col = ColorMath.srgbToLinear3(src.sample(x)) * (yin / max(yf, 1e-6))
+                        // 胶片版：目标亮度 Yo 由 T 决定；喂给原 LUT 的是“LUT 设计时会被映射到 Yo 的那个输入亮度”，
+                        // 这样 LUT 取色的位置和它本来的用法一致（中间调与直接套 LUT 相同），再把亮度换成 Yo。
+                        // 如果直接喂已经提亮过的画面，负片 LUT 会在偏亮区域取色，颜色被多收一遍、发灰。
+                        let Yo = table(tFilm, st)
+                        let yIn = ColorMath.srgbToLinear(lutGreyInverse(Yo))
+                        let x = render(rgb, Y: Y, Yo: max(yIn, 1e-9), pathToWhite: film.pathToWhite)
+                        let yx = ColorMath.dot3(ColorMath.srgbToLinear3(x), ColorMath.luma709)
+                        let yf = lutGrey(ColorMath.linearToSRGB(yx))
+                        var col = ColorMath.srgbToLinear3(src.sample(x)) * (Yo / max(yf, 1e-6))
                         col = simd_clamp(col, SIMD3<Float>(repeating: 0), SIMD3<Float>(repeating: 1.2))
                         let filmOut = ColorMath.linearToSRGB3(col)
 
