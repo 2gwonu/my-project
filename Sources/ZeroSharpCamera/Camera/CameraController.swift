@@ -885,6 +885,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         // 这一帧实际的 ISO 和快门（帧自带的 Exif，和画面严格对应；没有时退回设备当前值）
         let device = (connection.inputPorts.first?.input as? AVCaptureDeviceInput)?.device
         var frameISO: Float = 0, frameTime: Float = 0
+        var frameF: Float = device?.lensAperture ?? 0
         if let exif = CMGetAttachment(sampleBuffer, key: kCGImagePropertyExifDictionary,
                                       attachmentModeOut: nil) as? [String: Any],
            let t = (exif[kCGImagePropertyExifExposureTime as String] as? NSNumber)?.floatValue,
@@ -892,12 +893,15 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
            t > 0, iso > 0 {
             frameISO = iso
             frameTime = t
+            if let f = (exif[kCGImagePropertyExifFNumber as String] as? NSNumber)?.floatValue, f > 0 { frameF = f }
         } else if let device {
             frameISO = device.iso
             frameTime = Float(CMTimeGetSeconds(device.exposureDuration))
         }
         let frameExposure: Float? = frameISO > 0 && frameTime > 0 ? frameISO * frameTime : nil
-        preview.process(pixelBuffer: pixelBuffer, exposureKey: key, frameExposure: frameExposure)
+        let frameEV100 = AutoExposure.ev100(iso: frameISO, exposureTime: frameTime, fNumber: frameF)
+        preview.process(pixelBuffer: pixelBuffer, exposureKey: key, frameExposure: frameExposure,
+                        frameEV100: frameEV100)
 
         // 界面上的实时读数（不需要每帧刷新）
         let now = ProcessInfo.processInfo.systemUptime

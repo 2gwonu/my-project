@@ -164,7 +164,9 @@ final class PreviewProcessor {
     /// - Parameters:
     ///   - exposureKey: 光线档位（暗处曝光修正用）
     ///   - frameExposure: 这一帧的 ISO × 快门时间（秒）；没有时按不变处理
-    func process(pixelBuffer: CVPixelBuffer, exposureKey: Float? = nil, frameExposure: Float? = nil) {
+    ///   - frameEV100: 这一帧的 EV100（快门、ISO、光圈）；自动亮度用它判断场景本来有多亮
+    func process(pixelBuffer: CVPixelBuffer, exposureKey: Float? = nil, frameExposure: Float? = nil,
+                 frameEV100: Float? = nil) {
         lock.lock()
         let st = state
         let reset = needsEVReset
@@ -222,7 +224,7 @@ final class PreviewProcessor {
                 if let ev = AutoExposure.compute(rgba: samples.values, width: samples.width, height: samples.height,
                                                  whiteLevel: ToneCurve.previewWhiteLevel,
                                                  contrast: ToneCurve.contrastExponent(st.look.contrast),
-                                                 captureOffset: offset) {
+                                                 frameEV100: frameEV100, captureOffset: offset) {
                     let sceneEV = ev + frameLogE
                     smoothedSceneEV = hasEV ? smoothedSceneEV + 0.4 * (sceneEV - smoothedSceneEV) : sceneEV
                 }

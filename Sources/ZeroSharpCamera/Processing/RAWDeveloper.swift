@@ -112,6 +112,7 @@ final class RAWDeveloper {
             throw DevelopError.cannotOpenRAW
         }
         let originalBaseline = raw.baselineExposure
+        let shotEV100 = Self.ev100(dng: dng)
         Self.configure(raw, settings: settings)
         RAWDecoderInfo.record(raw)
         if scale < 0.999 {
@@ -137,6 +138,7 @@ final class RAWDeveloper {
                     if settings.autoBrightness,
                        let ev = AutoExposure.compute(rgba: samples, width: draft.width, height: draft.height, whiteLevel: 1.0,
                                                      contrast: ToneCurve.contrastExponent(look.contrast),
+                                                     frameEV100: shotEV100,
                                                      captureOffset: settings.captureOffset) {
                         autoEV = ev
                     }
@@ -221,6 +223,18 @@ final class RAWDeveloper {
     }
 
     // MARK: - RAW 白平衡求解
+
+    /// DNG 的拍摄参数（Exif 的 ISO、快门、光圈）→ EV100；自动亮度用它判断场景本来有多亮
+    static func ev100(dng: Data) -> Float? {
+        guard let src = CGImageSourceCreateWithData(dng as CFData, nil),
+              let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [String: Any],
+              let exif = props[kCGImagePropertyExifDictionary as String] as? [String: Any],
+              let t = (exif[kCGImagePropertyExifExposureTime as String] as? NSNumber)?.floatValue,
+              let n = (exif[kCGImagePropertyExifFNumber as String] as? NSNumber)?.floatValue,
+              let iso = (exif[kCGImagePropertyExifISOSpeedRatings as String] as? [NSNumber])?.first?.floatValue
+        else { return nil }
+        return AutoExposure.ev100(iso: iso, exposureTime: t, fNumber: n)
+    }
 
     private func draftSamples(_ filter: CIRAWFilter, crop: CGFloat) -> (values: [Float], width: Int, height: Int)? {
         guard let img = filter.outputImage else { return nil }
