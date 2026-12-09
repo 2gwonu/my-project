@@ -7,12 +7,12 @@ import Foundation
 /// 原来的校准只有一条亮度曲线 + 三通道增益，修不了这种差别。
 ///
 /// 做法（在电脑上用 MIT-Adobe FiveK 的 398 张参考场景模拟验证过，见 README）：
-///  1. 每拍一张，把“按快门那一刻的取景帧”和“成片”都缩成 40×30 个小格，一格一格配对
-///     （画面边缘、纹理多的格子权重低：两张图有一两个像素的错位时，平坦的格子才可靠；过曝和太暗的格子不用）；
+///  1. 每拍一张，把“按快门那一刻的取景帧”和“成片”（长边约 240 像素的小图）先对齐（±4 像素内找最吻合的位移），
+///     再切成约 40×30 个小格，一格一格配对（纹理多的格子对残余错位敏感，权重低；过曝和太暗的格子不用）；
 ///  2. 在 Oklab（感知均匀的色彩空间）里，把每个格子的颜色写成 亮度 + 色度向量 (a, b)；
 ///     亮度交给原来的亮度曲线，这里只管色度：成片色度 ≈ z(色相) × 取景色度 + 整体偏色，
 ///     z 是随色相平滑变化的复数（大小 = 饱和度倍数，角度 = 色相偏转），用 18 个色相上的值插值；
-///  3. 每张照片的配对累加进最小二乘方程（旧照片的权重每拍一张乘 0.9，慢慢淡出），
+///  3. 每张照片的配对累加进最小二乘方程（旧照片的权重每拍一张乘 0.97，慢慢淡出），
 ///     解的时候加两个约束：没有数据的色相保持不变（向“不校正”收缩），相邻色相不能差太多（平滑）；
 ///  4. 安全限幅：饱和度倍数 0.6…1.7，色相偏转最多 ±20°，整体偏色最多 0.03（Oklab 单位）。
 /// 只影响取景框，不影响照片。
@@ -20,8 +20,9 @@ enum PreviewColorModel {
     static let hueCount = 18
     static let sigmaDeg: Float = 15
     static var paramCount: Int { 2 * hueCount + 2 }
-    /// 每拍一张，旧数据的权重乘这个数
-    static let decay: Double = 0.9
+    /// 每拍一张，旧数据的权重乘这个数。苹果视频流和 RAW 的差别对每颗镜头是固定的，所以记得久一点（约 33 张）：
+    /// 不常拍到的颜色（比如饱和的绿、青）证据积累得慢，记得太短会被忘掉（模拟：0.9 时 40 张后绿色块色差 1.5，0.97 时 0.8）
+    static let decay: Double = 0.97
     /// 向“不校正”收缩的强度、相邻色相的平滑强度（单位：每张照片权重总和为 1 时的 色度² 量级）
     static let ridge: Double = 2e-5
     static let smooth: Double = 2e-5
@@ -198,24 +199,95 @@ enum PreviewColorModel {
         return x.allSatisfy { $0.isFinite } ? x : nil
     }
 
-    // MARK: 格子
+    // MARK: 对齐 + 格子
 
-    /// 把取景帧 / 成片的统计小图配对成格子：返回 (取景格平均, 成片格平均, 权重)，都是 sRGB 编码 0…1
+    /// 取景帧和成片之间的错位（按快门到真正曝光之间的手抖、快门延迟）最多找 ±4 像素（长边 240 像素时）
+    static let searchRadius = 4
+
+    /// 把取景帧 / 成片的统计小图先对齐，再配对成格子：返回 (取景格平均, 成片格平均, 权重)，都是 sRGB 编码 0…1。
+    ///
+    /// 为什么要对齐：模拟里只要错位 2 个像素，就算取景和成片颜色完全一样，学出来的校准也会把鲜艳的蓝、紫、红
+    /// 调淡 3–6%（色差最多 0.76）——错位让每格的配对带上误差，最小二乘会把倍数往小里估。
+    /// 先在 ±4 像素里找让两张图亮度最吻合的整像素位移（去掉平均亮度后的平均绝对差最小），只用重叠部分，
+    /// 整像素错位时这个误差降到 0。
     static func pairCells(preview: ImageStats, final: ImageStats) -> (p: [SIMD3<Float>], f: [SIMD3<Float>], w: [Float])? {
-        guard let pg = preview.grid, let fg = final.grid,
-              let ps = preview.gridStd, let fs = final.gridStd,
-              preview.gridWidth == final.gridWidth, preview.gridHeight == final.gridHeight,
-              pg.count == fg.count, ps.count == fs.count, ps.count * 3 == pg.count, !ps.isEmpty else { return nil }
-        var p: [SIMD3<Float>] = [], f: [SIMD3<Float>] = [], w: [Float] = []
-        p.reserveCapacity(ps.count); f.reserveCapacity(ps.count); w.reserveCapacity(ps.count)
-        for i in 0..<ps.count {
-            let a = SIMD3<Float>(pg[3 * i], pg[3 * i + 1], pg[3 * i + 2])
-            let b = SIMD3<Float>(fg[3 * i], fg[3 * i + 1], fg[3 * i + 2])
-            let ok = a.max() < 0.96 && b.max() < 0.96
-                && ColorMath.dot3(a, ColorMath.luma709) > 0.03 && ColorMath.dot3(b, ColorMath.luma709) > 0.03
-            p.append(a); f.append(b)
-            w.append(ok ? expf(-(ps[i] + fs[i]) / 0.03) : 0)
+        guard let pb = preview.pixels, let fb = final.pixels,
+              let pw = preview.width, let ph = preview.height, let fw = final.width, let fh = final.height,
+              pb.count == pw * ph * 4, fb.count == fw * fh * 4 else { return nil }
+        // 两边都是从 4:3 缩到长边约 240，尺寸最多差 1 像素：取共同部分
+        let w = min(pw, fw), h = min(ph, fh)
+        let r = searchRadius
+        guard w > 4 * r + 2 * cellSize, h > 4 * r + 2 * cellSize else { return nil }
+        func lumaPlane(_ b: [UInt8], _ rowPixels: Int) -> [Float] {
+            var out = [Float](repeating: 0, count: w * h)
+            for y in 0..<h {
+                for x in 0..<w {
+                    let i = (y * rowPixels + x) * 4
+                    out[y * w + x] = (0.2126 * Float(b[i]) + 0.7152 * Float(b[i + 1]) + 0.0722 * Float(b[i + 2])) / 255
+                }
+            }
+            return out
         }
-        return (p, f, w)
+        let lp = lumaPlane(pb, pw), lf = lumaPlane(fb, fw)
+
+        // 位移 (dy, dx)：取景的 (y + dy, x + dx) 对应成片的 (y, x)（和模拟脚本相同的约定）
+        var best: (e: Float, dy: Int, dx: Int) = (.infinity, 0, 0)
+        for dy in -r...r {
+            for dx in -r...r {
+                let py0 = max(dy, 0), px0 = max(dx, 0), fy0 = max(-dy, 0), fx0 = max(-dx, 0)
+                let oh = h - abs(dy), ow = w - abs(dx)
+                var sp: Float = 0, sf: Float = 0
+                for y in 0..<oh {
+                    let rp = (py0 + y) * w + px0, rf = (fy0 + y) * w + fx0
+                    for x in 0..<ow { sp += lp[rp + x]; sf += lf[rf + x] }
+                }
+                let n = Float(oh * ow)
+                let mp = sp / n, mf = sf / n
+                var e: Float = 0
+                for y in 0..<oh {
+                    let rp = (py0 + y) * w + px0, rf = (fy0 + y) * w + fx0
+                    for x in 0..<ow { e += abs((lp[rp + x] - mp) - (lf[rf + x] - mf)) }
+                }
+                e /= n
+                if e < best.e { best = (e, dy, dx) }
+            }
+        }
+        let dy = best.dy, dx = best.dx
+        let py0 = max(dy, 0), px0 = max(dx, 0), fy0 = max(-dy, 0), fx0 = max(-dx, 0)
+        let oh = h - abs(dy), ow = w - abs(dx)
+
+        // 重叠部分切成 6×6 的小格：每格平均色和亮度标准差（纹理多少）
+        let cs = cellSize
+        let gw = ow / cs, gh = oh / cs
+        guard gw > 0, gh > 0 else { return nil }
+        let inv: Float = 1 / Float(cs * cs)
+        func cell(_ b: [UInt8], _ rowPixels: Int, _ y0: Int, _ x0: Int) -> (SIMD3<Float>, Float) {
+            var sr: Float = 0, sg: Float = 0, sb: Float = 0, sy: Float = 0, syy: Float = 0
+            for y in y0..<(y0 + cs) {
+                var i = (y * rowPixels + x0) * 4
+                for _ in 0..<cs {
+                    let rr = Float(b[i]) / 255, gg = Float(b[i + 1]) / 255, bb = Float(b[i + 2]) / 255
+                    let l = 0.2126 * rr + 0.7152 * gg + 0.0722 * bb
+                    sr += rr; sg += gg; sb += bb; sy += l; syy += l * l
+                    i += 4
+                }
+            }
+            let m = sy * inv
+            return (SIMD3<Float>(sr * inv, sg * inv, sb * inv), max(syy * inv - m * m, 0).squareRoot())
+        }
+        var p: [SIMD3<Float>] = [], f: [SIMD3<Float>] = [], wt: [Float] = []
+        p.reserveCapacity(gw * gh); f.reserveCapacity(gw * gh); wt.reserveCapacity(gw * gh)
+        for gy in 0..<gh {
+            for gx in 0..<gw {
+                let (a, sa) = cell(pb, pw, py0 + gy * cs, px0 + gx * cs)
+                let (b, sb) = cell(fb, fw, fy0 + gy * cs, fx0 + gx * cs)
+                let ok = a.max() < 0.96 && b.max() < 0.96
+                    && ColorMath.dot3(a, ColorMath.luma709) > 0.03 && ColorMath.dot3(b, ColorMath.luma709) > 0.03
+                p.append(a); f.append(b)
+                // 纹理多的格子（边缘、细节）对一两个像素的残余错位最敏感，权重低
+                wt.append(ok ? expf(-(sa + sb) / 0.03) : 0)
+            }
+        }
+        return (p, f, wt)
     }
 }

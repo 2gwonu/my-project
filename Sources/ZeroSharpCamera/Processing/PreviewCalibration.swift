@@ -13,7 +13,7 @@ struct CalibrationCurve: Codable, Equatable {
     var count: Int
     /// 按颜色校准的参数（见 PreviewColorModel）；nil = 还没学过（旧数据）
     var hue: [Float]? = nil
-    /// 按颜色校准累加的最小二乘方程（每拍一张旧数据乘 0.9）
+    /// 按颜色校准累加的最小二乘方程（每拍一张旧数据乘 0.97）
     var normalA: [Double]? = nil
     var normalB: [Double]? = nil
 
