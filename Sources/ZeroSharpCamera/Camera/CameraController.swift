@@ -27,8 +27,12 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     private var activeLens: LensKind = .wide
     /// 设置里打开了“主摄 4800 万 ProRAW”
     private var proRAWPreferred = false
-    /// 当前实际使用的是 ProRAW（只有主摄、且设备支持时才会是 true）
+    /// 当前实际使用的是 ProRAW（主摄 4800 万，或者前置摄像头）
     private var proRAWActive = false
+    /// 当前是主摄 4800 万 ProRAW（拍摄优先级的特殊处理只针对它）
+    private var proRAW48Active = false
+    /// 前置摄像头：取景框和照片都镜像（像照镜子）。只在 sessionQueue 访问
+    private var mirrorFront = true
     /// ProRAW 先用“最少处理”优先级（.speed）拍：系统多帧合成最少。
     /// 如果这台手机在 .speed 下只给 1200 万，就记住，之后改用系统要求的最高画质优先级。
     private var proRAWNeedsQuality = UserDefaults.standard.bool(forKey: "proRAW48NeedsQuality")
@@ -79,7 +83,8 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         return c
     }()
 
-    var onReady: (@Sendable ([LensOption], ClosedRange<Float>, LensKind) -> Void)?
+    /// 镜头列表、曝光补偿范围、起始镜头、有没有前置摄像头
+    var onReady: (@Sendable ([LensOption], ClosedRange<Float>, LensKind, Bool) -> Void)?
     var onLensChanged: (@Sendable (LensKind, Bool, ClosedRange<Float>) -> Void)?
     /// 换镜头耗时（毫秒）：相机重新配置用时、从点按到新镜头第一帧画面的用时
     var onLensTiming: (@Sendable (Int, Int) -> Void)?
@@ -218,9 +223,26 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         sessionQueue.async { [self] in
             guard proRAWPreferred != on else { return }
             proRAWPreferred = on
-            guard isConfigured, let device = deviceInput?.device, device.deviceType == .builtInWideAngleCamera else { return }
+            guard isConfigured, let device = deviceInput?.device, Self.isBackWide(device) else { return }
             _ = attach(device: device)
         }
+    }
+
+    /// 前置摄像头是否镜像（取景框和照片一起变，所见即所得）
+    func setMirrorFront(_ on: Bool) {
+        sessionQueue.async { [self] in
+            guard mirrorFront != on else { return }
+            mirrorFront = on
+            guard isConfigured, let device = deviceInput?.device, device.position == .front else { return }
+            session.beginConfiguration()
+            configureConnections(device)
+            session.commitConfiguration()
+        }
+    }
+
+    /// 后置主摄（前置摄像头的类型也是 builtInWideAngleCamera，要看位置）
+    private static func isBackWide(_ device: AVCaptureDevice) -> Bool {
+        device.deviceType == .builtInWideAngleCamera && device.position == .back
     }
 
     func stop() {
@@ -282,10 +304,14 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
                     options.append(LensOption(kind: .wide2x, label: "2", zoom: 2))
                 case .tele:
                     options.append(LensOption(kind: .tele, label: teleLabel, zoom: CGFloat(Double(teleLabel) ?? 3)))
-                case .wide2x:
+                case .wide2x, .front:
                     break
                 }
             }
+        }
+        // 前置摄像头：启动时不探测（每探测一颗镜头相机都要重新配置，会拖慢启动），第一次切过去时再确认能不能拍 RAW
+        if let front = AVCaptureDevice.default(LensKind.front.deviceType, for: .video, position: .front) {
+            devices[.front] = front
         }
 
         let startKind: LensKind
@@ -305,7 +331,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         isConfigured = true
         addSessionObservers()
         _ = readiness
-        onReady?(options.sorted { $0.kind.order < $1.kind.order }, biasRange(startDevice), startKind)
+        onReady?(options.sorted { $0.kind.order < $1.kind.order }, biasRange(startDevice), startKind, devices[.front] != nil)
     }
 
     private func biasRange(_ device: AVCaptureDevice) -> ClosedRange<Float> {
@@ -331,7 +357,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
 
     /// 把设备接到会话上，选格式，关闭系统算法，确认 Bayer RAW 可用。
     private func attach(device: AVCaptureDevice) -> Bool {
-        let want48 = proRAWPreferred && device.deviceType == .builtInWideAngleCamera
+        let want48 = proRAWPreferred && Self.isBackWide(device)
         let cacheKey = device.uniqueID + (want48 ? "|48" : "|12")
 
         // 快速路径（换镜头时几乎总是走这里：启动时已经为每颗镜头选好了格式）：
@@ -355,6 +381,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             } catch {}
             configureLocked(device)
             applyPipelineWeight()
+            configureConnections(device)
             session.commitConfiguration()
             switchMark("提交配置")
             // 刚提交配置时，拍照输出“可用的 RAW 格式”列表可能还没跟上新镜头（短暂为空）。
@@ -382,6 +409,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         deviceInput = input
         if session.canSetSessionPreset(.photo) { session.sessionPreset = .photo }
         applyPipelineWeight()
+        configureConnections(device)
         session.commitConfiguration()
 
         var ok = false
@@ -391,7 +419,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             // 每试一个格式相机都要重新配置一次，所以只试排名最前的两个；提交后稍等“可用 RAW 格式”列表跟上。
             for (i, format) in Self.rankedFormats(for: device, want48: want48).prefix(2).enumerated() {
                 apply(format: format, to: device)
-                if waitForRAW(maxMS: 250) != nil {
+                if waitForRAW(maxMS: device.position == .front ? 600 : 250) != nil {
                     chosenFormats[cacheKey] = format
                     switchMark("候选格式 \(i + 1) 可用")
                     ok = true
@@ -406,7 +434,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             if session.canSetSessionPreset(.photo) { session.sessionPreset = .photo }
             session.commitConfiguration()
             configureLocked(device)
-            ok = waitForRAW(maxMS: 500) != nil
+            ok = waitForRAW(maxMS: device.position == .front ? 800 : 500) != nil
             if ok {
                 // 记住系统预设选中的格式：之后换镜头直接走快速路径（以前没记，每次换镜头都把上面的流程重走一遍，近 2 秒）
                 chosenFormats[cacheKey] = device.activeFormat
@@ -436,6 +464,31 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         guard let t0 = switchStepStart else { return }
         let now = CACurrentMediaTime()
         switchSteps.append("\(step) \(Int((now - t0) * 1000))")
+    }
+
+    /// 取景视频和拍照的连接方向 / 镜像（必须在 begin/commitConfiguration 之内调用：
+    /// 换输入时系统会新建连接，属性回到默认值；会话运行中单独改连接属性会让相机多重新配置一次）。
+    /// · 后置：取景视频保持传感器原始方向（取景处理里转成竖屏），不镜像——和以前完全一样。
+    /// · 前置：取景视频由系统转成竖屏（90°），镜像按设置。用系统对“竖屏 + 是否镜像”的定义去转，
+    ///   不自己假设前置传感器的读出方向。
+    /// · 拍照：一律不镜像（RAW 的旋转 / 镜像只是元数据），需要镜像时在冲洗时翻转，和取景框一致。
+    private func configureConnections(_ device: AVCaptureDevice) {
+        let front = device.position == .front
+        if let c = videoOutput.connection(with: .video) {
+            let angle: CGFloat = front ? 90 : 0
+            if c.isVideoRotationAngleSupported(angle), c.videoRotationAngle != angle {
+                c.videoRotationAngle = angle
+            }
+            if c.isVideoMirroringSupported {
+                c.automaticallyAdjustsVideoMirroring = false
+                let m = front && mirrorFront
+                if c.isVideoMirrored != m { c.isVideoMirrored = m }
+            }
+        }
+        if let c = photoOutput.connection(with: .video), c.isVideoMirroringSupported {
+            c.automaticallyAdjustsVideoMirroring = false
+            if c.isVideoMirrored { c.isVideoMirrored = false }
+        }
     }
 
     /// 拍照管线按实际要拍的东西配置，越轻换镜头时重新配置越快（必须在 begin/commitConfiguration 之内调用）。
@@ -539,9 +592,16 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         func area(_ d: CMVideoDimensions) -> Int { Int(d.width) * Int(d.height) }
         let big = dims.filter { area($0) >= 40_000_000 }.max { area($0) < area($1) }
 
-        let useProRAW = proRAWPreferred && device.deviceType == .builtInWideAngleCamera
+        let useProRAW = proRAWPreferred && Self.isBackWide(device)
             && big != nil && photoOutput.isAppleProRAWSupported
-        if photoOutput.isAppleProRAWEnabled != useProRAW {
+        let front = device.position == .front
+        if front {
+            // 前置摄像头：苹果不提供 Bayer RAW，只能拍 ProRAW。打开后在前置上不再关掉：
+            // 刚换镜头时“是否支持 ProRAW”可能短暂读到 false，来回开关会让相机反复重新配置
+            if photoOutput.isAppleProRAWSupported && !photoOutput.isAppleProRAWEnabled {
+                photoOutput.isAppleProRAWEnabled = true
+            }
+        } else if photoOutput.isAppleProRAWEnabled != useProRAW {
             photoOutput.isAppleProRAWEnabled = useProRAW
         }
 
@@ -559,12 +619,19 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
                 AVCapturePhotoOutput.isBayerRAWPixelFormat($0)
             }
         }
+        if rawFormat == nil && front {
+            // 前置：没有 Bayer RAW（正常情况）→ ProRAW
+            rawFormat = photoOutput.availableRawPhotoPixelFormatTypes.first {
+                AVCapturePhotoOutput.isAppleProRAWPixelFormat($0)
+            }
+        }
         guard let raw = rawFormat else { return false }
         proRAWActive = AVCapturePhotoOutput.isAppleProRAWPixelFormat(raw)
+        proRAW48Active = proRAWActive && useProRAW
 
         // 照片尺寸：必须从当前格式支持的列表里选，否则系统会抛异常
         let target: CMVideoDimensions?
-        if proRAWActive {
+        if proRAW48Active {
             target = big
         } else {
             target = dims.min { abs(area($0) - 12_000_000) < abs(area($1) - 12_000_000) }
@@ -654,6 +721,9 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             } else {
                 if let back = devices[current] { _ = attach(device: back) }
                 let range = deviceInput.map { biasRange($0.device) } ?? -2...2
+                if target == .front {
+                    onNotice?("这台手机的前置摄像头拍不了 RAW（系统既不提供 Bayer RAW 也不提供 ProRAW），已留在后置。")
+                }
                 onLensChanged?(activeLens, false, range)
             }
         }
@@ -1177,8 +1247,8 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             if maxDims.width > 0 && maxDims.height > 0 {
                 settings.maxPhotoDimensions = maxDims
             }
-            let triedLowProcessing = proRAWActive && !proRAWNeedsQuality
-            if proRAWActive && proRAWNeedsQuality {
+            let triedLowProcessing = proRAW48Active && !proRAWNeedsQuality
+            if proRAW48Active && proRAWNeedsQuality {
                 settings.photoQualityPrioritization = photoOutput.maxPhotoQualityPrioritization
             } else {
                 settings.photoQualityPrioritization = .speed
@@ -1265,8 +1335,11 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         }
         let frameExposure: Float? = frameISO > 0 && frameTime > 0 ? frameISO * frameTime : nil
         let frameEV100 = AutoExposure.ev100(iso: frameISO, exposureTime: frameTime, fNumber: frameF)
+        // 前置的取景视频已经由系统转成竖屏（见 configureConnections），后置还是传感器原始方向
+        let upright = abs(connection.videoRotationAngle - 90) < 1
         preview.process(pixelBuffer: pixelBuffer, exposureKey: key, frameExposure: frameExposure,
-                        frameEV100: frameEV100, source: device.map { ObjectIdentifier($0).hashValue } ?? 0)
+                        frameEV100: frameEV100, source: device.map { ObjectIdentifier($0).hashValue } ?? 0,
+                        upright: upright)
 
         let now = ProcessInfo.processInfo.systemUptime
         if now - lastMeterTick >= 0.2 {

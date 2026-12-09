@@ -449,7 +449,8 @@ struct CameraScreen: View {
 
     private var lensSelector: some View {
         HStack(spacing: 10) {
-            ForEach(model.lenses) { lens in
+            // 前置只有一颗镜头：只留翻转按钮
+            ForEach(model.isFront ? [] : model.lenses) { lens in
                 let selected = model.isActive(lens)
                 Button {
                     UISelectionFeedbackGenerator().selectionChanged()
@@ -468,6 +469,24 @@ struct CameraScreen: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("\(lens.label) 倍")
+            }
+            if model.frontAvailable {
+                Button {
+                    UISelectionFeedbackGenerator().selectionChanged()
+                    model.flipCamera()
+                } label: {
+                    Image(systemName: "arrow.triangle.2.circlepath")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(model.isFront ? Color.yellow : Color.white)
+                        .rotationEffect(.degrees(motion.uiAngle))
+                        .frame(width: 30, height: 30)
+                        .background(Color.black.opacity(0.35), in: Circle())
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(model.lensSwitching || model.phase != .ready)
+                .accessibilityLabel(model.isFront ? "切换到后置摄像头" : "切换到前置摄像头")
             }
         }
         .padding(.horizontal, 4)

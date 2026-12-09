@@ -29,6 +29,7 @@ final class AppSettings: ObservableObject {
         static let selfTimer = "selfTimer"
         static let saveLocation = "saveLocation"
         static let autoMacro = "autoMacro"
+        static let mirrorFront = "mirrorFront"
         static let focusPeaking = "focusPeaking"
     }
 
@@ -69,6 +70,8 @@ final class AppSettings: ObservableObject {
     @Published var saveLocation: Bool { didSet { d.set(saveLocation, forKey: K.saveLocation) } }
     /// 太近对不上焦时自动切到超广角微距
     @Published var autoMacro: Bool { didSet { d.set(autoMacro, forKey: K.autoMacro) } }
+    /// 前置摄像头镜像（取景框和照片一起，像照镜子）；关闭 = 都不镜像（别人看到的样子）
+    @Published var mirrorFront: Bool { didSet { d.set(mirrorFront, forKey: K.mirrorFront) } }
     /// 手动对焦时显示峰值对焦
     @Published var focusPeaking: Bool { didSet { d.set(focusPeaking, forKey: K.focusPeaking) } }
 
@@ -148,6 +151,7 @@ final class AppSettings: ObservableObject {
             K.selfTimer: 0,
             K.saveLocation: false,
             K.autoMacro: true,
+            K.mirrorFront: true,
             K.focusPeaking: true
         ])
         fileFormat = OutputFileFormat(rawValue: d.string(forKey: K.fileFormat) ?? "") ?? .jpeg
@@ -173,6 +177,7 @@ final class AppSettings: ObservableObject {
         selfTimer = d.integer(forKey: K.selfTimer)
         saveLocation = d.bool(forKey: K.saveLocation)
         autoMacro = d.bool(forKey: K.autoMacro)
+        mirrorFront = d.bool(forKey: K.mirrorFront)
         focusPeaking = d.bool(forKey: K.focusPeaking)
     }
 

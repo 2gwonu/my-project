@@ -24,6 +24,16 @@ final class CameraViewModel: ObservableObject {
     @Published private(set) var zoom: CGFloat = 1
     /// 换镜头期间又要求了别的镜头：换完再接着换
     private var pendingLens: LensKind?
+    /// 这台手机有前置摄像头（翻转按钮）
+    @Published var frontAvailable = false
+    /// 正在用前置摄像头
+    var isFront: Bool { currentLens == .front }
+    /// 切到前置之前的倍率：翻回后置时恢复
+    private var backZoom: CGFloat = 1
+    /// 正在切向前置（失败时用来恢复倍率、给出专门的提示）
+    private var flippingToFront = false
+    /// 本次运行是否已经提示过“前置是 ProRAW”
+    private var frontNoticeShown = false
 
     // MARK: 省电：看不见的东西不算
     /// 要不要从取景画面抓一帧给风格抽屉（抓到一帧就自动关掉）
@@ -205,6 +215,10 @@ final class CameraViewModel: ObservableObject {
             .removeDuplicates()
             .sink { cam.setProRAW48($0) }
             .store(in: &cancellables)
+        settings.$mirrorFront
+            .removeDuplicates()
+            .sink { cam.setMirrorFront($0) }
+            .store(in: &cancellables)
         // 高光优先测光：需要自动亮度把成片亮度补回来，所以两个都打开才生效
         settings.$highlightProtect
             .combineLatest(settings.$autoBrightness)
@@ -336,10 +350,11 @@ final class CameraViewModel: ObservableObject {
     }
 
     private func wireCamera() {
-        camera.onReady = { [weak self] lenses, range, kind in
+        camera.onReady = { [weak self] lenses, range, kind, hasFront in
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.lenses = lenses
+                self.frontAvailable = hasFront
                 self.biasRange = range
                 self.currentLens = kind.physical
                 self.zoom = self.baseZoom(kind)
@@ -353,9 +368,21 @@ final class CameraViewModel: ObservableObject {
                 self.currentLens = kind.physical
                 self.biasRange = range
                 self.lensSwitching = false
+                let wasFlippingToFront = self.flippingToFront
+                self.flippingToFront = false
+                if ok, kind == .front, self.rawIsProRAW, !self.frontNoticeShown {
+                    // 如实告诉用户：前置拍的是 ProRAW，不是零处理的单帧 Bayer RAW
+                    self.frontNoticeShown = true
+                    self.showToast("前置摄像头只能拍 ProRAW（系统限制）：已含苹果的多帧合成和降噪。冲洗时照样不锐化、不做局部色调映射。")
+                }
                 if !ok {
                     self.pendingLens = nil
-                    self.showToast("切换镜头失败")
+                    if wasFlippingToFront {
+                        // 前置拍不了 RAW：控制器已经给出专门的提示；倍率回到切换前
+                        self.zoom = self.backZoom
+                    } else {
+                        self.showToast("切换镜头失败")
+                    }
                 } else if let next = self.pendingLens {
                     self.pendingLens = nil
                     self.requestLens(next)
@@ -794,6 +821,7 @@ final class CameraViewModel: ObservableObject {
     /// 改倍率。interactive = 正在双指缩放：只要当前镜头还能裁出这个倍率就先不换镜头（画面连续不卡），
     /// 松手后再换到最合适的镜头；当前镜头裁不出来（往广角缩）时立刻换。
     func setZoom(_ z: CGFloat, interactive: Bool) {
+        guard !isFront else { return }    // 前置只有一颗镜头，不变焦
         let clamped = min(max(z, minZoom), maxZoom)
         guard abs(clamped - zoom) > 0.0005 || !interactive else { return }
         // 用户自己变焦：退出微距（下面会换回这个倍率最合适的镜头）
@@ -820,6 +848,7 @@ final class CameraViewModel: ObservableObject {
 
     /// 双指缩放结束：换到最合适的镜头
     func endZoomGesture() {
+        guard !isFront else { return }
         let best = bestLens(for: zoom)
         if best != currentLens { requestLens(best) }
     }
@@ -838,6 +867,24 @@ final class CameraViewModel: ObservableObject {
         previewMailbox.send(.begin(fromZoom: from ?? displayedZoom, toZoom: max(zoom, baseZoom(target)),
                                    waitsForLens: true))
         camera.select(lens: target)
+    }
+
+    /// 前后摄像头翻转。前置不变焦（倍率 1），翻回后置时回到之前的倍率和镜头。
+    /// 取景框：定格当前画面，新摄像头出画面后淡入（不做缩放动画）
+    func flipCamera() {
+        guard frontAvailable, phase == .ready, !lensSwitching else { return }
+        if macroActive { macroActive = false }
+        if isFront {
+            zoom = backZoom
+            let target = bestLens(for: zoom)
+            requestLens(target, from: max(zoom, baseZoom(target)))
+        } else {
+            backZoom = zoom
+            zoom = 1
+            flippingToFront = true
+            requestLens(.front, from: 1)
+        }
+        pushPreviewState()
     }
 
     /// 镜头按钮上显示的文字：当前所在的那颗按钮显示实际倍率（例如 1.4×）
@@ -861,8 +908,12 @@ final class CameraViewModel: ObservableObject {
         let c = crop
         let x = 0.5 + (p.x - 0.5) / c
         let y = 0.5 + (p.y - 0.5) / c
-        // 竖屏 + 后置摄像头：设备坐标 = (y, 1 - x)
-        camera.focus(at: CGPoint(x: y, y: 1 - x), meter: meter)
+        // 竖屏：设备坐标（传感器横屏方向）= (y, 1 - x)；前置镜像时画面左右翻过，= (y, x)
+        if isFront && settings.mirrorFront {
+            camera.focus(at: CGPoint(x: y, y: x), meter: meter)
+        } else {
+            camera.focus(at: CGPoint(x: y, y: 1 - x), meter: meter)
+        }
     }
 
     func resetMetering() {
@@ -922,6 +973,7 @@ final class CameraViewModel: ObservableObject {
         // 点按测光 / 手动曝光时以相机的实际曝光为准，成片不再做自动亮度（和取景框一致）
         if !autoBrightnessActive { processing.autoBrightness = false }
         processing.captureOffset = min(highlightBias, 0)
+        processing.mirror = isFront && settings.mirrorFront
         let context = CaptureContext(
             look: look(for: style, adjustments: adjustments),
             styleID: style.id,
@@ -996,7 +1048,8 @@ final class CameraViewModel: ObservableObject {
                                                             wbNeutral: wbNeutral.map { [$0.x, $0.y] },
                                                             spotMetered: context.settings.autoBrightness ? nil : (settings.autoBrightness ? true : nil),
                                                             captureOffset: context.settings.captureOffset,
-                                                            aspect: context.settings.aspect.rawValue))
+                                                            aspect: context.settings.aspect.rawValue,
+                                                            mirrored: context.settings.mirror ? true : nil))
             recentAssetIDs = records.ids
             if wantedDNG && saved.dngFailed {
                 showToast("照片已保存，但 DNG 原片没能保存：\(saved.pairError ?? "未知错误")")
@@ -1051,6 +1104,7 @@ final class CameraViewModel: ObservableObject {
         if record?.spotMetered == true { s.autoBrightness = false }
         s.captureOffset = record?.captureOffset ?? 0
         s.aspect = record?.aspect.flatMap(FrameAspect.init(rawValue:)) ?? .r4x3
+        s.mirror = record?.mirrored ?? false
         return s
     }
 

@@ -25,6 +25,8 @@ struct CaptureRecord: Codable {
     var captureOffset: Float? = nil
     /// 画幅（"3:2" 等）；旧记录没有这一项 = 4:3
     var aspect: String? = nil
+    /// 成片左右镜像了（前置摄像头 + 镜像）；重新冲洗时保持一致
+    var mirrored: Bool? = nil
 }
 
 final class CaptureRecordStore {

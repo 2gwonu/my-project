@@ -21,6 +21,8 @@ struct ProcessingSettings {
     var captureOffset: Float = 0
     /// 画幅（成片最后一步从中心裁切；自动亮度、白平衡、取景校准统计仍按整幅 4:3，和取景框一致）
     var aspect: FrameAspect = .r4x3
+    /// 左右镜像（前置摄像头打开“镜像”时，和取景框一致）。只翻转成片，DNG 原片保持真实方向
+    var mirror = false
 }
 
 /// 记录最近一次冲洗实际用到的 RAW 解码器版本，设置页里显示
@@ -175,7 +177,8 @@ final class RAWDeveloper {
             raw.neutralTint = n.y
         }
 
-        guard let decoded = raw.outputImage else { throw DevelopError.cannotOpenRAW }
+        guard var decoded = raw.outputImage else { throw DevelopError.cannotOpenRAW }
+        if settings.mirror { decoded = decoded.oriented(.upMirrored) }
         let scene = Self.centerCrop(decoded, factor: crop)
 
         let frame = FrameParameters(autoEV: autoEV, biasEV: biasEV, whiteLevel: 1.0,

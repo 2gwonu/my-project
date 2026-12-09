@@ -196,7 +196,7 @@ final class PreviewProcessor {
     ///   - frameExposure: 这一帧的 ISO × 快门时间（秒）；没有时按不变处理
     ///   - frameEV100: 这一帧的 EV100（快门、ISO、光圈）；自动亮度用它判断场景本来有多亮
     func process(pixelBuffer: CVPixelBuffer, exposureKey: Float? = nil, frameExposure: Float? = nil,
-                 frameEV100: Float? = nil, source: Int = 0) {
+                 frameEV100: Float? = nil, source: Int = 0, upright: Bool = false) {
         lock.lock()
         let st = state
         let reset = needsEVReset
@@ -213,7 +213,8 @@ final class PreviewProcessor {
 
         // 视频流是 sRGB（activeColorSpace = .sRGB），Core Image 会线性化并转到工作空间
         var img = CIImage(cvPixelBuffer: pixelBuffer, options: [.colorSpace: ColorSpaces.sRGB])
-        img = img.oriented(.right)   // 后置摄像头、竖屏
+        // 后置：传感器原始方向 → 转成竖屏；前置：系统已经转成竖屏（含镜像设置），不再转
+        if !upright { img = img.oriented(.right) }
         img = RAWDeveloper.centerCrop(img, factor: st.crop)
         let extent = img.extent
 
