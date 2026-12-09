@@ -62,6 +62,7 @@ final class PreviewRenderer: NSObject, MTKViewDelegate {
 
     private struct Transition {
         var frozen: CIImage            // 定格画面（已按视图尺寸排好，视图坐标）
+        var frozenSoft: CIImage        // 同一画面的模糊版（只在开始时渲染一次）
         var frozenSource: Int
         var start: CFTimeInterval
         var fromZoom: CGFloat
@@ -132,8 +133,8 @@ final class PreviewRenderer: NSObject, MTKViewDelegate {
                 t.incomingStart = nil
                 transition = t
             } else {
-                guard let frozen = snapshot(), let shown = lastShown else { return }
-                transition = Transition(frozen: frozen, frozenSource: shown.source, start: now,
+                guard let shown = lastShown, let frozen = snapshot(), let soft = soften(frozen) else { return }
+                transition = Transition(frozen: frozen, frozenSoft: soft, frozenSource: shown.source, start: now,
                                         fromZoom: max(fromZoom, 0.01), toZoom: max(toZoom, 0.01),
                                         waitsForLens: waitsForLens)
             }
@@ -167,25 +168,42 @@ final class PreviewRenderer: NSObject, MTKViewDelegate {
         return !t.waitsForLens || f.source != t.frozenSource
     }
 
-    /// 把当前显示的画面渲染成一张纹理（视图坐标），之后的过渡只对这张图做缩放和模糊
+    /// 把当前显示的画面渲染成一张纹理（视图坐标），之后的过渡只对这张图做缩放和淡入淡出
     private func snapshot() -> CIImage? {
-        guard let view, let device = GPU.device, let shown = lastShown,
-              let cb = commandQueue?.makeCommandBuffer() else { return nil }
-        let size = view.drawableSize
-        guard size.width > 0, size.height > 0 else { return nil }
+        guard let view, let shown = lastShown else { return nil }
+        return renderToTexture(fitted(shown.image, in: view.drawableSize), size: view.drawableSize)
+    }
+
+    /// 定格画面的模糊版：开始过渡时渲染一次。等相机期间在清晰版和模糊版之间淡入淡出，
+    /// 不用每帧改变模糊半径（Core Image 每换一个半径都要重新构建模糊计算，过渡会一顿一顿）
+    private func soften(_ image: CIImage) -> CIImage? {
+        let size = image.extent.size
+        let soft = image.clampedToExtent()
+            .applyingGaussianBlur(sigma: 7 * Double(size.width) / 1200)
+            .cropped(to: image.extent)
+        return renderToTexture(soft, size: size)
+    }
+
+    private func renderToTexture(_ image: CIImage, size: CGSize) -> CIImage? {
+        guard let device = GPU.device, let cb = commandQueue?.makeCommandBuffer(),
+              size.width > 0, size.height > 0 else { return nil }
         let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: Int(size.width),
                                                             height: Int(size.height), mipmapped: false)
         desc.usage = [.shaderRead, .shaderWrite, .renderTarget]
         desc.storageMode = .private
         guard let tex = device.makeTexture(descriptor: desc) else { return nil }
         let bounds = CGRect(origin: .zero, size: size)
-        ciContext.render(fitted(shown.image, in: size), to: tex, commandBuffer: cb, bounds: bounds,
-                         colorSpace: ColorSpaces.sRGB)
+        ciContext.render(image, to: tex, commandBuffer: cb, bounds: bounds, colorSpace: ColorSpaces.sRGB)
         cb.commit()
         guard let img = CIImage(mtlTexture: tex, options: [.colorSpace: ColorSpaces.sRGB]) else { return nil }
         let flipped = img.oriented(.downMirrored)
         return flipped.transformed(by: CGAffineTransform(translationX: -flipped.extent.minX,
                                                          y: -flipped.extent.minY))
+    }
+
+    /// 整体乘一个不透明度
+    private static func fade(_ image: CIImage, _ alpha: CGFloat) -> CIImage {
+        image.applyingFilter("CIColorMatrix", parameters: ["inputAVector": CIVector(x: 0, y: 0, z: 0, w: alpha)])
     }
 
     private func startDisplayLink() {
@@ -261,22 +279,24 @@ final class PreviewRenderer: NSObject, MTKViewDelegate {
             .concatenating(CGAffineTransform(scaleX: k, y: k))
             .concatenating(CGAffineTransform(translationX: center.x, y: center.y))
         var frozen = t.frozen.transformed(by: scale)
-        // 2. 等相机期间逐渐轻微模糊（缩放动画快结束时才开始）
+        // 2. 等相机期间逐渐变柔（缩放动画快结束时才开始）：清晰版上叠加越来越不透明的模糊版
         let wait = min(max((now - t.start - Self.zoomDuration * 0.8) / 0.35, 0), 1)
         if wait > 0 {
-            frozen = frozen.clampedToExtent()
-                .applyingGaussianBlur(sigma: Double(wait) * 6 * Double(size.width) / 1200)
+            frozen = Self.fade(t.frozenSoft.transformed(by: scale), CGFloat(wait)).composited(over: frozen)
         }
         frozen = frozen.cropped(to: bounds)
         if k < 1 {
-            // 往广角缩：四周露出来的地方用同一画面的大模糊铺满（不露黑边）
-            let fill = t.frozen.clampedToExtent()
-                .transformed(by: CGAffineTransform(scaleX: 0.25, y: 0.25))
-                .applyingGaussianBlur(sigma: 10)
-                .transformed(by: CGAffineTransform(scaleX: 4, y: 4))
-                .applyingFilter("CIColorControls", parameters: [kCIInputBrightnessKey: -0.08])
+            // 往广角缩：四周露出来的地方用同一画面的模糊版放大铺满（不露黑边），略压暗
+            let cover = t.frozenSoft
+                .transformed(by: CGAffineTransform(translationX: -center.x, y: -center.y)
+                    .concatenating(CGAffineTransform(scaleX: 1.15, y: 1.15))
+                    .concatenating(CGAffineTransform(translationX: center.x, y: center.y)))
+                .applyingFilter("CIColorMatrix", parameters: [
+                    "inputRVector": CIVector(x: 0.85, y: 0, z: 0, w: 0),
+                    "inputGVector": CIVector(x: 0, y: 0.85, z: 0, w: 0),
+                    "inputBVector": CIVector(x: 0, y: 0, z: 0.85, w: 0)])
                 .cropped(to: bounds)
-            frozen = frozen.composited(over: fill)
+            frozen = frozen.composited(over: cover)
         }
 
         // 3. 新画面到了就交叉淡入
@@ -289,9 +309,7 @@ final class PreviewRenderer: NSObject, MTKViewDelegate {
             let a = min(max((now - (t.incomingStart ?? now)) / Self.fadeDuration, 0), 1)
             if a > 0 {
                 let live = fitted(f.image, in: size)
-                let faded = live.applyingFilter("CIColorMatrix",
-                                                parameters: ["inputAVector": CIVector(x: 0, y: 0, z: 0, w: CGFloat(a))])
-                output = faded.composited(over: frozen)
+                output = Self.fade(live, CGFloat(a)).composited(over: frozen)
             }
             lastVersion = f.version
             lastShown = f

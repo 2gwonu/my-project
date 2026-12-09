@@ -414,8 +414,10 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     }
 
     private func finishAttach(_ device: AVCaptureDevice) {
-        if let c = videoOutput.connection(with: .video), c.isVideoStabilizationSupported {
-            c.preferredVideoStabilizationMode = .off   // 关闭防抖：避免取景画面被裁切
+        // 关闭防抖：避免取景画面被裁切。只在不是 .off 时才设（会话运行中改连接属性会让相机再重新配置一次）
+        if let c = videoOutput.connection(with: .video), c.isVideoStabilizationSupported,
+           c.preferredVideoStabilizationMode != .off {
+            c.preferredVideoStabilizationMode = .off
         }
         // 旋转协调器：拍摄时读取“水平拍摄角度”，写入照片方向（Apple 的 AVCam 示例也在非主线程创建）
         rotationCoordinator = AVCaptureDevice.RotationCoordinator(device: device, previewLayer: nil)
