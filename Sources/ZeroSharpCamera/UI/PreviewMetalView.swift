@@ -195,10 +195,9 @@ final class PreviewRenderer: NSObject, MTKViewDelegate {
         let bounds = CGRect(origin: .zero, size: size)
         ciContext.render(image, to: tex, commandBuffer: cb, bounds: bounds, colorSpace: ColorSpaces.sRGB)
         cb.commit()
-        guard let img = CIImage(mtlTexture: tex, options: [.colorSpace: ColorSpaces.sRGB]) else { return nil }
-        let flipped = img.oriented(.downMirrored)
-        return flipped.transformed(by: CGAffineTransform(translationX: -flipped.extent.minX,
-                                                         y: -flipped.extent.minY))
+        // Core Image 写入纹理和从纹理读回用的是同一套坐标约定，读回来就是正的，不需要再翻转
+        // （之前多翻了一次，过渡时定格画面上下颠倒）
+        return CIImage(mtlTexture: tex, options: [.colorSpace: ColorSpaces.sRGB])
     }
 
     /// 整体乘一个不透明度

@@ -163,6 +163,12 @@ struct SettingsView: View {
                     Section {
                         LabeledContent("相机重新配置", value: "\(t.config) 毫秒")
                         LabeledContent("新镜头出画面", value: "\(t.firstFrame) 毫秒")
+                        if let steps = model.lastLensSteps {
+                            Text(steps)
+                                .font(.caption.monospaced())
+                                .foregroundStyle(.secondary)
+                                .textSelection(.enabled)
+                        }
                     } header: {
                         Text("上次换镜头耗时")
                     } footer: {

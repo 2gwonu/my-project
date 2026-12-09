@@ -50,6 +50,9 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     private var switchStartedAt: CFTimeInterval?
     private var switchConfigMS = 0
     private weak var switchTarget: AVCaptureDevice?
+    /// 换镜头分步计时（只在 sessionQueue 上访问）
+    private var switchStepStart: CFTimeInterval?
+    private var switchSteps: [String] = []
     /// 高光优先测光（只在 sessionQueue 访问）
     private let highlightGuard = HighlightGuard()
     private var highlightProtect = false
@@ -80,6 +83,8 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     var onLensChanged: (@Sendable (LensKind, Bool, ClosedRange<Float>) -> Void)?
     /// 换镜头耗时（毫秒）：相机重新配置用时、从点按到新镜头第一帧画面的用时
     var onLensTiming: (@Sendable (Int, Int) -> Void)?
+    /// 换镜头各步骤（文字，毫秒从点按算起），设置页显示
+    var onLensSteps: (@Sendable (String) -> Void)?
     var onError: (@Sendable (String) -> Void)?
     var onShutter: (@Sendable () -> Void)?
     var onRAW: (@Sendable (Result<CapturedRAW, Error>) -> Void)?
@@ -351,10 +356,23 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             configureLocked(device)
             applyPipelineWeight()
             session.commitConfiguration()
-            if refreshRAWFormat() {
+            switchMark("提交配置")
+            // 刚提交配置时，拍照输出“可用的 RAW 格式”列表可能还没跟上新镜头（短暂为空）。
+            // 这颗镜头这个格式以前已经确认过能拍 RAW，所以这里稍等它跟上（每 20 毫秒看一次，最多 0.5 秒），
+            // 而不是马上走下面的完整流程（重新接镜头、逐个试格式，每一步都让相机再重新配置一次，要多花 1 秒多）。
+            var polls = 0
+            while !refreshRAWFormat() {
+                polls += 1
+                if polls > 25 { break }
+                Thread.sleep(forTimeInterval: 0.02)
+            }
+            if polls <= 25 {
+                switchMark(polls == 0 ? "RAW 就绪" : "RAW 就绪（等了 \(polls * 20) 毫秒）")
                 finishAttach(device)
+                switchMark("收尾")
                 return true
             }
+            switchMark("快速路径失败，走完整流程")
         }
 
         session.beginConfiguration()
@@ -395,7 +413,15 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         }
 
         if ok { finishAttach(device) }
+        switchMark(ok ? "完整流程完成" : "完整流程失败")
         return ok
+    }
+
+    /// 换镜头分步计时（只在换镜头过程中记录；sessionQueue 上调用）
+    private func switchMark(_ step: String) {
+        guard let t0 = switchStepStart else { return }
+        let now = CACurrentMediaTime()
+        switchSteps.append("\(step) \(Int((now - t0) * 1000))")
     }
 
     /// 拍照管线按实际要拍的东西配置，越轻换镜头时重新配置越快（必须在 begin/commitConfiguration 之内调用）。
@@ -596,7 +622,13 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             }
             // 不清空取景画面：切换期间保留最后一帧（界面上加一层模糊），和系统相机一样
             switchTimingLock.lock(); switchStartedAt = nil; switchTimingLock.unlock()
-            if attach(device: device) {
+            switchStepStart = t0
+            switchSteps = ["开始 \(Int((CACurrentMediaTime() - t0) * 1000))"]
+            let attached = attach(device: device)
+            let steps = switchSteps.joined(separator: " → ")
+            switchStepStart = nil
+            onLensSteps?(steps)
+            if attached {
                 switchTimingLock.lock()
                 switchStartedAt = t0
                 switchConfigMS = Int((CACurrentMediaTime() - t0) * 1000)
