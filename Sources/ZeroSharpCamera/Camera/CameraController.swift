@@ -360,14 +360,8 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             // 刚提交配置时，拍照输出“可用的 RAW 格式”列表可能还没跟上新镜头（短暂为空）。
             // 这颗镜头这个格式以前已经确认过能拍 RAW，所以这里稍等它跟上（每 20 毫秒看一次，最多 0.5 秒），
             // 而不是马上走下面的完整流程（重新接镜头、逐个试格式，每一步都让相机再重新配置一次，要多花 1 秒多）。
-            var polls = 0
-            while !refreshRAWFormat() {
-                polls += 1
-                if polls > 25 { break }
-                Thread.sleep(forTimeInterval: 0.02)
-            }
-            if polls <= 25 {
-                switchMark(polls == 0 ? "RAW 就绪" : "RAW 就绪（等了 \(polls * 20) 毫秒）")
+            if let waited = waitForRAW(maxMS: 500) {
+                switchMark(waited == 0 ? "RAW 就绪" : "RAW 就绪（等了 \(waited) 毫秒）")
                 finishAttach(device)
                 switchMark("收尾")
                 return true
@@ -393,28 +387,48 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         var ok = false
         do {
             // 优先选择：8 位 SDR（非 10 位 HDR 视频格式）、支持 sRGB、4:3、支持 1200 万像素拍照的格式
-            // （ProRAW 模式下改为优先支持 4800 万的格式），并逐个确认 RAW 真的可用
-            for format in Self.rankedFormats(for: device, want48: want48).prefix(6) {
+            // （ProRAW 模式下改为优先支持 4800 万的格式），并确认 RAW 真的可用。
+            // 每试一个格式相机都要重新配置一次，所以只试排名最前的两个；提交后稍等“可用 RAW 格式”列表跟上。
+            for (i, format) in Self.rankedFormats(for: device, want48: want48).prefix(2).enumerated() {
                 apply(format: format, to: device)
-                if refreshRAWFormat() {
+                if waitForRAW(maxMS: 250) != nil {
                     chosenFormats[cacheKey] = format
+                    switchMark("候选格式 \(i + 1) 可用")
                     ok = true
                     break
                 }
+                switchMark("候选格式 \(i + 1) 拍不了 RAW")
             }
         }
         if !ok {
-            // 退回系统 .photo 预设
+            // 退回系统 .photo 预设（有的机型 / 系统版本只有它选的格式能拍 Bayer RAW）
             session.beginConfiguration()
             if session.canSetSessionPreset(.photo) { session.sessionPreset = .photo }
             session.commitConfiguration()
             configureLocked(device)
-            ok = refreshRAWFormat()
+            ok = waitForRAW(maxMS: 500) != nil
+            if ok {
+                // 记住系统预设选中的格式：之后换镜头直接走快速路径（以前没记，每次换镜头都把上面的流程重走一遍，近 2 秒）
+                chosenFormats[cacheKey] = device.activeFormat
+                switchMark("系统预设格式可用（已记住）")
+            }
         }
 
         if ok { finishAttach(device) }
         switchMark(ok ? "完整流程完成" : "完整流程失败")
         return ok
+    }
+
+    /// 刚提交会话配置时，拍照输出“可用的 RAW 格式”列表可能还没跟上新的输入/格式。
+    /// 每 20 毫秒检查一次，最多等 maxMS 毫秒。返回实际等了多少毫秒；等不到返回 nil。
+    private func waitForRAW(maxMS: Int) -> Int? {
+        var waited = 0
+        while !refreshRAWFormat() {
+            if waited >= maxMS { return nil }
+            Thread.sleep(forTimeInterval: 0.02)
+            waited += 20
+        }
+        return waited
     }
 
     /// 换镜头分步计时（只在换镜头过程中记录；sessionQueue 上调用）

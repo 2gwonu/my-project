@@ -272,31 +272,19 @@ final class PreviewRenderer: NSObject, MTKViewDelegate {
         let bounds = CGRect(origin: .zero, size: size)
         let center = CGPoint(x: size.width / 2, y: size.height / 2)
 
-        // 1. 定格画面：缩放到当前倍率
-        let k = currentZoom(t, now: now) / t.fromZoom
+        // 1. 定格画面：缩放到当前倍率。只做放大（往长焦）；往广角时定格画面不缩小
+        //    （缩小会变成画中画的小框，四周只能补模糊，看着怪），直接变柔、等新画面淡入
+        let k = max(currentZoom(t, now: now) / t.fromZoom, 1)
         let scale = CGAffineTransform(translationX: -center.x, y: -center.y)
             .concatenating(CGAffineTransform(scaleX: k, y: k))
             .concatenating(CGAffineTransform(translationX: center.x, y: center.y))
         var frozen = t.frozen.transformed(by: scale)
         // 2. 等相机期间逐渐变柔（缩放动画快结束时才开始）：清晰版上叠加越来越不透明的模糊版
-        let wait = min(max((now - t.start - Self.zoomDuration * 0.8) / 0.35, 0), 1)
+        let wait = min(max((now - t.start - Self.zoomDuration * 0.8) / 0.30, 0), 1) * 0.8
         if wait > 0 {
             frozen = Self.fade(t.frozenSoft.transformed(by: scale), CGFloat(wait)).composited(over: frozen)
         }
         frozen = frozen.cropped(to: bounds)
-        if k < 1 {
-            // 往广角缩：四周露出来的地方用同一画面的模糊版放大铺满（不露黑边），略压暗
-            let cover = t.frozenSoft
-                .transformed(by: CGAffineTransform(translationX: -center.x, y: -center.y)
-                    .concatenating(CGAffineTransform(scaleX: 1.15, y: 1.15))
-                    .concatenating(CGAffineTransform(translationX: center.x, y: center.y)))
-                .applyingFilter("CIColorMatrix", parameters: [
-                    "inputRVector": CIVector(x: 0.85, y: 0, z: 0, w: 0),
-                    "inputGVector": CIVector(x: 0, y: 0.85, z: 0, w: 0),
-                    "inputBVector": CIVector(x: 0, y: 0, z: 0.85, w: 0)])
-                .cropped(to: bounds)
-            frozen = frozen.composited(over: cover)
-        }
 
         // 3. 新画面到了就交叉淡入
         var output = frozen
