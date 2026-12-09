@@ -47,8 +47,10 @@ struct CalibrationCurve: Codable, Equatable {
         for b in 0..<n {
             for g in 0..<n {
                 for r in 0..<n {
-                    let t = toneMapped(SIMD3<Float>(Float(r) * step, Float(g) * step, Float(b) * step))
-                    let o = PreviewColorModel.apply(PreviewColorModel.oklabFromEncoded(t), params: p)
+                    let v = SIMD3<Float>(Float(r) * step, Float(g) * step, Float(b) * step)
+                    let edge = min(min(v.x, v.y, v.z), 1 - max(v.x, v.y, v.z))
+                    let t = toneMapped(v)
+                    let o = PreviewColorModel.applyForCube(PreviewColorModel.oklabFromEncoded(t), params: p, edge: edge)
                     let c = PreviewColorModel.encodedFromOklab(o)
                     values.append(c.x); values.append(c.y); values.append(c.z); values.append(1)
                 }

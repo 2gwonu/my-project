@@ -92,6 +92,36 @@ enum PreviewColorModel {
         return SIMD3<Float>(o.x, zr * a - zi * b + p[2 * n], zr * b + zi * a + p[2 * n + 1])
     }
 
+    /// 用在取景 3D LUT 的一个格点上：和 apply 一样，但取景颜色贴着色域边缘时，“降饱和”只做一部分。
+    ///
+    /// 原因：取景比成片浓时，最鲜艳的颜色在取景里已经被色域截断（比如黄色的蓝通道被压到 0），
+    /// 截断后的色度比“成片 × 倍数”小，再按同样的倍数降饱和就会降过头（模拟：黄色 1.3 倍浓时，
+    /// 色卡黄色块色差从 2.2 变成 3.5，反而更差）。成片的真实色度在“按倍数降”和“不降”之间，
+    /// 所以越贴边，降的幅度越往“不降”靠。只放松降饱和；加饱和、色相偏转、整体偏色照常。
+    /// - Parameter edge: 取景颜色离色域边缘的距离（sRGB 编码值里 min(最小通道, 1 − 最大通道)）
+    static func applyForCube(_ o: SIMD3<Float>, params p: [Float], edge: Float) -> SIMD3<Float> {
+        let n = hueCount
+        guard p.count == paramCount else { return o }
+        let a = o.y, b = o.z
+        let w = weights(hueDeg: atan2f(b, a) * 180 / .pi)
+        var zr: Float = 0, zi: Float = 0
+        for k in 0..<n {
+            zr += w[k] * p[k]
+            zi += w[k] * p[n + k]
+        }
+        let mag = (zr * zr + zi * zi).squareRoot()
+        if mag < 1, mag > 1e-6 {
+            let s = max(0, min(1, 1 - edge / edgeBand)) * edgeRelax
+            let scale = (mag + (1 - mag) * s) / mag
+            zr *= scale; zi *= scale
+        }
+        return SIMD3<Float>(o.x, zr * a - zi * b + p[2 * n], zr * b + zi * a + p[2 * n + 1])
+    }
+
+    /// 贴边放松的范围和程度（模拟里挑的，见 README）
+    static let edgeBand: Float = 0.06
+    static let edgeRelax: Float = 0.5
+
     static var identityParams: [Float] {
         [Float](repeating: 1, count: hueCount) + [Float](repeating: 0, count: hueCount + 2)
     }
