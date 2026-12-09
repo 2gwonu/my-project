@@ -20,6 +20,8 @@ struct CaptureRecord: Codable {
     var wbNeutral: [Float]? = nil
     /// 拍摄时是点按测光（成片没有做自动亮度）；重新冲洗时保持一致
     var spotMetered: Bool? = nil
+    /// 拍摄时故意少曝的量（EV，≤ 0）；重新冲洗时自动亮度按它判断场景本来的明暗
+    var captureOffset: Float? = nil
 }
 
 final class CaptureRecordStore {

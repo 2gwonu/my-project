@@ -17,6 +17,8 @@ struct ProcessingSettings {
     var wbNeutral: SIMD2<Float>? = nil
     /// 使用苹果 RAW 9 解码器（iOS 27 起才有，系统默认不启用，需要 App 主动选择）
     var useRAW9 = false
+    /// 拍摄时故意少曝的量（EV，≤ 0：高光保护 + 宽容度预留）；自动亮度判断“暗场景”时先加回来
+    var captureOffset: Float = 0
 }
 
 /// 记录最近一次冲洗实际用到的 RAW 解码器版本，设置页里显示
@@ -134,7 +136,8 @@ final class RAWDeveloper {
                 if settings.autoBrightness || autoWB {
                     if settings.autoBrightness,
                        let ev = AutoExposure.compute(rgba: samples, width: draft.width, height: draft.height, whiteLevel: 1.0,
-                                                     contrast: ToneCurve.contrastExponent(look.contrast)) {
+                                                     contrast: ToneCurve.contrastExponent(look.contrast),
+                                                     captureOffset: settings.captureOffset) {
                         autoEV = ev
                     }
                     if autoWB {

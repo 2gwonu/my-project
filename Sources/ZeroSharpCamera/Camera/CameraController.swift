@@ -50,7 +50,9 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     /// 胶片宽容度预留（EV，≥ 0）：负片 / 黑白负片风格拍摄时额外少曝光这么多，冲洗时自动亮度补回
     private var filmHeadroom: Float = 0
     /// 上一次实际加到设备上的额外补偿（高光保护 + 宽容度预留）
-    private var appliedExtra: Float = 0
+    private var appliedExtra: Float = 0 {
+        didSet { preview.setCaptureOffset(appliedExtra) }
+    }
     private var lastReportedKelvin: Float = -1000
     /// 快门就绪状态（iOS 17 的 AVCapturePhotoOutputReadinessCoordinator，苹果推荐的快门按钮管理方式）
     private lazy var readiness: AVCapturePhotoOutputReadinessCoordinator = {

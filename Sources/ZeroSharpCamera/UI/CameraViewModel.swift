@@ -750,6 +750,7 @@ final class CameraViewModel: ObservableObject {
         processing.wbFixed = wbFixed
         // 点按测光时以相机对那一点的测光为准，成片不再做自动亮度（和取景框一致）
         if spotMetering { processing.autoBrightness = false }
+        processing.captureOffset = min(highlightBias, 0)
         let context = CaptureContext(
             look: look(for: style, adjustments: adjustments),
             styleID: style.id,
@@ -820,7 +821,8 @@ final class CameraViewModel: ObservableObject {
                                                             dngAssetID: saved.dngAssetID,
                                                             wbGains: [wbGains.x, wbGains.y, wbGains.z],
                                                             wbNeutral: wbNeutral.map { [$0.x, $0.y] },
-                                                            spotMetered: context.settings.autoBrightness ? nil : (settings.autoBrightness ? true : nil)))
+                                                            spotMetered: context.settings.autoBrightness ? nil : (settings.autoBrightness ? true : nil),
+                                                            captureOffset: context.settings.captureOffset))
             recentAssetIDs = records.ids
             if wantedDNG && saved.dngFailed {
                 showToast("照片已保存，但 DNG 原片没能保存：\(saved.pairError ?? "未知错误")")
@@ -873,6 +875,7 @@ final class CameraViewModel: ObservableObject {
             s.wbNeutral = SIMD2<Float>(n[0], n[1])
         }
         if record?.spotMetered == true { s.autoBrightness = false }
+        s.captureOffset = record?.captureOffset ?? 0
         return s
     }
 

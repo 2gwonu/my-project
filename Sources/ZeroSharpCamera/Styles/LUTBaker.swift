@@ -13,7 +13,7 @@ final class BakedLUT {
     let logDomain: SIMD2<Float>?
     /// 原生版的曝光校准（EV，≤ 0）：很多负片 LUT 是用“多曝一档”的底片扫描做的，中灰被提亮 0.5–0.8 档，
     /// 套上后整张照片偏亮。真的胶片相机按标称感光度曝光、中灰印出来就是中灰，
-    /// 所以把这部分提亮的 70% 用曝光扣回来（只改曝光，不改滤镜的颜色和影调形状；保留 30% 作为这款胶片的个性）。
+    /// 所以把这部分提亮的一半用曝光扣回来（只改曝光，不改滤镜的颜色和影调形状；另一半保留，作为这款胶片的个性）。
     let exposureTrim: Float
 
     init(key: String, dimension: Int, data: Data, domainMin: SIMD3<Float>, domainMax: SIMD3<Float>,
@@ -198,9 +198,9 @@ enum LUTBaker {
             }
         }
         let data = out.withUnsafeBufferPointer { Data(buffer: $0) }
-        // 曝光校准：这款 LUT 把 18% 中灰提亮了多少档（按强度折算），扣回 70%
+        // 曝光校准：这款 LUT 把 18% 中灰提亮了多少档（按强度折算），扣回一半
         let lift = log2f(max(original(0), 1e-4) / max(ref.display(0.18), 1e-4))
-        let trim = -0.7 * max(lift, 0) * s
+        let trim = -0.5 * max(lift, 0) * s
         return BakedLUT(key: key, dimension: n, data: data,
                         domainMin: SIMD3<Float>(repeating: 0), domainMax: SIMD3<Float>(repeating: 1),
                         logDomain: SIMD2<Float>(lo, hi), exposureTrim: trim.isFinite ? trim : 0)

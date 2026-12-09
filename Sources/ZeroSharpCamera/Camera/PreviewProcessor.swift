@@ -85,6 +85,7 @@ final class PreviewProcessor {
     private var latestStats: ImageStats?
     private var publishedWB = SIMD3<Float>(1, 1, 1)
     private var sceneKelvin: Float?
+    private var captureOffset: Float = 0
 
     // 以下只在视频队列访问
     private var frameIndex: UInt64 = 0
@@ -111,6 +112,13 @@ final class PreviewProcessor {
     func setSceneKelvin(_ k: Float) {
         lock.lock()
         sceneKelvin = k
+        lock.unlock()
+    }
+
+    /// 拍摄时故意少曝的量（高光保护 + 宽容度预留，≤ 0；任意线程调用）
+    func setCaptureOffset(_ ev: Float) {
+        lock.lock()
+        captureOffset = ev
         lock.unlock()
     }
 
@@ -161,6 +169,7 @@ final class PreviewProcessor {
         let st = state
         let reset = needsEVReset
         let kelvin = sceneKelvin
+        let offset = captureOffset
         needsEVReset = false
         if let exposureKey { latestExposureKey = exposureKey }
         lock.unlock()
@@ -212,7 +221,8 @@ final class PreviewProcessor {
                 // 点按测光 / 关闭自动亮度时也照常计算（只是不用），切回来时直接是当前画面的正确值
                 if let ev = AutoExposure.compute(rgba: samples.values, width: samples.width, height: samples.height,
                                                  whiteLevel: ToneCurve.previewWhiteLevel,
-                                                 contrast: ToneCurve.contrastExponent(st.look.contrast)) {
+                                                 contrast: ToneCurve.contrastExponent(st.look.contrast),
+                                                 captureOffset: offset) {
                     let sceneEV = ev + frameLogE
                     smoothedSceneEV = hasEV ? smoothedSceneEV + 0.4 * (sceneEV - smoothedSceneEV) : sceneEV
                 }
