@@ -8,8 +8,16 @@ import Foundation
 struct CalibrationCurve: Codable, Equatable {
     /// 33 个采样点，x = i / 32（sRGB 编码亮度）
     var curve: [Float]
+    /// 三通道增益（旧版的整体偏色校正）。有了按颜色校准以后不再更新，整体偏色由按颜色校准里的偏色项接管
     var gains: [Float]
     var count: Int
+    /// 按颜色校准的参数（见 PreviewColorModel）；nil = 还没学过（旧数据）
+    var hue: [Float]? = nil
+    /// 按颜色校准累加的最小二乘方程（每拍一张旧数据乘 0.9）
+    var normalA: [Double]? = nil
+    var normalB: [Double]? = nil
+
+    var hasColorModel: Bool { hue?.count == PreviewColorModel.paramCount }
 
     static let identity = CalibrationCurve(curve: (0...32).map { Float($0) / 32 }, gains: [1, 1, 1], count: 0)
 
@@ -20,6 +28,33 @@ struct CalibrationCurve: Codable, Equatable {
         let i = min(Int(t), 31)
         let f = t - Float(i)
         return curve[i] + (curve[i + 1] - curve[i]) * f
+    }
+
+    /// 亮度曲线 + 三通道增益（和 CIColorCurves 的做法一样：每个通道分别过曲线再乘增益）
+    func toneMapped(_ v: SIMD3<Float>) -> SIMD3<Float> {
+        SIMD3<Float>(ColorMath.clamp01(value(at: v.x) * gains[0]),
+                     ColorMath.clamp01(value(at: v.y) * gains[1]),
+                     ColorMath.clamp01(value(at: v.z) * gains[2]))
+    }
+
+    /// 有按颜色校准时用的 3D LUT（CIColorCubeWithColorSpace，sRGB 编码，红色变化最快）：
+    /// 亮度曲线 + 增益 → Oklab 里按色相校正色度 → 回到 sRGB
+    func cubeData(size n: Int = 25) -> Data {
+        var values = [Float]()
+        values.reserveCapacity(n * n * n * 4)
+        let p = hue ?? PreviewColorModel.identityParams
+        let step = 1 / Float(n - 1)
+        for b in 0..<n {
+            for g in 0..<n {
+                for r in 0..<n {
+                    let t = toneMapped(SIMD3<Float>(Float(r) * step, Float(g) * step, Float(b) * step))
+                    let o = PreviewColorModel.apply(PreviewColorModel.oklabFromEncoded(t), params: p)
+                    let c = PreviewColorModel.encodedFromOklab(o)
+                    values.append(c.x); values.append(c.y); values.append(c.z); values.append(1)
+                }
+            }
+        }
+        return values.withUnsafeBufferPointer { Data(buffer: $0) }
     }
 
     /// CIColorCurves 需要的数据：64 个 RGB 浮点三元组
@@ -181,17 +216,30 @@ final class CalibrationStore {
         blended[0] = max(0, blended[0])
         for i in 1..<blended.count { blended[i] = max(blended[i], blended[i - 1]) }
 
-        var gains = old.gains
+        var result = CalibrationCurve(curve: blended, gains: old.gains, count: old.count + 1,
+                                      hue: old.hue, normalA: old.normalA, normalB: old.normalB)
         if updateColor {
-            let ratio = (0..<3).map { (final.mean[$0] + 0.01) / (preview.mean[$0] + 0.01) }
-            let ly = 0.2126 * ratio[0] + 0.7152 * ratio[1] + 0.0722 * ratio[2]
-            for c in 0..<3 {
-                let g = min(max(ratio[c] / max(ly, 1e-3), 0.92), 1.08)
-                gains[c] = old.gains[c] * (1 - w) + g * w
+            if let cells = PreviewColorModel.pairCells(preview: preview, final: final) {
+                // 按颜色校准：取景格子先过（刚更新的）亮度曲线和增益，再和成片格子在 Oklab 里配对
+                let p = cells.p.map { PreviewColorModel.oklabFromEncoded(result.toneMapped($0)) }
+                let f = cells.f.map(PreviewColorModel.oklabFromEncoded)
+                if let fit = PreviewColorModel.update(preview: p, final: f, weight: cells.w,
+                                                      oldA: old.normalA, oldB: old.normalB) {
+                    result.hue = fit.params
+                    result.normalA = fit.A
+                    result.normalB = fit.B
+                }
+            } else if !old.hasColorModel {
+                // 拿不到格子（不该发生）时退回旧做法：三通道增益
+                let ratio = (0..<3).map { (final.mean[$0] + 0.01) / (preview.mean[$0] + 0.01) }
+                let ly = 0.2126 * ratio[0] + 0.7152 * ratio[1] + 0.0722 * ratio[2]
+                for c in 0..<3 {
+                    let g = min(max(ratio[c] / max(ly, 1e-3), 0.92), 1.08)
+                    result.gains[c] = old.gains[c] * (1 - w) + g * w
+                }
             }
         }
 
-        let result = CalibrationCurve(curve: blended, gains: gains, count: old.count + 1)
         map[lensKey] = result
         save()
         return result

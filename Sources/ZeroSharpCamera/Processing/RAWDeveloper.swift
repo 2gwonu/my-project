@@ -170,6 +170,8 @@ final class RAWDeveloper {
                     if let again = draftSamples(small, crop: crop) { source = again }
                 }
                 statsSource = Self.ciImage(source)
+                // 镜像的成片：统计小图也镜像，和取景帧逐格对得上（按颜色校准要逐格配对）
+                if settings.mirror { statsSource = statsSource?.oriented(.upMirrored) }
             }
         }
         if let n = neutral {
@@ -203,7 +205,7 @@ final class RAWDeveloper {
            let px = Readback.rgba8(pipeline.process(scene: src, look: look, frame: statsFrame).statsImage,
                                    maxSide: PreviewProcessor.analysisSize, context: context,
                                    colorSpace: ColorSpaces.sRGB) {
-            stats = ImageStats.compute(rgba8: px.bytes)
+            stats = ImageStats.compute(rgba8: px.bytes, width: px.width, height: px.height)
         }
 
         let thumbSource = Readback.downscaled(finalImage, maxSide: 360)

@@ -69,6 +69,9 @@ final class ImagePipeline {
     private let domainFilter = CIFilter.colorMatrix()
     private let curves: CIFilter? = CIFilter(name: "CIColorCurves")
     private var curvesValue: CalibrationCurve?
+    /// 按颜色校准（3D LUT），有按颜色校准数据的镜头用它代替上面的 CIColorCurves
+    private let calibrationCube: CIFilter? = CIFilter(name: "CIColorCubeWithColorSpace")
+    private var cubeValue: CalibrationCurve?
 
     static let halationTint = CIVector(x: 1.0, y: 0.40, z: 0.16)
 
@@ -143,7 +146,17 @@ final class ImagePipeline {
         ) ?? img
 
         // 7. 取景框校准
-        if let cal = frame.calibration, !cal.isIdentity, let curves {
+        if let cal = frame.calibration, !cal.isIdentity, cal.hasColorModel, let cube = calibrationCube {
+            // 只在校准数据变化时（拍完一张）重建 LUT
+            if cubeValue != cal {
+                cube.setValue(25, forKey: "inputCubeDimension")
+                cube.setValue(cal.cubeData(size: 25), forKey: "inputCubeData")
+                cube.setValue(ColorSpaces.sRGB, forKey: "inputColorSpace")
+                cubeValue = cal
+            }
+            cube.setValue(img, forKey: kCIInputImageKey)
+            if let o = cube.outputImage { img = o.cropped(to: extent) }
+        } else if let cal = frame.calibration, !cal.isIdentity, let curves {
             if curvesValue != cal {
                 curves.setValue(cal.curvesData(), forKey: "inputCurvesData")
                 curves.setValue(CIVector(x: 0, y: 1), forKey: "inputCurvesDomain")

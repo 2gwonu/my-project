@@ -322,7 +322,7 @@ final class PreviewProcessor {
         let so = analysisPipeline.process(scene: analysis.image, look: st.look, frame: small)
         if let pre = Readback.rgba8(so.statsImage, maxSide: Self.analysisSize, context: context,
                                     colorSpace: ColorSpaces.sRGB) {
-            let s = ImageStats.compute(rgba8: pre.bytes)
+            let s = ImageStats.compute(rgba8: pre.bytes, width: pre.width, height: pre.height)
             lock.lock()
             latestStats = s
             lock.unlock()

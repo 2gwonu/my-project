@@ -42,6 +42,45 @@ enum Readback {
 struct ImageStats: Codable, Equatable {
     var histogram: [Float]
     var mean: [Float]
+    /// 按颜色校准用的小格（每格 6×6 像素的平均色，sRGB 编码 0…1，按行排列）和每格的亮度标准差（纹理多少）
+    var grid: [Float]? = nil
+    var gridStd: [Float]? = nil
+    var gridWidth: Int? = nil
+    var gridHeight: Int? = nil
+
+    /// width / height：小图尺寸（给了才计算小格）
+    static func compute(rgba8 bytes: [UInt8], width: Int, height: Int) -> ImageStats {
+        var stats = compute(rgba8: bytes)
+        let cs = PreviewColorModel.cellSize
+        guard width >= cs, height >= cs, width * height * 4 == bytes.count else { return stats }
+        let gw = width / cs, gh = height / cs
+        var grid = [Float](repeating: 0, count: gw * gh * 3)
+        var std = [Float](repeating: 0, count: gw * gh)
+        let inv: Float = 1 / Float(cs * cs)
+        for gy in 0..<gh {
+            for gx in 0..<gw {
+                var sr: Float = 0, sg: Float = 0, sb: Float = 0, sy: Float = 0, syy: Float = 0
+                for y in (gy * cs)..<(gy * cs + cs) {
+                    var i = (y * width + gx * cs) * 4
+                    for _ in 0..<cs {
+                        let r = Float(bytes[i]) / 255, g = Float(bytes[i + 1]) / 255, b = Float(bytes[i + 2]) / 255
+                        let l = 0.2126 * r + 0.7152 * g + 0.0722 * b
+                        sr += r; sg += g; sb += b; sy += l; syy += l * l
+                        i += 4
+                    }
+                }
+                let c = gy * gw + gx
+                grid[3 * c] = sr * inv; grid[3 * c + 1] = sg * inv; grid[3 * c + 2] = sb * inv
+                let m = sy * inv
+                std[c] = max(syy * inv - m * m, 0).squareRoot()
+            }
+        }
+        stats.grid = grid
+        stats.gridStd = std
+        stats.gridWidth = gw
+        stats.gridHeight = gh
+        return stats
+    }
 
     static func compute(rgba8 bytes: [UInt8]) -> ImageStats {
         var hist = [Float](repeating: 0, count: 256)
