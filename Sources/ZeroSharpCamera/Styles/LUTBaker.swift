@@ -113,8 +113,11 @@ enum LUTBaker {
             return greyY[i] + (greyY[i + 1] - greyY[i]) * f
         }
         // 反查：显示亮度 → 原 LUT 需要的编码灰度（灰轴先做单调化，保证可逆）
-        var greyMono = greyY
-        for i in 1..<greyCount { greyMono[i] = max(greyMono[i], greyMono[i - 1] + 1e-7) }
+        let greyMono: [Float] = {
+            var m = greyY
+            for i in 1..<greyCount { m[i] = max(m[i], m[i - 1] + 1e-7) }
+            return m
+        }()
         func lutGreyInverse(_ y: Float) -> Float {
             if y <= greyMono[0] { return 0 }
             if y >= greyMono[greyCount - 1] { return 1 }
@@ -174,6 +177,9 @@ enum LUTBaker {
             return ColorMath.linearToSRGB3(simd_clamp(c, SIMD3<Float>(repeating: 0), SIMD3<Float>(repeating: 1)))
         }
 
+        let yShoulder = original(sk)
+        let yLutTop = 0.97 * greyMono[greyCount - 1]
+
         let inv = 1 / Float(n - 1)
         var out = [Float](repeating: 1, count: n * n * n * 4)
         out.withUnsafeMutableBufferPointer { dst in
@@ -195,8 +201,11 @@ enum LUTBaker {
                         // 胶片版：目标亮度 Yo 由 T 决定；喂给原 LUT 的是“LUT 设计时会被映射到 Yo 的那个输入亮度”，
                         // 这样 LUT 取色的位置和它本来的用法一致（中间调与直接套 LUT 相同），再把亮度换成 Yo。
                         // 如果直接喂已经提亮过的画面，负片 LUT 会在偏亮区域取色，颜色被多收一遍、发灰。
+                        // 高光里（胶片肩部起点 → 原 LUT 白点的 97%）平滑过渡回“直接按 Yo 取色”：
+                        // 有些 LUT 的灰阶最高只到 0.95 左右，反查在那附近会撞到上限，颜色会突然塌掉。
                         let Yo = table(tFilm, st)
-                        let yIn = ColorMath.srgbToLinear(lutGreyInverse(Yo))
+                        let wHi = ColorMath.smoothstep(yShoulder, max(yLutTop, yShoulder + 0.05), Yo)
+                        let yIn = ColorMath.srgbToLinear(lutGreyInverse(Yo)) * (1 - wHi) + Yo * wHi
                         let x = render(rgb, Y: Y, Yo: max(yIn, 1e-9), pathToWhite: film.pathToWhite)
                         let yx = ColorMath.dot3(ColorMath.srgbToLinear3(x), ColorMath.luma709)
                         let yf = lutGrey(ColorMath.linearToSRGB(yx))
