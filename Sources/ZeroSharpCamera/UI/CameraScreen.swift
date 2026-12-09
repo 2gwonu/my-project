@@ -118,6 +118,7 @@ struct CameraScreen: View {
         // 定时自拍倒计时中切走（看照片、打开设置）就取消
         .onChange(of: showViewer) { _, open in if open { model.cancelSelfTimer() } }
         .onChange(of: showSettings) { _, open in if open { model.cancelSelfTimer() } }
+        .onChange(of: panel) { _, p in model.manualPanelOpen = p == .manual }
         .overlay(alignment: .bottom) {
             if showStyles {
                 StyleDrawer(model: model, isOpen: $showStyles) { showAdjust = true }
@@ -368,11 +369,11 @@ struct CameraScreen: View {
         .animation(.easeInOut(duration: 0.2), value: model.lensSwitching)
     }
 
-    /// 微距按钮：自动进入微距时亮黄色，点一下退出；关掉后主摄仍对不上焦时显示为白色，点一下进入
+    /// 微距按钮：主摄太近对不上焦时出现（白色），点一下换超广角微距（黄色），再点换回
     private var macroButton: some View {
         Button {
             UISelectionFeedbackGenerator().selectionChanged()
-            if model.macroActive { model.exitMacro(suppress: true) } else { model.enterMacro() }
+            if model.macroActive { model.exitMacro() } else { model.enterMacro() }
         } label: {
             HStack(spacing: 4) {
                 Image(systemName: "camera.macro")

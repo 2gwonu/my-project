@@ -137,15 +137,14 @@ final class CameraViewModel: ObservableObject {
     private var timerTask: Task<Void, Never>?
 
     // MARK: 微距
-    /// 正在用超广角拍近处（自动切换或手动打开）
+    /// 正在用超广角拍近处（用户点“微距”按钮打开）
     @Published private(set) var macroActive = false
-    /// 主摄已经对不上焦（太近），但自动微距被用户关掉了：显示一个可以点开的微距按钮
+    /// 主摄已经对不上焦（太近）：显示一个可以点开的微距按钮
     @Published private(set) var macroAvailable = false
-    private var macroSuppressed = false
     private var nearSince: TimeInterval?
-    private var farSince: TimeInterval?
-    private var lastMacroAutoExit: TimeInterval = -100
     private var macroToastShown = false
+    /// 手动面板开着（这时才让对焦滑杆跟着自动对焦刷新）
+    var manualPanelOpen = false
 
     let location = LocationProvider()
 
@@ -241,7 +240,7 @@ final class CameraViewModel: ObservableObject {
                 Task { @MainActor [weak self] in
                     guard let self, !on else { return }
                     self.macroAvailable = false
-                    if self.macroActive { self.exitMacro(suppress: false) }
+                    if self.macroActive { self.exitMacro() }
                 }
             }
             .store(in: &cancellables)
@@ -778,11 +777,8 @@ final class CameraViewModel: ObservableObject {
     func setZoom(_ z: CGFloat, interactive: Bool) {
         let clamped = min(max(z, minZoom), maxZoom)
         guard abs(clamped - zoom) > 0.0005 || !interactive else { return }
-        // 用户自己变焦：退出微距（换回这个倍率最合适的镜头），直到主摄重新能对上焦前不再自动进入
-        if macroActive {
-            macroActive = false
-            macroSuppressed = true
-        }
+        // 用户自己变焦：退出微距（下面会换回这个倍率最合适的镜头）
+        if macroActive { macroActive = false }
         zoom = clamped
         let best = bestLens(for: clamped)
         if clamped < baseZoom(currentLens) - 0.001 || (!interactive && best != currentLens) {
@@ -1179,83 +1175,33 @@ final class CameraViewModel: ObservableObject {
         return d >= 10 ? "1/\(Int(d.rounded()))" : "1/" + String(format: "%g", (d * 10).rounded() / 10)
     }
 
-    // MARK: - 微距（太近时自动换超广角）
-
-    /// 超广角“对到最远”时的镜头位置：在正常使用超广角时学习（各台手机略有不同），没学到之前按 1
-    private var ultraWideFarPosition: Float {
-        let v = UserDefaults.standard.float(forKey: "macro.uwFar")
-        return v >= 0.5 ? v : 1
-    }
-
-    /// 退出微距要求的距离 = 主摄最近对焦距离 × 这个倍数（来回切换过就自动加大）
-    private var macroExitMargin: Float {
-        let v = UserDefaults.standard.float(forKey: "macro.exitMargin")
-        return v >= 1.5 ? v : 1.5
-    }
-
-    /// 超广角上，镜头位置到多少就说明主体已经远到主摄能对上焦。
-    /// 对焦马达的位移和“距离的倒数”（屈光度）近似成正比：位置 p ≈ pFar × (1 − 最近对焦距离 / 主体距离)。
-    private var macroExitPosition: Float {
-        let uw = manualCaps?.minFocusMM[.ultraWide] ?? 20
-        let wide = manualCaps?.minFocusMM[.wide] ?? 150
-        let ratio = min(max(uw / (wide * macroExitMargin), 0), 0.5)
-        return ultraWideFarPosition * (1 - ratio)
-    }
+    // MARK: - 微距（太近时提示，用户点按钮才换超广角）
+    //
+    // 不再自动切换：镜头位置（lensPosition）只说明“对焦马达在行程的哪里”，每台手机、每颗镜头的标定不同，
+    // 用它估算距离来决定“什么时候换回主摄”并不可靠——实测会卡在超广角上换不回来、或来回切换。
+    // 现在只做一件可靠的事：主摄对焦马达停在最近端（文档：0 = 能对焦的最近距离）一段时间，就在右上角
+    // 显示白色“微距”按钮提示；点了才换，再点（或点镜头按钮 / 变焦）就换回。
 
     private func focusStateChanged(position p: Float, adjusting: Bool) {
         liveLensPosition = p
-        // 自动对焦时，手动对焦滑杆跟着实际位置走（切到手动时不跳）
-        if !manualFocusOn && abs(p - focusPosition) > 0.02 { focusPosition = p }
-        let now = ProcessInfo.processInfo.systemUptime
-        // 学习超广角“最远”的位置（正常用 0.5x 拍远处时）
-        if currentLens == .ultraWide, !macroActive, !adjusting, !manualFocusOn, p >= 0.5,
-           p > UserDefaults.standard.float(forKey: "macro.uwFar") + 0.002 {
-            UserDefaults.standard.set(p, forKey: "macro.uwFar")
-        }
-        guard settings.autoMacro, !manualFocusOn, phase == .ready, !lensSwitching, countdown == 0,
+        // 手动面板开着、自动对焦时，对焦滑杆跟着实际位置走（切到手动时不跳）。面板没开就不刷新界面
+        if manualPanelOpen && !manualFocusOn && abs(p - focusPosition) > 0.02 { focusPosition = p }
+        guard settings.autoMacro, !macroActive, !manualFocusOn, phase == .ready, !lensSwitching,
+              currentLens == .wide, zoom < 1.5,
               lenses.contains(where: { $0.kind == .ultraWide }) else {
             nearSince = nil
-            farSince = nil
-            if macroAvailable { macroAvailable = false }
+            if macroAvailable && !macroActive { macroAvailable = false }
             return
         }
-        if macroActive {
-            guard currentLens == .ultraWide else { return }
-            if p >= macroExitPosition && !adjusting {
-                if farSince == nil { farSince = now }
-                if now - (farSince ?? now) >= 1.0 {
-                    lastMacroAutoExit = now
-                    exitMacro(suppress: false)
-                }
-            } else {
-                farSince = nil
-            }
-            return
-        }
-        // 主摄 1x～1.5x：对焦马达停在最近端约 0.8 秒 = 主体比主摄的最近对焦距离还近
-        guard currentLens == .wide, zoom < 1.5 else {
+        let now = ProcessInfo.processInfo.systemUptime
+        if p <= 0.03 {
+            if nearSince == nil { nearSince = now }
+            if now - (nearSince ?? now) >= 0.8, !macroAvailable { macroAvailable = true }
+        } else if p > 0.08 {
+            // 留一点滞后，免得按钮闪
             nearSince = nil
             if macroAvailable { macroAvailable = false }
-            return
         }
-        let near = p <= 0.03
-        if !near {
-            nearSince = nil
-            if p > 0.12 { macroSuppressed = false }
-            if macroAvailable { macroAvailable = false }
-            return
-        }
-        if nearSince == nil { nearSince = now }
-        guard now - (nearSince ?? now) >= 0.8 else { return }
-        if macroSuppressed {
-            if !macroAvailable { macroAvailable = true }
-            return
-        }
-        // 刚自动退出又要进：说明退出得太早，把退出距离加大一点（记住）
-        if now - lastMacroAutoExit < 4 {
-            UserDefaults.standard.set(min(macroExitMargin + 0.5, 4), forKey: "macro.exitMargin")
-        }
-        enterMacro()
     }
 
     /// 进入微距：换到超广角，倍率不变（中心裁切保持同样的取景）
@@ -1263,23 +1209,19 @@ final class CameraViewModel: ObservableObject {
         guard !macroActive, lenses.contains(where: { $0.kind == .ultraWide }) else { return }
         macroActive = true
         macroAvailable = false
-        macroSuppressed = false
         nearSince = nil
-        farSince = nil
         requestLens(.ultraWide)
         if !macroToastShown {
             macroToastShown = true
-            showToast("太近了，主摄对不上焦：已换到超广角微距（中心裁切，像素较少）。点“微距”按钮可以退出")
+            showToast("微距：用超广角近拍（中心裁切，约 300 万像素）。拍完点黄色“微距”按钮换回主摄")
         }
     }
 
-    /// 退出微距，换回这个倍率最合适的镜头。suppress = 用户手动退出：主摄重新能对上焦之前不再自动进入
-    func exitMacro(suppress: Bool) {
+    /// 退出微距，换回这个倍率最合适的镜头
+    func exitMacro() {
         guard macroActive else { return }
         macroActive = false
-        farSince = nil
         nearSince = nil
-        if suppress { macroSuppressed = true }
         requestLens(bestLens(for: zoom))
     }
 
