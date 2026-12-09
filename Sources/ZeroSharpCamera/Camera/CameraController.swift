@@ -681,9 +681,12 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         deviceObservations.removeAll()
         pressureLevel = .nominal   // 新镜头刚设成 30fps
         deviceObservations.append(device.observe(\.deviceWhiteBalanceGains, options: [.initial, .new]) { [weak self] dev, _ in
-            guard let self, let cb = self.onWhiteBalanceInfo else { return }
+            guard let self else { return }
             let tt = dev.currentTemperatureAndTint
             guard tt.temperature.isFinite && tt.tint.isFinite else { return }
+            // 自动白平衡去偏色要知道系统测得的光源色温（决定往哪个方向校正、校正多少）
+            if dev.whiteBalanceMode != .locked { self.preview.setSceneKelvin(tt.temperature) }
+            guard let cb = self.onWhiteBalanceInfo else { return }
             // 增益每帧都可能微调：色温变化超过 25K 才通知界面，避免主线程被频繁唤醒
             self.wbReportLock.lock()
             let changed = abs(tt.temperature - self.lastReportedKelvin) >= 25

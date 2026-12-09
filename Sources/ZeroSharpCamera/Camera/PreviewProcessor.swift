@@ -84,6 +84,7 @@ final class PreviewProcessor {
     private var needsEVReset = false
     private var latestStats: ImageStats?
     private var publishedWB = SIMD3<Float>(1, 1, 1)
+    private var sceneKelvin: Float?
 
     // 以下只在视频队列访问
     private var frameIndex: UInt64 = 0
@@ -103,6 +104,13 @@ final class PreviewProcessor {
     func update(_ newState: PreviewState) {
         lock.lock()
         state = newState
+        lock.unlock()
+    }
+
+    /// 系统自动白平衡当前测得的光源色温（任意线程调用）
+    func setSceneKelvin(_ k: Float) {
+        lock.lock()
+        sceneKelvin = k
         lock.unlock()
     }
 
@@ -152,6 +160,7 @@ final class PreviewProcessor {
         lock.lock()
         let st = state
         let reset = needsEVReset
+        let kelvin = sceneKelvin
         needsEVReset = false
         if let exposureKey { latestExposureKey = exposureKey }
         lock.unlock()
@@ -209,7 +218,7 @@ final class PreviewProcessor {
                 // 自动白平衡校正（与成片同一算法），时间平滑得比亮度更慢，移动镜头时颜色不会忽闪
                 if st.wbFixed == nil && st.wbStrength > 0.001 {
                     let wb = AutoWhiteBalance.compute(rgba: samples.values, whiteLevel: ToneCurve.previewWhiteLevel,
-                                                      strength: st.wbStrength)
+                                                      strength: st.wbStrength, sceneKelvin: kelvin)
                     smoothedWB = hasEV ? smoothedWB + 0.18 * (wb - smoothedWB) : wb
                 }
                 hasEV = true

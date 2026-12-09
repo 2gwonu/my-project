@@ -12,8 +12,12 @@ import simd
 ///  2. 可信度：灰色像素占比越高越可信。可信度低时校正量平滑地减小到 0（不是一刀切），
 ///     这样取景框里移动镜头时不会忽然跳色。
 ///  3. 分两个方向处理色偏：
-///     · 色温方向（蓝 ↔ 黄）：真实光源的偏色几乎都在这个方向上。去偏黄最多约 0.6 档；
-///       去偏蓝最多只做 0.15 档（大面积蓝色物体最容易被误当成“偏蓝的灰”，校正后整张发黄、蓝色发灰发紫）；
+///     · 色温方向（蓝 ↔ 黄）：真实光源的偏色几乎都在这个方向上，但校正多少要看**系统测得的光源色温**：
+///       苹果只在暖光（低色温）下故意留黄、只在阴影/阴天（高色温）下才可能留一点冷，
+///       日光附近（约 4000–5500K）它的白平衡本来就是准的。这时画面里“看起来偏色的灰”几乎一定是
+///       大面积有颜色的物体（蓝色牛仔布、棕色毛衣、木地板、沙滩），去校正只会把物体的颜色洗掉、整张染色。
+///       所以：去偏黄最多 0.6 档，只在 3800K 以下完全生效、5000K 以上为 0；
+///       去偏蓝最多 0.15 档，只在 5500K 以上才开始、7500K 完全生效；
 ///     · 色调方向（绿 ↔ 品红）：多半是环境反光（草地、彩色墙），误判时最难看，只做很少的校正（最多 ±0.15 档）。
 ///  4. 只做部分校正（强度可调，默认 70%），保留一点光线本来的氛围。
 ///  5. 结果是一组全局 RGB 增益（只乘在线性数据上，亮度不变），不做任何局部处理。
@@ -57,11 +61,21 @@ enum AutoWhiteBalance {
     ///   - rgba: 线性 Display P3 的 RGBA 浮点像素（小图即可）
     ///   - whiteLevel: 传感器（或视频）白点
     ///   - strength: 0 = 不校正（完全用拍摄时白平衡），1 = 校正到中性
-    static func compute(rgba: [Float], whiteLevel: Float, strength: Float) -> SIMD3<Float> {
-        estimate(rgba: rgba, whiteLevel: whiteLevel, strength: strength).gains
+    ///   - sceneKelvin: 系统自动白平衡测得的光源色温（取景：设备当前白平衡；成片：DNG 的拍摄时色温）；
+    ///     不知道时（nil）两个方向都只做很少的校正
+    static func compute(rgba: [Float], whiteLevel: Float, strength: Float, sceneKelvin: Float?) -> SIMD3<Float> {
+        estimate(rgba: rgba, whiteLevel: whiteLevel, strength: strength, sceneKelvin: sceneKelvin).gains
     }
 
-    static func estimate(rgba: [Float], whiteLevel: Float, strength: Float) -> Estimate {
+    /// 色温方向允许的最大校正（log2，按 R/B 的一半计）：(变冷/去偏黄, 变暖/去偏蓝)
+    static func temperatureLimits(sceneKelvin: Float?) -> (cool: Float, warm: Float) {
+        guard let k = sceneKelvin, k.isFinite, k > 1000 else { return (0.3, 0.05) }
+        let cool = 0.6 * (1 - ColorMath.smoothstep(3800, 5000, k))
+        let warm = 0.15 * ColorMath.smoothstep(5500, 7500, k)
+        return (cool, warm)
+    }
+
+    static func estimate(rgba: [Float], whiteLevel: Float, strength: Float, sceneKelvin: Float?) -> Estimate {
         let none = Estimate(gains: identity, confidence: 0)
         let n = rgba.count / 4
         guard n >= 64, strength > 0.001 else { return none }
@@ -122,12 +136,9 @@ enum AutoWhiteBalance {
         let cb = -log2f(e.z)
         // 分解：色温方向（红升蓝降 = 变暖）与色调方向（红蓝同升 = 偏品红）
         let k = strength * confidence
-        // 色温方向不对称：
-        //  · 变冷（去掉偏黄）最多 0.6 档——苹果为了氛围故意留下的就是暖色偏；
-        //  · 变暖（去掉偏蓝）最多 0.15 档——苹果的自动白平衡几乎不会留下明显的蓝色偏，
-        //    画面“看起来偏蓝”多半是大面积蓝色物体（牛仔布、蓝墙、蓝天、阴影里的蓝衣服），
-        //    把它当成灰色去校正会让整张照片发黄、蓝色变成灰紫色。
-        let temp = min(max((cr - cb) * 0.5, -0.15), 0.6) * k
+        // 色温方向（正 = 变暖 / 去偏蓝，负 = 变冷 / 去偏黄），按光源色温限幅（见上方说明）
+        let limits = temperatureLimits(sceneKelvin: sceneKelvin)
+        let temp = min(max((cr - cb) * 0.5, -limits.cool), limits.warm) * k
         let tint = min(max((cr + cb) * 0.5, -0.15), 0.15) * k * 0.6
         var g = SIMD3<Float>(exp2f(temp + tint), 1, exp2f(-temp + tint))
         g /= simd_dot(g, lumaW)          // 保持亮度

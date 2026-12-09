@@ -138,7 +138,10 @@ final class RAWDeveloper {
                         autoEV = ev
                     }
                     if autoWB {
-                        let est = AutoWhiteBalance.estimate(rgba: samples, whiteLevel: 1.0, strength: settings.wbStrength)
+                        // 拍摄时色温（系统自动白平衡测得的光源），决定允许往哪个方向校正多少
+                        let asShot = small.neutralTemperature
+                        let est = AutoWhiteBalance.estimate(rgba: samples, whiteLevel: 1.0, strength: settings.wbStrength,
+                                                            sceneKelvin: asShot.isFinite ? asShot : nil)
                         if est.confidence > 0.001 {
                             // 首选：在 RAW 解码这一步改色温/色调（和 Lightroom / DNG 标准一样走相机色彩矩阵，颜色换算最准）
                             // 求不出来时退回：在线性数据上乘一组全局增益
