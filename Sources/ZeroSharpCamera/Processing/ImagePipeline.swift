@@ -114,9 +114,7 @@ final class ImagePipeline {
             // 3. 全局色调
             img = k.tone.apply(
                 extent: extent,
-                arguments: [img, curve.c, curve.S, curve.G, ToneCurve.capKnee, curve.flare, curve.flareNorm,
-                            ToneCurve.shadowChroma, ToneCurve.shadowChromaEnd, ToneCurve.shadowChromaTaper,
-                            sat, Float(0.80), Float(0.35)]
+                arguments: [img, curve.c, curve.S, curve.G, ToneCurve.capKnee, sat, Float(0.80), Float(0.35)]
             ) ?? img
 
             // 4. LUT
