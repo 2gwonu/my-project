@@ -27,8 +27,10 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     private var activeLens: LensKind = .wide
     /// 设置里打开了“主摄 4800 万 ProRAW”
     private var proRAWPreferred = false
-    /// 当前实际使用的是 ProRAW（主摄 4800 万，或者前置摄像头）
+    /// 当前实际使用的是 ProRAW（主摄 4800 万，或者没有 Bayer RAW 的前置摄像头）
     private var proRAWActive = false
+    /// 已确认能拍 Bayer RAW 的前置摄像头（uniqueID）。只在 sessionQueue 访问
+    private var frontBayerConfirmed: Set<String> = []
     /// 当前是主摄 4800 万 ProRAW（拍摄优先级的特殊处理只针对它）
     private var proRAW48Active = false
     /// 前置摄像头：取景框和照片都镜像（像照镜子）。只在 sessionQueue 访问
@@ -596,9 +598,13 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             && big != nil && photoOutput.isAppleProRAWSupported
         let front = device.position == .front
         if front {
-            // 前置摄像头：苹果不提供 Bayer RAW，只能拍 ProRAW。打开后在前置上不再关掉：
-            // 刚换镜头时“是否支持 ProRAW”可能短暂读到 false，来回开关会让相机反复重新配置
-            if photoOutput.isAppleProRAWSupported && !photoOutput.isAppleProRAWEnabled {
+            if frontBayerConfirmed.contains(device.uniqueID) {
+                // 已确认这颗前置能拍单帧 Bayer RAW（iOS 27 实测可以）：不再打开 ProRAW
+                // （多准备一套 ProRAW 管线，每次切前置还要多重新配置一次相机）
+                if photoOutput.isAppleProRAWEnabled { photoOutput.isAppleProRAWEnabled = false }
+            } else if photoOutput.isAppleProRAWSupported && !photoOutput.isAppleProRAWEnabled {
+                // 还不知道有没有 Bayer RAW（较早的 iOS 前置只给 ProRAW）：先打开 ProRAW 作为后备，下面优先选 Bayer。
+                // 打开后在这里不再关掉：刚换镜头时“是否支持 ProRAW”可能短暂读到 false，来回开关会让相机反复重新配置
                 photoOutput.isAppleProRAWEnabled = true
             }
         } else if photoOutput.isAppleProRAWEnabled != useProRAW {
@@ -619,8 +625,11 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
                 AVCapturePhotoOutput.isBayerRAWPixelFormat($0)
             }
         }
+        if front, let r = rawFormat, AVCapturePhotoOutput.isBayerRAWPixelFormat(r) {
+            frontBayerConfirmed.insert(device.uniqueID)
+        }
         if rawFormat == nil && front {
-            // 前置：没有 Bayer RAW（正常情况）→ ProRAW
+            // 前置没有 Bayer RAW（较早的 iOS）→ ProRAW
             rawFormat = photoOutput.availableRawPhotoPixelFormatTypes.first {
                 AVCapturePhotoOutput.isAppleProRAWPixelFormat($0)
             }
