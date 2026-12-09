@@ -167,6 +167,7 @@ enum LUTBaker {
         // 场景线性（P3）+ 目标亮度 → sRGB 编码（颜色按比例、高光去饱和、平滑收进色域）
         func render(_ rgb: SIMD3<Float>, Y: Float, Yo: Float, pathToWhite: Float) -> SIMD3<Float> {
             var d = rgb * (Yo / Y) - SIMD3<Float>(repeating: Yo)
+            d *= ToneCurve.chromaGain(displayY: Yo)        // 基础风格：暗部 / 中间调色度（与 zsTone 一致）
             d *= 1 - pathToWhite * ColorMath.smoothstep(0.55, 1.0, Yo)
             let p3 = SIMD3<Float>(repeating: Yo) + d
             let lin = ColorMath.p3ToSRGB(p3)

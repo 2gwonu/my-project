@@ -80,9 +80,23 @@ inline float softCap(float y, float knee) {
     return knee + r * tanh((y - knee) / r);
 }
 
-inline float toneCurve(float Y, float c, float S, float G, float capKnee) {
-    float yc = pow(max(Y, 0.0f), c);
+// flare / flareNorm：黑点变换 Y' = Y²/(Y+f)·n（与 ToneCurve.applyFlare 一致，f = 0 时不变）
+inline float toneCurve(float Y, float c, float S, float G, float capKnee, float flare, float flareNorm) {
+    float y = max(Y, 0.0f);
+    if (flare > 0.0f) y = y * y / (y + flare) * flareNorm;
+    float yc = pow(y, c);
     return softCap(G * yc / (yc + S), capKnee);
+}
+
+inline float linearToSRGB(float v) {
+    v = clamp(v, 0.0f, 1.0f);
+    return v <= 0.0031308f ? 12.92f * v : 1.055f * pow(v, 1.0f / 2.4f) - 0.055f;
+}
+
+// 暗部 / 中间调色度增益（与 ToneCurve.chromaGain 一致）
+inline float shadowChromaGain(float Yo, float amount, float end, float taper) {
+    float e = linearToSRGB(Yo);
+    return 1.0f + amount * (1.0f - smoothstep(0.0f, end, e)) * smoothstep(0.0f, taper, e);
 }
 
 inline float toneCurveInverse(float y, float c, float S, float G) {
@@ -190,13 +204,15 @@ float4 zsHalationAdd(sample_t base, sample_t b1, sample_t b2, sample_t b3, float
 
 // 全局色调：亮度走 log 空间 S 曲线，色度按比例保持（色相不变），
 // 饱和度调整带“自适应收敛”（越饱和的颜色加得越少），高光渐进走向白色，最后做平滑色域映射。
-float4 zsTone(sample_t s, float c, float S, float G, float capKnee,
+float4 zsTone(sample_t s, float c, float S, float G, float capKnee, float flare, float flareNorm,
+              float chromaAmount, float chromaEnd, float chromaTaper,
               float saturation, float gamutKnee, float pathToWhite) {
     float3 rgb = s.rgb;
     float Y = dot(rgb, zs::lumaP3());
     if (Y <= 1e-7f) return float4(0.0f, 0.0f, 0.0f, s.a);
-    float Yo = zs::toneCurve(Y, c, S, G, capKnee);
+    float Yo = zs::toneCurve(Y, c, S, G, capKnee, flare, flareNorm);
     float3 d = rgb * (Yo / Y) - Yo;
+    d *= zs::shadowChromaGain(Yo, chromaAmount, chromaEnd, chromaTaper);
     float x = zs::relativeChroma(Yo, d);
     float satEff = saturation;
     if (saturation > 1.0f) {
