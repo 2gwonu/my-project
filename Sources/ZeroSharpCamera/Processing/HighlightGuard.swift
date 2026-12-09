@@ -13,6 +13,9 @@ import Foundation
 ///     “压暗”和“恢复”的门槛之间留了缓冲区，加上每次调整后等两次测量，曝光不会来回跳；
 ///  5. 限幅：光线好时最多压 1.5 档；ISO ≥ 800 / 1600 / 3200 时最多 1 / 0.5 / 0.3 档，避免暗部噪点太多；
 ///     整体已经很暗（中间调很低，比如逆光人像）时不再压，保主体，窗外过曝就让它过曝。
+///     这里的 ISO 是“不压暗时相机本来会用的 ISO”（调用方换算）：按压暗以后的 ISO 判断会越压越低、越压越狠。
+///  6. 光源不管：压暗 1 档（或到上限）以后到顶面积几乎没变（还剩 75% 以上）= 灯、窗外强光这类光源，
+///     怎么压都救不回来，只会让其他地方噪点变多 → 放回去，直到画面明显变化再重新判断。
 ///
 /// 只改变拍摄时的曝光量，不做任何图像处理；成片亮度由自动亮度（AutoExposure）补回。
 struct HighlightMeasurement {
@@ -57,13 +60,19 @@ final class HighlightGuard {
     /// 当前额外的曝光补偿（EV，≤ 0）
     private(set) var bias: Float = 0
     private var cooldown = 0
+    /// 开始压暗时的到顶面积
+    private var clipAtStart: Float?
+    /// 判断为光源（压暗没用）时的到顶面积；nil = 不是
+    private var lightSourceClip: Float?
 
     func reset() {
         bias = 0
         cooldown = 0
+        clipAtStart = nil
+        lightSourceClip = nil
     }
 
-    /// 输入一次测量和当前 ISO，返回新的额外曝光补偿
+    /// 输入一次测量和“不压暗时相机本来会用的 ISO”，返回新的额外曝光补偿
     func update(_ m: HighlightMeasurement, iso: Float) -> Float {
         let floor: Float = iso >= 3200 ? -0.3 : (iso >= 1600 ? -0.5 : (iso >= 800 ? -1.0 : -1.5))
         if bias < floor { bias = floor }          // 光线变暗、ISO 升高时，放回一部分
@@ -71,7 +80,28 @@ final class HighlightGuard {
             cooldown -= 1
             return bias
         }
+        if let ls = lightSourceClip {
+            // 光源：画面明显变化（到顶面积变化超过一半）才重新判断；在那之前慢慢放回去
+            if abs(m.clipped - ls) > max(0.5 * ls, 0.005) {
+                lightSourceClip = nil
+                clipAtStart = nil
+            } else {
+                if bias < 0 {
+                    bias = min(bias + 1.0 / 6.0, 0)
+                    cooldown = 2
+                }
+                return bias
+            }
+        }
+        if bias >= 0 { clipAtStart = nil }
+        if m.clipped > 0.002, let start = clipAtStart, bias <= max(-1.0, floor) + 0.01,
+           m.clipped > 0.75 * start {
+            // 已经压了 1 档（或到上限），到顶的地方几乎没少：是光源，压暗没用，下次开始放回去
+            lightSourceClip = m.clipped
+            return bias
+        }
         if m.clipped > 0.002 && m.medianLinear > 0.03 && bias > floor {
+            if clipAtStart == nil { clipAtStart = m.clipped }
             let step: Float = m.clipped > 0.10 ? 0.5 : (m.clipped > 0.02 ? 1.0 / 3.0 : 1.0 / 6.0)
             bias = max(bias - step, floor)
             cooldown = 2

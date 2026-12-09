@@ -137,9 +137,10 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         // 只在系统连续自动曝光时介入；点按测光后曝光已锁定，不再调整
         guard highlightProtect, !spotActive, let device = deviceInput?.device,
               device.exposureMode == .continuousAutoExposure else { return }
-        _ = highlightGuard.update(m, iso: device.iso)
+        let iso = naturalISO(device)
+        _ = highlightGuard.update(m, iso: iso)
         // 高光保护变了，或者光线变化让 ISO 跨过了限幅门槛，都要重新设置
-        if abs(extraBias(iso: device.iso) - appliedExtra) > 0.01 { applyTotalBias() }
+        if abs(extraBias(iso: iso) - appliedExtra) > 0.01 { applyTotalBias() }
     }
 
     /// 负片 / 黑白负片风格的宽容度预留。和高光保护一样只在“高光优先测光 + 自动亮度”都打开时生效。
@@ -149,6 +150,13 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             filmHeadroom = ev
             applyTotalBias()
         }
+    }
+
+    /// 不压暗时相机本来会用的 ISO：当前 ISO 加回已经压掉的量。
+    /// 暗处快门已经到 1/15 秒上限，压暗全部落在 ISO 上，这样算正好；光线好时一部分压在快门上，这样算偏高，限幅更保守。
+    /// （直接用当前 ISO 会越压 ISO 越低、允许压得越多，暗处会一路压到 −2 档。）
+    private func naturalISO(_ device: AVCaptureDevice) -> Float {
+        device.iso * exp2f(-min(appliedExtra, 0))
     }
 
     /// 额外曝光补偿（≤ 0）= 高光保护 + 宽容度预留，按 ISO 限幅：
@@ -162,7 +170,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
 
     /// 实际曝光补偿 = 用户的补偿 + 高光保护 + 宽容度预留
     private func applyTotalBias() {
-        let extra = extraBias(iso: deviceInput?.device.iso ?? 100)
+        let extra = extraBias(iso: deviceInput.map { naturalISO($0.device) } ?? 100)
         appliedExtra = extra
         onHighlightBias?(extra)
         guard let device = deviceInput?.device else { return }
@@ -442,7 +450,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         applyExposureMode(device)
         applyWhiteBalance(to: device, switchingLens: true)
         spotActive = false
-        let extra = extraBias(iso: device.iso)
+        let extra = extraBias(iso: naturalISO(device))
         appliedExtra = extra
         onHighlightBias?(extra)
         device.setExposureTargetBias(targetBias(device, extra: extra), completionHandler: nil)
