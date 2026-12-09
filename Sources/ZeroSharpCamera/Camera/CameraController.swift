@@ -54,6 +54,13 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         didSet { preview.setCaptureOffset(appliedExtra) }
     }
     private var lastReportedKelvin: Float = -1000
+    /// 手动对焦的镜头位置（0 = 最近 … 1 = 最远）；nil = 自动对焦。换镜头时回到自动（每颗镜头的位置含义不同）
+    private var manualFocus: Float?
+    /// 手动 ISO / 快门（秒）；都为 nil = 自动曝光。只设一个 = 另一个由 App 按相机测光自动跟随（快门优先 / ISO 优先）
+    private var manualISO: Float?
+    private var manualShutter: Double?
+    private var manualExposureActive: Bool { manualISO != nil || manualShutter != nil }
+    private var lastMeterTick: TimeInterval = 0
     /// 快门就绪状态（iOS 17 的 AVCapturePhotoOutputReadinessCoordinator，苹果推荐的快门按钮管理方式）
     private lazy var readiness: AVCapturePhotoOutputReadinessCoordinator = {
         let c = AVCapturePhotoOutputReadinessCoordinator(photoOutput: photoOutput)
@@ -82,6 +89,26 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     var onSpotMetering: (@Sendable (Bool) -> Void)?
     /// 实时曝光读数（ISO、快门秒数、光圈），约 4 次/秒
     var onExposureReadout: (@Sendable (Float, Float, Float) -> Void)?
+    /// 当前镜头的手动控制范围（换镜头后通知）
+    var onManualCapabilities: (@Sendable (ManualCapabilities) -> Void)?
+    /// 对焦状态（约 5 次/秒）：镜头位置（0 最近…1 最远）、是否正在对焦。手动对焦滑杆和微距判断用
+    var onFocusState: (@Sendable (Float, Bool) -> Void)?
+    /// 手动曝光时相机测得的曝光偏差（EV，+ = 比相机认为的正常曝光亮）
+    var onMeterOffset: (@Sendable (Float) -> Void)?
+    /// 换镜头时手动对焦被取消（每颗镜头的对焦位置含义不同）
+    var onManualFocusReset: (@Sendable () -> Void)?
+
+    struct ManualCapabilities: Sendable {
+        var minISO: Float
+        var maxISO: Float
+        /// 快门范围（秒）
+        var minShutter: Double
+        var maxShutter: Double
+        var manualFocus: Bool
+        var customExposure: Bool
+        /// 每颗物理镜头的最近对焦距离（毫米；系统不提供时没有这一项）
+        var minFocusMM: [LensKind: Float]
+    }
     private var lastReadout: TimeInterval = 0    // 只在视频队列上用
 
     init(preview: PreviewProcessor) {
@@ -127,7 +154,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     /// 额外曝光补偿（≤ 0）= 高光保护 + 宽容度预留，按 ISO 限幅：
     /// 光线好时（ISO < 400）合计最多少曝光 2 档（低 ISO 下补回 2 档的噪点很少），越暗允许得越少，避免暗部噪点太多。
     private func extraBias(iso: Float) -> Float {
-        guard highlightProtect, !spotActive else { return 0 }
+        guard highlightProtect, !spotActive, !manualExposureActive else { return 0 }
         let floor: Float = iso >= 3200 ? -0.3 : (iso >= 1600 ? -0.5 : (iso >= 800 ? -1.0 : (iso >= 400 ? -1.5 : -2.0)))
         let guardBias = highlightGuard.bias
         return min(max(guardBias - filmHeadroom, min(floor, guardBias)), 0)
@@ -141,10 +168,16 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         guard let device = deviceInput?.device else { return }
         do {
             try device.lockForConfiguration()
-            let b = min(max(currentBias + extra, device.minExposureTargetBias), device.maxExposureTargetBias)
-            device.setExposureTargetBias(b, completionHandler: nil)
+            device.setExposureTargetBias(targetBias(device, extra: extra), completionHandler: nil)
             device.unlockForConfiguration()
         } catch {}
+    }
+
+    /// 设到设备上的曝光补偿。手动曝光（含快门优先 / ISO 优先）时为 0：
+    /// 那时用户的补偿由 App 的跟随测光直接处理，测光读数也以 0 为准。
+    private func targetBias(_ device: AVCaptureDevice, extra: Float) -> Float {
+        if manualExposureActive { return 0 }
+        return min(max(currentBias + extra, device.minExposureTargetBias), device.maxExposureTargetBias)
     }
 
     // MARK: - 启动 / 停止
@@ -352,6 +385,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         // 旋转协调器：拍摄时读取“水平拍摄角度”，写入照片方向（Apple 的 AVCam 示例也在非主线程创建）
         rotationCoordinator = AVCaptureDevice.RotationCoordinator(device: device, previewLayer: nil)
         observeDevice(device)
+        reportCapabilities(device)
     }
 
     private func apply(format: AVCaptureDevice.Format, to device: AVCaptureDevice) {
@@ -400,14 +434,18 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         if device.isExposureModeSupported(.continuousAutoExposure) {
             device.exposureMode = .continuousAutoExposure
         }
+        // 手动对焦不跨镜头保留；手动 ISO / 快门保留（按新镜头的范围限幅）
+        if manualFocus != nil {
+            manualFocus = nil
+            onManualFocusReset?()
+        }
+        applyExposureMode(device)
         applyWhiteBalance(to: device, switchingLens: true)
         spotActive = false
         let extra = extraBias(iso: device.iso)
         appliedExtra = extra
         onHighlightBias?(extra)
-        let bias = min(max(currentBias + extra, device.minExposureTargetBias),
-                       device.maxExposureTargetBias)
-        device.setExposureTargetBias(bias, completionHandler: nil)
+        device.setExposureTargetBias(targetBias(device, extra: extra), completionHandler: nil)
         onSpotMetering?(false)    // 换镜头后回到连续自动测光
     }
 
@@ -528,6 +566,9 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     func focus(at devicePoint: CGPoint, meter: Bool) {
         sessionQueue.async { [self] in
             guard let device = deviceInput?.device else { return }
+            // 手动曝光时不测光（长按只对焦）；手动对焦时不对焦
+            let meter = meter && !manualExposureActive
+            if !meter && manualFocus != nil { return }
             do {
                 try device.lockForConfiguration()
             } catch {
@@ -581,26 +622,201 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     }
 
     /// 设备必须已经 lockForConfiguration。
+    /// 手动对焦 / 手动曝光中的那一项不动。
     private func setFocusExposure(_ device: AVCaptureDevice, point: CGPoint,
                                   focus: AVCaptureDevice.FocusMode, exposure: AVCaptureDevice.ExposureMode,
                                   monitorSubjectAreaChange: Bool) {
-        if device.isFocusPointOfInterestSupported {
-            device.focusPointOfInterest = point
+        if manualFocus == nil {
+            if device.isFocusPointOfInterestSupported {
+                device.focusPointOfInterest = point
+            }
+            if device.isFocusModeSupported(focus) {
+                device.focusMode = focus
+            } else if device.isFocusModeSupported(.continuousAutoFocus) {
+                device.focusMode = .continuousAutoFocus
+            }
         }
-        if device.isFocusModeSupported(focus) {
-            device.focusMode = focus
-        } else if device.isFocusModeSupported(.continuousAutoFocus) {
-            device.focusMode = .continuousAutoFocus
-        }
-        if device.isExposurePointOfInterestSupported {
-            device.exposurePointOfInterest = point
-        }
-        if device.isExposureModeSupported(exposure) {
-            device.exposureMode = exposure
-        } else if device.isExposureModeSupported(.continuousAutoExposure) {
-            device.exposureMode = .continuousAutoExposure
+        if !manualExposureActive {
+            if device.isExposurePointOfInterestSupported {
+                device.exposurePointOfInterest = point
+            }
+            if device.isExposureModeSupported(exposure) {
+                device.exposureMode = exposure
+            } else if device.isExposureModeSupported(.continuousAutoExposure) {
+                device.exposureMode = .continuousAutoExposure
+            }
         }
         device.isSubjectAreaChangeMonitoringEnabled = monitorSubjectAreaChange
+    }
+
+    // MARK: - 手动对焦 / 手动曝光
+
+    /// position：0 = 最近 … 1 = 最远；nil = 回到连续自动对焦（画面中心）
+    func setManualFocus(_ position: Float?) {
+        sessionQueue.async { [self] in
+            guard let device = deviceInput?.device else { return }
+            if position != nil && !device.isLockingFocusWithCustomLensPositionSupported { return }
+            manualFocus = position.map { min(max($0, 0), 1) }
+            do {
+                try device.lockForConfiguration()
+            } catch {
+                return
+            }
+            if let p = manualFocus {
+                device.setFocusModeLocked(lensPosition: p, completionHandler: nil)
+            } else {
+                if device.isFocusPointOfInterestSupported { device.focusPointOfInterest = CGPoint(x: 0.5, y: 0.5) }
+                if device.isFocusModeSupported(.continuousAutoFocus) { device.focusMode = .continuousAutoFocus }
+            }
+            device.unlockForConfiguration()
+        }
+    }
+
+    /// iso / shutter（秒）：nil = 这一项自动。两个都 nil = 回到相机自动曝光（App 的自动亮度、高光保护重新生效）。
+    func setManualExposure(iso: Float?, shutter: Double?) {
+        sessionQueue.async { [self] in
+            let was = manualExposureActive
+            manualISO = iso
+            manualShutter = shutter
+            guard let device = deviceInput?.device else { return }
+            if manualExposureActive && !device.isExposureModeSupported(.custom) {
+                manualISO = nil
+                manualShutter = nil
+                return
+            }
+            do {
+                try device.lockForConfiguration()
+            } catch {
+                return
+            }
+            if manualExposureActive && !was {
+                // 进入手动曝光：点测光取消，测光点回到中心（跟随测光以整幅画面为准）
+                if device.isExposurePointOfInterestSupported { device.exposurePointOfInterest = CGPoint(x: 0.5, y: 0.5) }
+                if spotActive {
+                    spotActive = false
+                    onSpotMetering?(false)
+                }
+                highlightGuard.reset()
+            }
+            applyExposureMode(device)
+            device.unlockForConfiguration()
+            if manualExposureActive != was { applyTotalBias() }
+            if !manualExposureActive { onMeterOffset?(0) }
+        }
+    }
+
+    /// 按当前的手动设置设好曝光模式。设备必须已经 lockForConfiguration。
+    private func applyExposureMode(_ device: AVCaptureDevice) {
+        if manualExposureActive, device.isExposureModeSupported(.custom) {
+            let f = device.activeFormat
+            let iso = min(max(manualISO ?? device.iso, f.minISO), f.maxISO)
+            let current = CMTimeGetSeconds(device.exposureDuration)
+            let range = shutterRange(device)
+            let t = min(max(manualShutter ?? (current.isFinite && current > 0 ? current : 1.0 / 60), range.lowerBound),
+                        manualShutter == nil ? min(range.upperBound, 1.0 / 15) : range.upperBound)
+            applyFrameLimits(device, exposure: t)
+            device.setExposureModeCustom(duration: Self.exposureDuration(t, device),
+                                         iso: iso, completionHandler: nil)
+        } else {
+            applyFrameLimits(device, exposure: 0)
+            if device.exposureMode == .custom, device.isExposureModeSupported(.continuousAutoExposure) {
+                device.exposureMode = .continuousAutoExposure
+            }
+        }
+    }
+
+    /// 手动快门的范围（秒）：格式允许的最短…最长曝光，且不超过这个格式最低帧率对应的帧间隔
+    private func shutterRange(_ device: AVCaptureDevice) -> ClosedRange<Double> {
+        let f = device.activeFormat
+        let lo = CMTimeGetSeconds(f.minExposureDuration)
+        var hi = CMTimeGetSeconds(f.maxExposureDuration)
+        if let slowest = f.videoSupportedFrameRateRanges.map(\.minFrameRate).min(), slowest > 0 {
+            hi = min(hi, 1 / slowest)
+        }
+        guard lo.isFinite, hi.isFinite, lo > 0, hi > lo else { return (1.0 / 8000)...(1.0 / 4) }
+        return lo...hi
+    }
+
+    /// 取景帧率范围：平时最慢 1/15 秒一帧（发热时按系统压力降帧）；手动快门比这更慢时放宽到快门时间。
+    /// 设备必须已经 lockForConfiguration。
+    private func applyFrameLimits(_ device: AVCaptureDevice, exposure: Double) {
+        let fps: Int32 = pressureLevel == .critical ? 15 : (pressureLevel == .serious ? 20 : 30)
+        let base = fps < 30 ? 1.0 / Double(fps) : 1.0 / 15
+        if exposure > base {
+            var d = CMTime(seconds: min(exposure, shutterRange(device).upperBound), preferredTimescale: 1_000_000_000)
+            // 不能超过格式支持的最长帧间隔（超出 AVFoundation 会抛异常）
+            if let longest = device.activeFormat.videoSupportedFrameRateRanges.map(\.maxFrameDuration)
+                .max(by: { CMTimeCompare($0, $1) < 0 }), CMTimeCompare(d, longest) > 0 {
+                d = longest
+            }
+            device.activeVideoMaxFrameDuration = d
+        } else if fps < 30 {
+            device.activeVideoMaxFrameDuration = CMTime(value: 1, timescale: fps)
+        } else {
+            device.activeVideoMaxFrameDuration = .invalid
+            Self.capSlowestFrameRate(device)
+        }
+    }
+
+    /// 秒 → CMTime，并严格落在格式允许的曝光时间内（超出范围 AVFoundation 会直接抛异常）
+    private static func exposureDuration(_ seconds: Double, _ device: AVCaptureDevice) -> CMTime {
+        let f = device.activeFormat
+        let t = CMTime(seconds: seconds, preferredTimescale: 1_000_000_000)
+        if CMTimeCompare(t, f.minExposureDuration) < 0 { return f.minExposureDuration }
+        if CMTimeCompare(t, f.maxExposureDuration) > 0 { return f.maxExposureDuration }
+        return t
+    }
+
+    private func reportCapabilities(_ device: AVCaptureDevice) {
+        let f = device.activeFormat
+        let r = shutterRange(device)
+        var mm: [LensKind: Float] = [:]
+        for (kind, d) in devices where d.minimumFocusDistance > 0 {
+            mm[kind] = Float(d.minimumFocusDistance)
+        }
+        onManualCapabilities?(ManualCapabilities(minISO: f.minISO, maxISO: f.maxISO,
+                                                 minShutter: r.lowerBound, maxShutter: r.upperBound,
+                                                 manualFocus: device.isLockingFocusWithCustomLensPositionSupported,
+                                                 customExposure: device.isExposureModeSupported(.custom),
+                                                 minFocusMM: mm))
+    }
+
+    /// 约 5 次/秒：报告对焦状态；手动曝光时报告测光偏差，
+    /// 只手动了一项（快门优先 / ISO 优先）时按相机测光调整另一项，让画面亮度跟着光线走（加上用户的曝光补偿）。
+    private func meterTick() {
+        guard let device = deviceInput?.device else { return }
+        onFocusState?(device.lensPosition, device.isAdjustingFocus)
+        guard manualExposureActive, device.exposureMode == .custom else { return }
+        let offset = device.exposureTargetOffset
+        guard offset.isFinite else { return }
+        onMeterOffset?(offset)
+        // 全手动：不调
+        guard (manualISO == nil) != (manualShutter == nil), !device.isAdjustingExposure else { return }
+        let err = offset - currentBias
+        guard abs(err) > 0.15 else { return }
+        let factor = Double(exp2f(-err * 0.7))   // 每次修正七成，避免来回振荡
+        let f = device.activeFormat
+        do {
+            try device.lockForConfiguration()
+        } catch {
+            return
+        }
+        defer { device.unlockForConfiguration() }
+        if manualISO == nil {
+            // 快门优先：调 ISO
+            let iso = min(max(Float(Double(device.iso) * factor), f.minISO), f.maxISO)
+            guard abs(iso - device.iso) > device.iso * 0.03 else { return }
+            device.setExposureModeCustom(duration: AVCaptureDevice.currentExposureDuration, iso: iso, completionHandler: nil)
+        } else {
+            // ISO 优先：调快门（自动快门最慢 1/15 秒，和自动曝光一样，手持不容易糊）
+            let range = shutterRange(device)
+            let cur = CMTimeGetSeconds(device.exposureDuration)
+            guard cur.isFinite, cur > 0 else { return }
+            let t = min(max(cur * factor, range.lowerBound), min(range.upperBound, 1.0 / 15))
+            guard abs(t - cur) > cur * 0.03 else { return }
+            device.setExposureModeCustom(duration: Self.exposureDuration(t, device),
+                                         iso: AVCaptureDevice.currentISO, completionHandler: nil)
+        }
     }
 
     // MARK: - 会话事件（苹果 AVCam 示例的做法）
@@ -728,14 +944,9 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         } catch {
             return
         }
-        let d = CMTime(value: 1, timescale: fps)
-        device.activeVideoMinFrameDuration = d
-        if fps == 30 {
-            device.activeVideoMaxFrameDuration = .invalid
-            Self.capSlowestFrameRate(device)
-        } else {
-            device.activeVideoMaxFrameDuration = d
-        }
+        device.activeVideoMinFrameDuration = CMTime(value: 1, timescale: fps)
+        let t = manualExposureActive ? CMTimeGetSeconds(device.exposureDuration) : 0
+        applyFrameLimits(device, exposure: t.isFinite ? t : 0)
         device.unlockForConfiguration()
         if fps < 30 {
             onNotice?("手机较热，取景帧率已临时降低（拍照画质不受影响）")
@@ -903,8 +1114,12 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         preview.process(pixelBuffer: pixelBuffer, exposureKey: key, frameExposure: frameExposure,
                         frameEV100: frameEV100)
 
-        // 界面上的实时读数（不需要每帧刷新）
         let now = ProcessInfo.processInfo.systemUptime
+        if now - lastMeterTick >= 0.2 {
+            lastMeterTick = now
+            sessionQueue.async { [weak self] in self?.meterTick() }
+        }
+        // 界面上的实时读数（不需要每帧刷新）
         if frameExposure != nil, now - lastReadout >= 0.25, let cb = onExposureReadout {
             lastReadout = now
             cb(frameISO, frameTime, device?.lensAperture ?? 0)

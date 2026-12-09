@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreLocation
 import Foundation
 
 /// 拍摄那一刻的全部上下文：风格、曝光补偿、镜头、取景帧统计（用于自动校准）、保存设置。
@@ -15,6 +16,8 @@ struct CaptureContext {
     let exposureKey: Float?
     let settings: ProcessingSettings
     let isMonochrome: Bool
+    /// 拍摄地点（设置里打开“记录拍摄地点”且有可靠定位时才有）
+    let location: CLLocation?
 }
 
 struct CapturedRAW {

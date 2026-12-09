@@ -14,6 +14,8 @@ struct ZSKernels {
     let dither: CIKernel
     /// 取景框斑马纹（可选：加载失败只是没有斑马纹，不影响画质处理）
     let zebra: CIKernel?
+    /// 峰值对焦（可选：加载失败只是没有峰值对焦）
+    let peaking: CIKernel?
 }
 
 /// 加载 ZeroKernels.metal 编译出的 default.metallib。只加载一次，全程复用（不会每帧重新创建）。
@@ -41,7 +43,8 @@ enum KernelLibrary {
                 gamut: try CIColorKernel(functionName: "zsGamutCompress", fromMetalLibraryData: data),
                 grain: try CIKernel(functionName: "zsGrain", fromMetalLibraryData: data),
                 dither: try CIKernel(functionName: "zsDither", fromMetalLibraryData: data),
-                zebra: try? CIKernel(functionName: "zsZebra", fromMetalLibraryData: data)
+                zebra: try? CIKernel(functionName: "zsZebra", fromMetalLibraryData: data),
+                peaking: try? CIKernel(functionName: "zsPeaking", fromMetalLibraryData: data)
             )
             return (k, nil)
         } catch {

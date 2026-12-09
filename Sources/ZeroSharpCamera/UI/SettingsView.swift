@@ -102,6 +102,24 @@ struct SettingsView: View {
                 }
 
                 Section {
+                    Toggle("太近时自动切到超广角微距", isOn: $settings.autoMacro)
+                    Toggle("手动对焦时显示峰值对焦", isOn: $settings.focusPeaking)
+                    Picker("画幅", selection: $settings.aspect) {
+                        ForEach(FrameAspect.allCases) { Text($0.rawValue).tag($0) }
+                    }
+                    Picker("定时自拍", selection: $settings.selfTimer) {
+                        Text("关").tag(0)
+                        Text("3 秒").tag(3)
+                        Text("10 秒").tag(10)
+                    }
+                    Toggle("记录拍摄地点", isOn: $settings.saveLocation)
+                } header: {
+                    Text("拍摄")
+                } footer: {
+                    Text("微距：主摄最近只能对焦到十几厘米。靠得更近、主摄对焦停在最近端时，自动换到超广角（它能对焦到约 2 厘米），倍率不变，从中心裁切保持同样的取景，所以像素较少（约 300 万）、不做插值放大。离远后自动换回主摄；取景框右上角的“微距”按钮可以随时退出或重新进入。\n\n画幅：从传感器的 4:3 中心裁切，取景框里裁掉的部分压暗。DNG 原片始终是完整的 4:3。\n\n手动对焦 / ISO / 快门：点取景框下方的 ISO·快门读数。\n\n拍摄地点：默认关。打开后才会申请定位权限，只在使用 App 时定位，位置写进相册里这张照片的信息；关掉立刻停止定位。")
+                }
+
+                Section {
                     Toggle("取景框显示颗粒", isOn: $settings.previewGrain)
                     Toggle("显示直方图", isOn: $settings.showHistogram)
                     Toggle("网格线", isOn: $settings.showGrid)

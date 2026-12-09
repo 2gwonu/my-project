@@ -25,6 +25,8 @@ struct PreviewState {
     var measureHighlights = false
     /// 取景框显示斑马纹（过曝警告）
     var zebra = false
+    /// 峰值对焦（手动对焦时）
+    var peaking = false
 }
 
 /// 视频线程与显示线程之间交换“最新一帧”的信箱
@@ -270,6 +272,15 @@ final class PreviewProcessor {
             if let z = zebra.apply(extent: extent, roiCallback: { _, r in r },
                                    arguments: [shown, img, Float(0.93), phase]) {
                 shown = z
+            }
+        }
+        // 峰值对焦：清晰的边缘描红，只显示、不进照片
+        if st.peaking, let peaking = KernelLibrary.kernels?.peaking {
+            let video = img.clampedToExtent()
+            if let p = peaking.apply(extent: extent,
+                                     roiCallback: { index, r in index == 1 ? r.insetBy(dx: -2, dy: -2) : r },
+                                     arguments: [shown, video, Float(0.075), CIVector(x: 1, y: 0.1, z: 0.1, w: 1)]) {
+                shown = p
             }
         }
         mailbox.put(shown)

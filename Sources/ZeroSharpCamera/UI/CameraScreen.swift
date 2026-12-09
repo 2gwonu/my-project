@@ -21,7 +21,7 @@ struct CameraScreen: View {
     @StateObject private var motion = MotionMonitor()
 
     /// 取景框底部弹出的控制面板
-    enum ControlPanel { case exposure, whiteBalance }
+    enum ControlPanel { case exposure, whiteBalance, manual }
 
     var body: some View {
         ZStack {
@@ -85,13 +85,27 @@ struct CameraScreen: View {
             }
 
             // 实时读数：ISO / 快门 / 光圈（专业相机的做法，一眼看出现在的曝光）
+            // 点读数（ISO / 快门）打开手动对焦 / ISO / 快门面板
             ReadoutBar(readout: model.readout, spotMetering: model.spotMetering, highlightBias: model.highlightBias,
                        guardActive: model.highlightGuardActive,
-                       onCancelSpot: { model.resetMetering() })
+                       manual: model.manualExposureActive || model.manualFocusOn,
+                       manualOpen: panel == .manual,
+                       onCancelSpot: { model.resetMetering() },
+                       onTap: {
+                           UISelectionFeedbackGenerator().selectionChanged()
+                           withAnimation(.easeOut(duration: 0.2)) { panel = panel == .manual ? nil : .manual }
+                       })
                 .padding(.top, 6)
 
-            currentStyleButton
-                .padding(.top, 6)
+            HStack {
+                aspectButton
+                Spacer(minLength: 8)
+                currentStyleButton
+                Spacer(minLength: 8)
+                timerButton
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 6)
 
             bottomBar
                 .padding(.horizontal, 24)
@@ -101,6 +115,9 @@ struct CameraScreen: View {
         .overlay(alignment: .top) { toastView }
         // 音量键拍照（iOS 17.2 起苹果提供的 AVCaptureEventInteraction，和系统相机一样）
         .background(HardwareShutter { takePhoto() })
+        // 定时自拍倒计时中切走（看照片、打开设置）就取消
+        .onChange(of: showViewer) { _, open in if open { model.cancelSelfTimer() } }
+        .onChange(of: showSettings) { _, open in if open { model.cancelSelfTimer() } }
         .overlay(alignment: .bottom) {
             if showStyles {
                 StyleDrawer(model: model, isOpen: $showStyles) { showAdjust = true }
@@ -135,6 +152,47 @@ struct CameraScreen: View {
         }
     }
 
+    /// 画幅按钮：4:3 → 3:2 → 16:9 → 1:1
+    private var aspectButton: some View {
+        Button {
+            UISelectionFeedbackGenerator().selectionChanged()
+            settings.aspect = settings.aspect.next
+        } label: {
+            Text(settings.aspect.rawValue)
+                .font(.system(size: 12, weight: .bold).monospacedDigit())
+                .foregroundStyle(settings.aspect == .r4x3 ? Color.white : Color.yellow)
+                .rotationEffect(.degrees(motion.uiAngle))
+                .frame(width: 44, height: 36)
+                .background(Color.white.opacity(0.1), in: Capsule())
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("画幅 \(settings.aspect.rawValue)")
+    }
+
+    /// 定时自拍：关 → 3 秒 → 10 秒
+    private var timerButton: some View {
+        Button {
+            UISelectionFeedbackGenerator().selectionChanged()
+            settings.selfTimer = settings.selfTimer == 0 ? 3 : (settings.selfTimer == 3 ? 10 : 0)
+            if settings.selfTimer == 0 { model.cancelSelfTimer() }
+        } label: {
+            HStack(spacing: 2) {
+                Image(systemName: "timer").font(.system(size: 14, weight: .medium))
+                if settings.selfTimer > 0 {
+                    Text("\(settings.selfTimer)s").font(.system(size: 11, weight: .bold).monospacedDigit())
+                }
+            }
+            .foregroundStyle(settings.selfTimer > 0 ? Color.yellow : Color.white)
+            .rotationEffect(.degrees(motion.uiAngle))
+            .frame(width: 44, height: 36)
+            .background(Color.white.opacity(0.1), in: Capsule())
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(settings.selfTimer > 0 ? "定时 \(settings.selfTimer) 秒" : "定时关")
+    }
+
     private func previewArea(size: CGSize) -> some View {
         ZStack {
             PreviewMetalView(mailbox: model.camera.preview.mailbox, ciContext: model.previewContext)
@@ -148,6 +206,8 @@ struct CameraScreen: View {
                                 longPressFired = false
                                 return
                             }
+                            // 手动对焦时点画面不对焦
+                            guard !model.manualFocusOn else { return }
                             let p = CGPoint(x: value.location.x / size.width, y: value.location.y / size.height)
                             model.focus(atNormalized: p, meter: false)
                             focusPoint = value.location
@@ -174,6 +234,8 @@ struct CameraScreen: View {
                     LongPressGesture(minimumDuration: 0.45, maximumDistance: 10)
                         .onEnded { _ in
                             guard let loc = touchDown else { return }
+                            // 对焦、测光都是手动：长按没有可做的
+                            if model.manualFocusOn && model.manualExposureActive { return }
                             longPressFired = true
                             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                             let p = CGPoint(x: loc.x / size.width, y: loc.y / size.height)
@@ -198,7 +260,8 @@ struct CameraScreen: View {
                     DragGesture(minimumDistance: 12)
                         .onChanged { value in
                             // 在取景框上下滑动调整曝光补偿（双指缩放时不调）
-                            guard pinchStartZoom == nil else { return }
+                            // 全手动曝光时补偿不起作用
+                            guard pinchStartZoom == nil, !(model.manualISO != nil && model.manualShutter != nil) else { return }
                             if dragStartBias == nil { dragStartBias = model.exposureBias }
                             let start = dragStartBias ?? 0
                             let delta = Float(-value.translation.height / 220)
@@ -208,8 +271,19 @@ struct CameraScreen: View {
                         .onEnded { _ in dragStartBias = nil }
                 )
 
+            AspectMask(aspect: settings.aspect)
+
             if settings.showGrid {
+                // 网格画在画幅以内
+                let r = settings.aspect.rect(in: size)
                 GridOverlay()
+                    .frame(width: r.width, height: r.height)
+                    .position(x: r.midX, y: r.midY)
+                    .allowsHitTesting(false)
+            }
+
+            if model.countdown > 0 {
+                CountdownOverlay(seconds: model.countdown)
             }
 
             if settings.showLevel {
@@ -263,11 +337,14 @@ struct CameraScreen: View {
                         .background(.red.opacity(0.85), in: RoundedRectangle(cornerRadius: 8))
                         .padding(.horizontal, 12)
                 }
-                HStack {
+                HStack(alignment: .top) {
                     if settings.showHistogram && !model.histogram.isEmpty {
                         HistogramView(bins: model.histogram)
                     }
                     Spacer()
+                    if model.macroActive || model.macroAvailable {
+                        macroButton
+                    }
                 }
                 .padding(.horizontal, 12)
                 .padding(.top, 10)
@@ -276,6 +353,7 @@ struct CameraScreen: View {
                     switch panel {
                     case .some(.exposure): ExposurePanel(model: model)
                     case .some(.whiteBalance): WhiteBalancePanel(model: model, settings: settings)
+                    case .some(.manual): ManualPanel(model: model, settings: settings)
                     case .none: EmptyView()
                     }
                 }
@@ -288,6 +366,29 @@ struct CameraScreen: View {
         .frame(width: size.width, height: size.height)
         .clipped()
         .animation(.easeInOut(duration: 0.2), value: model.lensSwitching)
+    }
+
+    /// 微距按钮：自动进入微距时亮黄色，点一下退出；关掉后主摄仍对不上焦时显示为白色，点一下进入
+    private var macroButton: some View {
+        Button {
+            UISelectionFeedbackGenerator().selectionChanged()
+            if model.macroActive { model.exitMacro(suppress: true) } else { model.enterMacro() }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "camera.macro")
+                Text("微距")
+            }
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(model.macroActive ? Color.black : Color.white)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(model.macroActive ? Color.yellow : Color.black.opacity(0.5), in: Capsule())
+            .rotationEffect(.degrees(motion.uiAngle))
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(model.macroActive ? "退出微距" : "打开微距")
     }
 
     private var topBar: some View {
@@ -428,9 +529,13 @@ struct CameraScreen: View {
     }
 
     private func takePhoto() {
+        if model.countdown > 0 {
+            model.cancelSelfTimer()     // 倒计时中再按一次 = 取消
+            return
+        }
         guard model.canShoot else { return }
-        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-        model.shutter()
+        if settings.selfTimer == 0 { UIImpactFeedbackGenerator(style: .medium).impactOccurred() }
+        model.shutterPressed()
     }
 
     @ViewBuilder

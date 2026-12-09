@@ -130,7 +130,11 @@ struct ExposurePanel: View {
                 }
                 .disabled(model.exposureBias == 0)
             }
-            Text(model.spotMetering
+            Text(model.manualISO != nil && model.manualShutter != nil
+                 ? "全手动曝光：亮度只由 ISO 和快门决定，曝光补偿不起作用。"
+                 : model.manualExposureActive
+                 ? "快门优先 / ISO 优先：补偿改变自动跟随的那一项，拍到的 RAW 就是这个亮度。"
+                 : model.spotMetering
                  ? "按点按的位置测光：那一点亮度正常。移动手机、画面明显变化后自动回到整体测光。"
                  : model.highlightBias < -0.05
                  ? (model.filmHeadroom > 0

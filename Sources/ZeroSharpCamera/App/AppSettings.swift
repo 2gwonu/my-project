@@ -1,3 +1,4 @@
+import CoreImage
 import Foundation
 import SwiftUI
 
@@ -24,6 +25,11 @@ final class AppSettings: ObservableObject {
         static let averageMB = "averagePhotoMB"
         static let nativeFilm = "nativeFilm"
         static let raw9 = "useRAW9"
+        static let aspect = "frameAspect"
+        static let selfTimer = "selfTimer"
+        static let saveLocation = "saveLocation"
+        static let autoMacro = "autoMacro"
+        static let focusPeaking = "focusPeaking"
     }
 
     private let d = UserDefaults.standard
@@ -55,6 +61,16 @@ final class AppSettings: ObservableObject {
     @Published var nativeFilm: Bool { didSet { d.set(nativeFilm, forKey: K.nativeFilm) } }
     /// 苹果 RAW 9 解码器（只有系统提供时才生效）
     @Published var useRAW9: Bool { didSet { d.set(useRAW9, forKey: K.raw9) } }
+    /// 画幅（4:3 = 传感器原生，其他比例从中心裁切）
+    @Published var aspect: FrameAspect { didSet { d.set(aspect.rawValue, forKey: K.aspect) } }
+    /// 定时自拍（秒，0 = 关）
+    @Published var selfTimer: Int { didSet { d.set(selfTimer, forKey: K.selfTimer) } }
+    /// 照片写入拍摄地点（默认关，打开时才申请定位权限）
+    @Published var saveLocation: Bool { didSet { d.set(saveLocation, forKey: K.saveLocation) } }
+    /// 太近对不上焦时自动切到超广角微距
+    @Published var autoMacro: Bool { didSet { d.set(autoMacro, forKey: K.autoMacro) } }
+    /// 手动对焦时显示峰值对焦
+    @Published var focusPeaking: Bool { didSet { d.set(focusPeaking, forKey: K.focusPeaking) } }
 
     /// 存储方案（一键设置文件格式、压缩质量、是否存 DNG）
     enum StoragePreset: String, CaseIterable, Identifiable {
@@ -127,7 +143,12 @@ final class AppSettings: ObservableObject {
             K.showLevel: true,
             K.averageMB: 0.0,
             K.nativeFilm: true,
-            K.raw9: false
+            K.raw9: false,
+            K.aspect: FrameAspect.r4x3.rawValue,
+            K.selfTimer: 0,
+            K.saveLocation: false,
+            K.autoMacro: true,
+            K.focusPeaking: true
         ])
         fileFormat = OutputFileFormat(rawValue: d.string(forKey: K.fileFormat) ?? "") ?? .jpeg
         quality = d.double(forKey: K.quality)
@@ -148,6 +169,11 @@ final class AppSettings: ObservableObject {
         averagePhotoMB = d.double(forKey: K.averageMB)
         nativeFilm = d.bool(forKey: K.nativeFilm)
         useRAW9 = d.bool(forKey: K.raw9)
+        aspect = FrameAspect(rawValue: d.string(forKey: K.aspect) ?? "") ?? .r4x3
+        selfTimer = d.integer(forKey: K.selfTimer)
+        saveLocation = d.bool(forKey: K.saveLocation)
+        autoMacro = d.bool(forKey: K.autoMacro)
+        focusPeaking = d.bool(forKey: K.focusPeaking)
     }
 
     var processing: ProcessingSettings {
@@ -159,6 +185,56 @@ final class AppSettings: ObservableObject {
                            colorNR: Float(colorNR),
                            autoBrightness: autoBrightness,
                            wbStrength: Float(wbStrength),
-                           useRAW9: useRAW9)
+                           useRAW9: useRAW9,
+                           aspect: aspect)
+    }
+}
+
+/// 画幅：成片从传感器的 4:3 中心裁出这个比例（横拍竖拍都一样，长边仍是长边）。只裁切，不缩放。
+enum FrameAspect: String, CaseIterable, Identifiable, Sendable {
+    case r4x3 = "4:3"
+    case r3x2 = "3:2"
+    case r16x9 = "16:9"
+    case r1x1 = "1:1"
+
+    var id: String { rawValue }
+
+    /// 长边 / 短边
+    var ratio: CGFloat {
+        switch self {
+        case .r4x3: return 4.0 / 3.0
+        case .r3x2: return 3.0 / 2.0
+        case .r16x9: return 16.0 / 9.0
+        case .r1x1: return 1
+        }
+    }
+
+    var next: FrameAspect {
+        let all = FrameAspect.allCases
+        return all[(all.firstIndex(of: self)! + 1) % all.count]
+    }
+
+    /// 在 size 里居中裁出这个比例的矩形（长边方向不变）
+    func rect(in size: CGSize) -> CGRect {
+        let w = size.width, h = size.height
+        guard w > 0, h > 0 else { return .zero }
+        let long = max(w, h), short = min(w, h)
+        let current = long / short
+        var newLong = long, newShort = short
+        if abs(current - ratio) < 0.005 { return CGRect(origin: .zero, size: size) }
+        if ratio > current { newShort = long / ratio } else { newLong = short * ratio }
+        let nw = w >= h ? newLong : newShort
+        let nh = w >= h ? newShort : newLong
+        return CGRect(x: (w - nw) / 2, y: (h - nh) / 2, width: nw, height: nh)
+    }
+
+    /// 裁切一张图（结果原点在 0,0）
+    func crop(_ image: CIImage) -> CIImage {
+        let e = image.extent
+        let r = rect(in: e.size)
+        guard r.size != e.size else { return image }
+        let rr = CGRect(x: (e.minX + r.minX).rounded(), y: (e.minY + r.minY).rounded(),
+                        width: r.width.rounded(), height: r.height.rounded())
+        return image.cropped(to: rr).transformed(by: CGAffineTransform(translationX: -rr.minX, y: -rr.minY))
     }
 }

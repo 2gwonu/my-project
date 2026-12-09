@@ -1,3 +1,4 @@
+import CoreLocation
 import Foundation
 import Photos
 import UIKit
@@ -22,6 +23,8 @@ struct CaptureRecord: Codable {
     var spotMetered: Bool? = nil
     /// 拍摄时故意少曝的量（EV，≤ 0）；重新冲洗时自动亮度按它判断场景本来的明暗
     var captureOffset: Float? = nil
+    /// 画幅（"3:2" 等）；旧记录没有这一项 = 4:3
+    var aspect: String? = nil
 }
 
 final class CaptureRecordStore {
@@ -118,12 +121,13 @@ enum PhotoLibraryService {
         return s == .authorized || s == .limited
     }
 
-    /// 保存 JPEG/HEIC（主资源）+ 可选 DNG（附加资源 .alternatePhoto）。不写位置信息。
+    /// 保存 JPEG/HEIC（主资源）+ 可选 DNG（附加资源 .alternatePhoto）。
+    /// location：只有设置里打开“记录拍摄地点”才会传进来，写进相册的照片位置；nil = 不写位置。
     ///
     /// ⚠️ 相册有时会拒绝把 DNG 作为 JPEG 的附加资源（实测出现过 PHPhotosErrorDomain 3300）。
     /// 原因 Apple 没有文档说明；这时自动改为：JPEG 单独存一张，DNG 再单独存一张（相册里会看到两张），
     /// 并明确提示，不会丢照片。
-    static func save(encoded: Data, uti: String, dng: Data?,
+    static func save(encoded: Data, uti: String, dng: Data?, location: CLLocation? = nil,
                      completion: @escaping @Sendable (Result<SavedAsset, Error>) -> Void) {
         guard canWrite else {
             completion(.failure(PhotoLibraryError.notAuthorized))
@@ -145,7 +149,7 @@ enum PhotoLibraryService {
                 pair.append(NewResource(type: .alternatePhoto, source: .data(dng), uti: rawUTI))
             }
         }
-        create(resources: pair) { result in
+        create(resources: pair, location: location) { result in
             if let tempURL { try? FileManager.default.removeItem(at: tempURL) }   // 成功时已被移走，失败时清理
             switch result {
             case .success(let id):
@@ -157,12 +161,14 @@ enum PhotoLibraryService {
                     return
                 }
                 // 合并失败 → 分开保存（不丢照片）
-                create(resources: [NewResource(type: .photo, source: .data(encoded), uti: uti)]) { mainResult in
+                create(resources: [NewResource(type: .photo, source: .data(encoded), uti: uti)],
+                       location: location) { mainResult in
                     switch mainResult {
                     case .failure(let error):
                         completion(.failure(PhotoLibraryError.saveFailed(describe(error))))
                     case .success(let id):
-                        create(resources: [NewResource(type: .photo, source: .data(dng), uti: rawUTI)]) { dngResult in
+                        create(resources: [NewResource(type: .photo, source: .data(dng), uti: rawUTI)],
+                               location: location) { dngResult in
                             let dngID = try? dngResult.get()
                             completion(.success(SavedAsset(id: id, dngAssetID: dngID, dngSeparate: true,
                                                            dngFailed: dngID == nil,
@@ -193,12 +199,13 @@ enum PhotoLibraryService {
     }
 
     /// 用给定的资源新建一张照片，返回它的 localIdentifier
-    private static func create(resources: [NewResource],
+    private static func create(resources: [NewResource], location: CLLocation? = nil,
                                completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         let box = PlaceholderBox()
         PHPhotoLibrary.shared().performChanges({
             let request = PHAssetCreationRequest.forAsset()
             request.creationDate = Date()
+            if let location { request.location = location }
             for r in resources {
                 let options = PHAssetResourceCreationOptions()
                 if let uti = r.uti { options.uniformTypeIdentifier = uti }

@@ -50,6 +50,7 @@ targets:
         NSCameraUsageDescription: 零锐化相机需要使用相机来拍摄 RAW 照片。
         NSPhotoLibraryAddUsageDescription: 零锐化相机需要把拍好的照片和 DNG 原片保存到你的相册。
         NSPhotoLibraryUsageDescription: 零锐化相机需要读取相册，以便查看刚拍的照片，并从 DNG 原片重新冲洗导出新的 JPEG。
+        NSLocationWhenInUseUsageDescription: 只有在设置里打开“记录拍摄地点”后，零锐化相机才会在拍照时读取位置，写进照片的位置信息。
     settings:
       base:
         # ★ 在这里改 Bundle ID ★

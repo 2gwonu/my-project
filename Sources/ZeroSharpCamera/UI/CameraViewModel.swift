@@ -106,6 +106,49 @@ final class CameraViewModel: ObservableObject {
     /// 高光保护是否在宽容度预留之外又额外压暗了（界面上用橙色提示）
     var highlightGuardActive: Bool { highlightBias < -(filmHeadroom + 0.05) }
 
+    // MARK: 手动对焦 / 手动曝光
+    /// 当前镜头的手动控制范围
+    @Published private(set) var manualCaps: CameraController.ManualCapabilities?
+    /// 手动对焦中
+    @Published private(set) var manualFocusOn = false
+    /// 手动对焦的镜头位置（0 = 最近 … 1 = 最远）
+    @Published private(set) var focusPosition: Float = 0.5
+    /// 手动 ISO / 快门（秒）；nil = 这一项自动
+    @Published private(set) var manualISO: Float?
+    @Published private(set) var manualShutter: Double?
+    /// 手动曝光时相机测得的曝光偏差（EV）
+    @Published private(set) var meterOffset: Float = 0
+    var manualExposureActive: Bool { manualISO != nil || manualShutter != nil }
+    /// 最近一帧的实际 ISO / 快门（切到手动时从这里开始，画面不跳）
+    private(set) var liveISO: Float = 100
+    private(set) var liveShutter: Double = 1.0 / 60
+    /// 自动对焦当前的镜头位置
+    private var liveLensPosition: Float = 0.5
+
+    /// App 的自动亮度现在是否生效：点测光、手动曝光时以相机实际曝光为准
+    var autoBrightnessActive: Bool { settings.autoBrightness && !spotMetering && !manualExposureActive }
+    /// 处理链里再加的曝光补偿。自动亮度生效时，传感器上加的补偿会被自动亮度抵消，所以在这里加回；
+    /// 自动亮度不生效时（点测光、手动曝光、关闭自动亮度），补偿已经由相机曝光体现在 RAW 里，不能再加一次。
+    var pipelineBias: Float { autoBrightnessActive ? exposureBias : 0 }
+
+    // MARK: 定时自拍
+    /// 倒计时剩余秒数（0 = 没有在倒计时）
+    @Published private(set) var countdown = 0
+    private var timerTask: Task<Void, Never>?
+
+    // MARK: 微距
+    /// 正在用超广角拍近处（自动切换或手动打开）
+    @Published private(set) var macroActive = false
+    /// 主摄已经对不上焦（太近），但自动微距被用户关掉了：显示一个可以点开的微距按钮
+    @Published private(set) var macroAvailable = false
+    private var macroSuppressed = false
+    private var nearSince: TimeInterval?
+    private var farSince: TimeInterval?
+    private var lastMacroAutoExit: TimeInterval = -100
+    private var macroToastShown = false
+
+    let location = LocationProvider()
+
     // MARK: 白平衡
     /// 当前白平衡方式（每次打开 App 都从“自动”开始，免得忘了关预设）
     @Published private(set) var wbChoice: WBChoice = .auto
@@ -179,6 +222,29 @@ final class CameraViewModel: ObservableObject {
                 Task { @MainActor [weak self] in self?.pushPreviewState() }
             }
             .store(in: &cancellables)
+        location.onDenied = { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, self.settings.saveLocation else { return }
+                self.settings.saveLocation = false
+                self.showToast("没有定位权限，无法记录拍摄地点。可以在系统设置 → 隐私与安全性 → 定位服务中允许。")
+            }
+        }
+        let loc = location
+        settings.$saveLocation
+            .removeDuplicates()
+            .sink { loc.setEnabled($0) }
+            .store(in: &cancellables)
+        settings.$autoMacro
+            .dropFirst()
+            .removeDuplicates()
+            .sink { [weak self] on in
+                Task { @MainActor [weak self] in
+                    guard let self, !on else { return }
+                    self.macroAvailable = false
+                    if self.macroActive { self.exitMacro(suppress: false) }
+                }
+            }
+            .store(in: &cancellables)
     }
 
     // MARK: - 计算属性
@@ -186,7 +252,9 @@ final class CameraViewModel: ObservableObject {
     /// 顶栏的格式标记，例如“RAW 12MP”“ProRAW 48MP”；2x 裁切按裁切后的像素算
     var captureBadge: String {
         let crop = Double(self.crop)
-        let mp = Int((Double(rawPixels) / (crop * crop) / 1_000_000).rounded())
+        let r = settings.aspect.rect(in: CGSize(width: 4, height: 3))
+        let frac = Double(r.width * r.height / 12)
+        let mp = max(1, Int((Double(rawPixels) * frac / (crop * crop) / 1_000_000).rounded()))
         return (rawIsProRAW ? "ProRAW " : "RAW ") + "\(mp)MP"
     }
 
@@ -335,7 +403,32 @@ final class CameraViewModel: ObservableObject {
             Task { @MainActor [weak self] in self?.highlightBias = bias }
         }
         camera.onExposureReadout = { [weak self] iso, time, aperture in
-            Task { @MainActor [weak self] in self?.readout.update(iso: iso, time: time, aperture: aperture) }
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.readout.update(iso: iso, time: time, aperture: aperture)
+                self.liveISO = iso
+                self.liveShutter = Double(time)
+            }
+        }
+        camera.onManualCapabilities = { [weak self] caps in
+            Task { @MainActor [weak self] in self?.applyCapabilities(caps) }
+        }
+        camera.onManualFocusReset = { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, self.manualFocusOn else { return }
+                self.manualFocusOn = false
+                self.pushPreviewState()
+            }
+        }
+        camera.onMeterOffset = { [weak self] off in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let v = (off * 10).rounded() / 10
+                if v != self.meterOffset { self.meterOffset = v }
+            }
+        }
+        camera.onFocusState = { [weak self] position, adjusting in
+            Task { @MainActor [weak self] in self?.focusStateChanged(position: position, adjusting: adjusting) }
         }
         camera.onSpotMetering = { [weak self] on in
             Task { @MainActor [weak self] in
@@ -486,9 +579,9 @@ final class CameraViewModel: ObservableObject {
         if drawerOpen { scheduleSampleRender() }
         let state = PreviewState(
             look: look(for: selectedStyle, adjustments: adjustments),
-            biasEV: exposureBias,
+            biasEV: pipelineBias,
             crop: crop,
-            autoBrightness: settings.autoBrightness && !spotMetering,
+            autoBrightness: autoBrightnessActive,
             wbStrength: Float(settings.wbStrength),
             wbFixed: wbFixed,
             grainEnabled: settings.previewGrain,
@@ -498,7 +591,8 @@ final class CameraViewModel: ObservableObject {
             wantsThumbnails: thumbnailsWanted,
             paused: previewPaused,
             measureHighlights: settings.highlightProtect && settings.autoBrightness,
-            zebra: settings.zebra
+            zebra: settings.zebra,
+            peaking: manualFocusOn && settings.focusPeaking
         )
         camera.preview.update(state)
     }
@@ -684,6 +778,11 @@ final class CameraViewModel: ObservableObject {
     func setZoom(_ z: CGFloat, interactive: Bool) {
         let clamped = min(max(z, minZoom), maxZoom)
         guard abs(clamped - zoom) > 0.0005 || !interactive else { return }
+        // 用户自己变焦：退出微距（换回这个倍率最合适的镜头），直到主摄重新能对上焦前不再自动进入
+        if macroActive {
+            macroActive = false
+            macroSuppressed = true
+        }
         zoom = clamped
         let best = bestLens(for: clamped)
         if clamped < baseZoom(currentLens) - 0.001 || (!interactive && best != currentLens) {
@@ -743,25 +842,66 @@ final class CameraViewModel: ObservableObject {
     /// 快门现在能不能按
     var canShoot: Bool { phase == .ready && !lensSwitching && shutterReady && interruption == nil }
 
+    /// 按快门（屏幕快门键、音量键）：有定时就开始倒计时，倒计时中再按一次 = 取消
+    func shutterPressed() {
+        if countdown > 0 {
+            cancelSelfTimer()
+            return
+        }
+        guard canShoot else { return }
+        let seconds = settings.selfTimer
+        guard seconds > 0 else {
+            shutter()
+            return
+        }
+        countdown = seconds
+        timerTask = Task { @MainActor [weak self] in
+            for remaining in stride(from: seconds, to: 0, by: -1) {
+                guard let self, !Task.isCancelled else { return }
+                self.countdown = remaining
+                UISelectionFeedbackGenerator().selectionChanged()
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+            }
+            guard let self, !Task.isCancelled else { return }
+            // 时间到时如果正在换镜头 / 上一张还在占用，最多再等 2 秒
+            var waited = 0
+            while !self.canShoot && waited < 20 && !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 100_000_000)
+                waited += 1
+            }
+            guard !Task.isCancelled else { return }
+            self.countdown = 0
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            self.shutter()
+        }
+    }
+
+    func cancelSelfTimer() {
+        timerTask?.cancel()
+        timerTask = nil
+        countdown = 0
+    }
+
     func shutter() {
         guard canShoot else { return }
         let style = selectedStyle
         var processing = settings.processing
         processing.wbFixed = wbFixed
-        // 点按测光时以相机对那一点的测光为准，成片不再做自动亮度（和取景框一致）
-        if spotMetering { processing.autoBrightness = false }
+        // 点按测光 / 手动曝光时以相机的实际曝光为准，成片不再做自动亮度（和取景框一致）
+        if !autoBrightnessActive { processing.autoBrightness = false }
         processing.captureOffset = min(highlightBias, 0)
         let context = CaptureContext(
             look: look(for: style, adjustments: adjustments),
             styleID: style.id,
             styleName: style.name,
-            biasEV: exposureBias,
+            biasEV: pipelineBias,
             lens: currentLens,
             crop: crop,
             previewStats: camera.preview.currentStats,
             exposureKey: camera.preview.currentExposureKey,
             settings: processing,
-            isMonochrome: style.isMonochrome || style.category == .blackWhite
+            isMonochrome: style.isMonochrome || style.category == .blackWhite,
+            location: settings.saveLocation ? location.currentLocation : nil
         )
         processingCount += 1
         camera.capture(context: context)
@@ -787,7 +927,8 @@ final class CameraViewModel: ObservableObject {
                     let totalBytes = encoded.count + (ctx.settings.saveDNG ? raw.dng.count : 0)
                     Task { @MainActor [weak self] in self?.settings.recordPhotoSize(bytes: totalBytes) }
                     PhotoLibraryService.save(encoded: encoded, uti: res.uti,
-                                             dng: ctx.settings.saveDNG ? raw.dng : nil) { saveResult in
+                                             dng: ctx.settings.saveDNG ? raw.dng : nil,
+                                             location: ctx.location) { saveResult in
                         Task { @MainActor [weak self] in
                             self?.finishCapture(saveResult: saveResult, thumbnail: thumb, stats: stats, wbGains: wb,
                                                 wbNeutral: neutral, context: ctx)
@@ -822,7 +963,8 @@ final class CameraViewModel: ObservableObject {
                                                             wbGains: [wbGains.x, wbGains.y, wbGains.z],
                                                             wbNeutral: wbNeutral.map { [$0.x, $0.y] },
                                                             spotMetered: context.settings.autoBrightness ? nil : (settings.autoBrightness ? true : nil),
-                                                            captureOffset: context.settings.captureOffset))
+                                                            captureOffset: context.settings.captureOffset,
+                                                            aspect: context.settings.aspect.rawValue))
             recentAssetIDs = records.ids
             if wantedDNG && saved.dngFailed {
                 showToast("照片已保存，但 DNG 原片没能保存：\(saved.pairError ?? "未知错误")")
@@ -876,6 +1018,7 @@ final class CameraViewModel: ObservableObject {
         }
         if record?.spotMetered == true { s.autoBrightness = false }
         s.captureOffset = record?.captureOffset ?? 0
+        s.aspect = record?.aspect.flatMap(FrameAspect.init(rawValue:)) ?? .r4x3
         return s
     }
 
@@ -946,6 +1089,198 @@ final class CameraViewModel: ObservableObject {
                 }
             }
         }
+    }
+
+    // MARK: - 手动对焦 / 手动曝光
+
+    private func applyCapabilities(_ caps: CameraController.ManualCapabilities) {
+        manualCaps = caps
+        // 手动 ISO / 快门按新镜头的范围限幅（相机那边已经限幅，这里让界面显示一致）
+        if let i = manualISO { manualISO = min(max(i, caps.minISO), caps.maxISO) }
+        if let t = manualShutter { manualShutter = min(max(t, caps.minShutter), caps.maxShutter) }
+    }
+
+    /// 打开 / 关闭手动对焦。打开时从自动对焦当前的位置开始，画面不跳
+    func setManualFocusEnabled(_ on: Bool) {
+        guard on != manualFocusOn else { return }
+        if on {
+            guard manualCaps?.manualFocus ?? true else {
+                showToast("这颗镜头不支持手动对焦")
+                return
+            }
+            focusPosition = liveLensPosition
+            camera.setManualFocus(focusPosition)
+        } else {
+            camera.setManualFocus(nil)
+        }
+        manualFocusOn = on
+        pushPreviewState()
+    }
+
+    func setFocusPosition(_ p: Float) {
+        focusPosition = min(max(p, 0), 1)
+        if !manualFocusOn {
+            manualFocusOn = true
+            pushPreviewState()
+        }
+        camera.setManualFocus(focusPosition)
+    }
+
+    /// iso：nil = 自动
+    func setManualISO(_ iso: Float?) {
+        manualISO = iso
+        applyManualExposure()
+    }
+
+    /// shutter（秒）：nil = 自动
+    func setManualShutter(_ t: Double?) {
+        manualShutter = t
+        applyManualExposure()
+    }
+
+    /// 对焦、ISO、快门全部回到自动
+    func resetManual() {
+        manualISO = nil
+        manualShutter = nil
+        applyManualExposure()
+        setManualFocusEnabled(false)
+    }
+
+    private func applyManualExposure() {
+        if !manualExposureActive { meterOffset = 0 }
+        camera.setManualExposure(iso: manualISO, shutter: manualShutter)
+        pushPreviewState()
+    }
+
+    /// 可选的 ISO 档位（1/3 档）
+    var isoStops: [Float] {
+        let all: [Float] = [25, 32, 40, 50, 64, 80, 100, 125, 160, 200, 250, 320, 400, 500, 640, 800, 1000,
+                            1250, 1600, 2000, 2500, 3200, 4000, 5000, 6400, 8000, 10000, 12800]
+        guard let c = manualCaps else { return all.filter { $0 >= 50 && $0 <= 3200 } }
+        var v = all.filter { $0 >= c.minISO * 0.999 && $0 <= c.maxISO * 1.001 }
+        if v.first.map({ $0 > c.minISO * 1.12 }) ?? true { v.insert(c.minISO.rounded(), at: 0) }
+        if v.last.map({ $0 < c.maxISO / 1.12 }) ?? true { v.append(c.maxISO.rounded()) }
+        return v
+    }
+
+    /// 可选的快门档位（1/3 档，秒）
+    var shutterStops: [Double] {
+        let denominators: [Double] = [8000, 6400, 5000, 4000, 3200, 2500, 2000, 1600, 1250, 1000, 800, 640, 500, 400,
+                                      320, 250, 200, 160, 125, 100, 80, 60, 50, 40, 30, 25, 20, 15, 13, 10, 8, 6, 5,
+                                      4, 3, 2.5, 2, 1.6, 1.3, 1]
+        let all = denominators.map { 1 / $0 }
+        guard let c = manualCaps else { return all.filter { $0 <= 1.0 / 4 } }
+        return all.filter { $0 >= c.minShutter * 0.98 && $0 <= c.maxShutter * 1.02 }
+    }
+
+    static func shutterText(_ t: Double) -> String {
+        if t >= 0.5 { return String(format: "%.1f″", t) }
+        let d = 1 / t
+        return d >= 10 ? "1/\(Int(d.rounded()))" : "1/" + String(format: "%g", (d * 10).rounded() / 10)
+    }
+
+    // MARK: - 微距（太近时自动换超广角）
+
+    /// 超广角“对到最远”时的镜头位置：在正常使用超广角时学习（各台手机略有不同），没学到之前按 1
+    private var ultraWideFarPosition: Float {
+        let v = UserDefaults.standard.float(forKey: "macro.uwFar")
+        return v >= 0.5 ? v : 1
+    }
+
+    /// 退出微距要求的距离 = 主摄最近对焦距离 × 这个倍数（来回切换过就自动加大）
+    private var macroExitMargin: Float {
+        let v = UserDefaults.standard.float(forKey: "macro.exitMargin")
+        return v >= 1.5 ? v : 1.5
+    }
+
+    /// 超广角上，镜头位置到多少就说明主体已经远到主摄能对上焦。
+    /// 对焦马达的位移和“距离的倒数”（屈光度）近似成正比：位置 p ≈ pFar × (1 − 最近对焦距离 / 主体距离)。
+    private var macroExitPosition: Float {
+        let uw = manualCaps?.minFocusMM[.ultraWide] ?? 20
+        let wide = manualCaps?.minFocusMM[.wide] ?? 150
+        let ratio = min(max(uw / (wide * macroExitMargin), 0), 0.5)
+        return ultraWideFarPosition * (1 - ratio)
+    }
+
+    private func focusStateChanged(position p: Float, adjusting: Bool) {
+        liveLensPosition = p
+        // 自动对焦时，手动对焦滑杆跟着实际位置走（切到手动时不跳）
+        if !manualFocusOn && abs(p - focusPosition) > 0.02 { focusPosition = p }
+        let now = ProcessInfo.processInfo.systemUptime
+        // 学习超广角“最远”的位置（正常用 0.5x 拍远处时）
+        if currentLens == .ultraWide, !macroActive, !adjusting, !manualFocusOn, p >= 0.5,
+           p > UserDefaults.standard.float(forKey: "macro.uwFar") + 0.002 {
+            UserDefaults.standard.set(p, forKey: "macro.uwFar")
+        }
+        guard settings.autoMacro, !manualFocusOn, phase == .ready, !lensSwitching, countdown == 0,
+              lenses.contains(where: { $0.kind == .ultraWide }) else {
+            nearSince = nil
+            farSince = nil
+            if macroAvailable { macroAvailable = false }
+            return
+        }
+        if macroActive {
+            guard currentLens == .ultraWide else { return }
+            if p >= macroExitPosition && !adjusting {
+                if farSince == nil { farSince = now }
+                if now - (farSince ?? now) >= 1.0 {
+                    lastMacroAutoExit = now
+                    exitMacro(suppress: false)
+                }
+            } else {
+                farSince = nil
+            }
+            return
+        }
+        // 主摄 1x～1.5x：对焦马达停在最近端约 0.8 秒 = 主体比主摄的最近对焦距离还近
+        guard currentLens == .wide, zoom < 1.5 else {
+            nearSince = nil
+            if macroAvailable { macroAvailable = false }
+            return
+        }
+        let near = p <= 0.03
+        if !near {
+            nearSince = nil
+            if p > 0.12 { macroSuppressed = false }
+            if macroAvailable { macroAvailable = false }
+            return
+        }
+        if nearSince == nil { nearSince = now }
+        guard now - (nearSince ?? now) >= 0.8 else { return }
+        if macroSuppressed {
+            if !macroAvailable { macroAvailable = true }
+            return
+        }
+        // 刚自动退出又要进：说明退出得太早，把退出距离加大一点（记住）
+        if now - lastMacroAutoExit < 4 {
+            UserDefaults.standard.set(min(macroExitMargin + 0.5, 4), forKey: "macro.exitMargin")
+        }
+        enterMacro()
+    }
+
+    /// 进入微距：换到超广角，倍率不变（中心裁切保持同样的取景）
+    func enterMacro() {
+        guard !macroActive, lenses.contains(where: { $0.kind == .ultraWide }) else { return }
+        macroActive = true
+        macroAvailable = false
+        macroSuppressed = false
+        nearSince = nil
+        farSince = nil
+        requestLens(.ultraWide)
+        if !macroToastShown {
+            macroToastShown = true
+            showToast("太近了，主摄对不上焦：已换到超广角微距（中心裁切，像素较少）。点“微距”按钮可以退出")
+        }
+    }
+
+    /// 退出微距，换回这个倍率最合适的镜头。suppress = 用户手动退出：主摄重新能对上焦之前不再自动进入
+    func exitMacro(suppress: Bool) {
+        guard macroActive else { return }
+        macroActive = false
+        farSince = nil
+        nearSince = nil
+        if suppress { macroSuppressed = true }
+        requestLens(bestLens(for: zoom))
     }
 
     // MARK: - 提示

@@ -32,14 +32,31 @@ struct ReadoutBar: View {
     let highlightBias: Float
     /// 高光保护在宽容度预留之外又压暗了（橙色）；只是胶片宽容度预留时用普通颜色
     let guardActive: Bool
+    /// 有手动对焦 / 手动曝光（读数显示黄色，前面带 M）
+    var manual = false
+    /// 手动面板开着
+    var manualOpen = false
     /// 点“点测光”标签：取消点测光，回到整体测光
     var onCancelSpot: () -> Void = {}
+    /// 点 ISO / 快门读数：打开手动面板
+    var onTap: () -> Void = {}
 
     var body: some View {
         HStack(spacing: 14) {
-            item(readout.iso)
-            item(readout.shutter)
-            if !readout.aperture.isEmpty { item(readout.aperture) }
+            Button(action: onTap) {
+                HStack(spacing: 14) {
+                    Image(systemName: manual ? "m.circle.fill" : "slider.horizontal.3")
+                        .font(.system(size: 12, weight: .semibold))
+                    item(readout.iso)
+                    item(readout.shutter)
+                    if !readout.aperture.isEmpty { item(readout.aperture) }
+                }
+                .foregroundStyle(manualOpen || manual ? Color.yellow : Color.white.opacity(0.62))
+                .padding(.vertical, 8)          // 点击区域大一点
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("手动对焦、ISO、快门")
             if spotMetering {
                 Button(action: onCancelSpot) {
                     HStack(spacing: 4) {

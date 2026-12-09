@@ -19,6 +19,8 @@ struct ProcessingSettings {
     var useRAW9 = false
     /// 拍摄时故意少曝的量（EV，≤ 0：高光保护 + 宽容度预留）；自动亮度判断“暗场景”时先加回来
     var captureOffset: Float = 0
+    /// 画幅（成片最后一步从中心裁切；自动亮度、白平衡、取景校准统计仍按整幅 4:3，和取景框一致）
+    var aspect: FrameAspect = .r4x3
 }
 
 /// 记录最近一次冲洗实际用到的 RAW 解码器版本，设置页里显示
@@ -181,9 +183,10 @@ final class RAWDeveloper {
                                     seed: Float(Int.random(in: 0..<65_536)), dither: true, calibration: nil,
                                     wbGains: wbGains)
         let out = pipeline.process(scene: scene, look: look, frame: frame)
-        let extent = out.image.extent
+        let finalImage = settings.aspect.crop(out.image)
+        let extent = finalImage.extent
 
-        guard let cg = context.createCGImage(out.image, from: extent, format: .RGBA8,
+        guard let cg = context.createCGImage(finalImage, from: extent, format: .RGBA8,
                                              colorSpace: settings.outputGamut.colorSpace) else {
             throw DevelopError.renderFailed
         }
@@ -200,7 +203,7 @@ final class RAWDeveloper {
             stats = ImageStats.compute(rgba8: px.bytes)
         }
 
-        let thumbSource = Readback.downscaled(out.image, maxSide: 360)
+        let thumbSource = Readback.downscaled(finalImage, maxSide: 360)
         let thumb = context.createCGImage(thumbSource.image,
                                           from: CGRect(x: 0, y: 0, width: thumbSource.width, height: thumbSource.height),
                                           format: .RGBA8, colorSpace: ColorSpaces.sRGB)

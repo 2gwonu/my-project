@@ -152,6 +152,12 @@ inline float grainNoise(float2 p, float cell, uint seed) {
     return n / (0.452f * 0.7035f);
 }
 
+// 峰值对焦用：取一个像素的近似感知亮度（开方）。暗处和亮处同样清晰的边缘得到差不多的响应。
+inline float peakLuma(coreimage::sampler video, float2 p) {
+    float3 c = max(video.sample(video.transform(p)).rgb, 0.0f);
+    return sqrt(dot(c, luma709()));
+}
+
 } // namespace zs
 
 extern "C" {
@@ -310,6 +316,20 @@ float4 zsZebra(sampler img, sampler video, float threshold, float phase, destina
     float t = fract((d.x + d.y) / 16.0f + phase);
     float3 stripe = t < 0.5f ? float3(1.0f) : float3(0.0f);
     return float4(mix(o.rgb, stripe, 0.6f), o.a);
+}
+
+// 峰值对焦：相机视频流里清晰的边缘（3×3 Sobel，感知亮度）描上颜色。只用于手动对焦时显示，不进入照片。
+float4 zsPeaking(sampler img, sampler video, float threshold, float4 color, destination dest) {
+    float4 o = img.sample(img.coord());
+    float2 d = dest.coord();
+    float a = zs::peakLuma(video, d + float2(-1, -1)), b = zs::peakLuma(video, d + float2(0, -1)), c = zs::peakLuma(video, d + float2(1, -1));
+    float l = zs::peakLuma(video, d + float2(-1, 0)),                                          r = zs::peakLuma(video, d + float2(1, 0));
+    float e = zs::peakLuma(video, d + float2(-1, 1)),  f = zs::peakLuma(video, d + float2(0, 1)),  g = zs::peakLuma(video, d + float2(1, 1));
+    float gx = (c + 2.0f * r + g) - (a + 2.0f * l + e);
+    float gy = (e + 2.0f * f + g) - (a + 2.0f * b + c);
+    float mag = 0.25f * sqrt(gx * gx + gy * gy);     // 1/4：一条对比度为 C 的清晰边缘约得到 C
+    float w = smoothstep(threshold, threshold * 1.6f, mag);
+    return float4(mix(o.rgb, color.rgb, 0.85f * w), o.a);
 }
 
 } // namespace coreimage
