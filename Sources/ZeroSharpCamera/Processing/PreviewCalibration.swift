@@ -16,6 +16,12 @@ struct CalibrationCurve: Codable, Equatable {
     /// 按颜色校准累加的最小二乘方程（每拍一张旧数据乘 0.97）
     var normalA: [Double]? = nil
     var normalB: [Double]? = nil
+    /// 亮度曲线的套法：1 = 红绿蓝三个通道分别过曲线，0 = 只调亮度、三个通道按同一比例缩放（颜色比例不变），中间 = 两者混合。
+    /// nil = 还没学过，按 0.5。每颗镜头从照片里学（见 fitAlpha）
+    var alpha: Float? = nil
+    /// 学 alpha 用的累加量（每拍一张旧数据乘 0.97）
+    var alphaNum: Double? = nil
+    var alphaDen: Double? = nil
 
     var hasColorModel: Bool { hue?.count == PreviewColorModel.paramCount }
 
@@ -30,11 +36,61 @@ struct CalibrationCurve: Codable, Equatable {
         return curve[i] + (curve[i + 1] - curve[i]) * f
     }
 
-    /// 亮度曲线 + 三通道增益（和 CIColorCurves 的做法一样：每个通道分别过曲线再乘增益）
+    /// 亮度曲线 + 三通道增益。
+    ///
+    /// 为什么有两种套法：这条曲线是按“亮度”学的（取景和成片的亮度直方图对齐），
+    /// 但取景和成片的亮度差别可能来自两种处理：苹果视频流把红绿蓝三个通道分别过一条曲线（这时颜色浓淡也跟着变，
+    /// 应该同样分通道套回去），或者只调亮度（这时分通道套会在曲线陡的地方把颜色拉浓、拉偏——
+    /// 实测：亮部皮肤取景比成片浓一倍多、偏红）。哪种是对的要看手机，所以每颗镜头从照片里学 alpha
+    /// （模拟：两种视频流各自都能选对，亮部皮肤色差 3.6 → 0.2）。
     func toneMapped(_ v: SIMD3<Float>) -> SIMD3<Float> {
+        let a = alpha ?? 0.5
+        if a >= 0.999 { return perChannel(v) }
+        if a <= 0.001 { return lumaOnly(v) }
+        return perChannel(v) * a + lumaOnly(v) * (1 - a)
+    }
+
+    /// 红绿蓝三个通道分别过曲线再乘增益（和 CIColorCurves 的做法一样）
+    func perChannel(_ v: SIMD3<Float>) -> SIMD3<Float> {
         SIMD3<Float>(ColorMath.clamp01(value(at: v.x) * gains[0]),
                      ColorMath.clamp01(value(at: v.y) * gains[1]),
                      ColorMath.clamp01(value(at: v.z) * gains[2]))
+    }
+
+    /// 只调亮度：亮度（sRGB 编码值的 Rec.709 加权，和直方图同一种）过曲线，三个通道按同一比例缩放；
+    /// 缩放后超过 1 的，保持亮度往白色收（不会因为截断变色）
+    func lumaOnly(_ v: SIMD3<Float>) -> SIMD3<Float> {
+        let y = 0.2126 * v.x + 0.7152 * v.y + 0.0722 * v.z
+        let y2 = value(at: y)
+        var o = v * (y2 / max(y, 1e-4))
+        let mx = max(o.x, o.y, o.z)
+        if mx > 1 {
+            let k = (1 - y2) / max(mx - y2, 1e-6)
+            o = SIMD3<Float>(repeating: y2) + (o - SIMD3<Float>(repeating: y2)) * k
+        }
+        o = o * SIMD3<Float>(gains[0], gains[1], gains[2])
+        return SIMD3<Float>(ColorMath.clamp01(o.x), ColorMath.clamp01(o.y), ColorMath.clamp01(o.z))
+    }
+
+    /// 用一张照片的格子学 alpha：两种套法的结果线性混合，最小二乘求最接近成片的混合比例。
+    /// 曲线接近直线时两种套法几乎一样，这张照片几乎不提供信息，靠很弱的先验停在原处附近
+    mutating func fitAlpha(preview p: [SIMD3<Float>], final f: [SIMD3<Float>], weight w: [Float]) {
+        let total = w.reduce(0, +)
+        guard p.count == f.count, p.count == w.count, total > 1e-6 else { return }
+        var num = 0.0, den = 0.0
+        for i in 0..<p.count where w[i] > 0 {
+            let d1 = perChannel(p[i]), d2 = lumaOnly(p[i])
+            let dd = d1 - d2, df = f[i] - d2
+            let wi = Double(w[i] / total)
+            num += wi * Double((dd * df).sum())
+            den += wi * Double((dd * dd).sum())
+        }
+        let n = (alphaNum ?? 0) * PreviewColorModel.decay + num
+        let d = (alphaDen ?? 0) * PreviewColorModel.decay + den
+        let lam = 1e-4
+        alphaNum = n
+        alphaDen = d
+        alpha = Float(min(max((n + lam * 0.5) / (d + lam), 0), 1))
     }
 
     /// 有按颜色校准时用的 3D LUT（CIColorCubeWithColorSpace，sRGB 编码，红色变化最快）：
@@ -219,9 +275,12 @@ final class CalibrationStore {
         for i in 1..<blended.count { blended[i] = max(blended[i], blended[i - 1]) }
 
         var result = CalibrationCurve(curve: blended, gains: old.gains, count: old.count + 1,
-                                      hue: old.hue, normalA: old.normalA, normalB: old.normalB)
+                                      hue: old.hue, normalA: old.normalA, normalB: old.normalB,
+                                      alpha: old.alpha, alphaNum: old.alphaNum, alphaDen: old.alphaDen)
         if updateColor {
             if let cells = PreviewColorModel.pairCells(preview: preview, final: final) {
+                // 先学亮度曲线的套法（用刚更新的曲线），再学按颜色校准
+                result.fitAlpha(preview: cells.p, final: cells.f, weight: cells.w)
                 // 按颜色校准：取景格子先过（刚更新的）亮度曲线和增益，再和成片格子在 Oklab 里配对
                 let p = cells.p.map { PreviewColorModel.oklabFromEncoded(result.toneMapped($0)) }
                 let f = cells.f.map(PreviewColorModel.oklabFromEncoded)
