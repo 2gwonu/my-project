@@ -36,6 +36,8 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     private var deviceWB: DeviceWhiteBalance = .auto
     /// “锁定”时记下的色温/色调：换镜头时用它，让新镜头保持同样的白平衡
     private var lockedTT: AVCaptureDevice.WhiteBalanceTemperatureAndTintValues?
+    /// 自动白平衡换镜头交接：旧镜头最后的色温/色调，新镜头从这里起步（见 applyWhiteBalance）
+    private var wbHandoff: AVCaptureDevice.WhiteBalanceTemperatureAndTintValues?
     /// 用户希望会话在运行（用于会话出错后按苹果 AVCam 的做法自动重启）
     private var wantsRunning = false
     private var notificationObservers: [NSObjectProtocol] = []
@@ -584,6 +586,12 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
                 onLensChanged?(activeLens, false, -2...2)
                 return
             }
+            // 自动白平衡交接：记下旧镜头当前测得的光源（色温/色调），新镜头从同一个光源起步
+            wbHandoff = nil
+            if deviceWB == .auto, let old = deviceInput?.device, old.whiteBalanceMode != .locked {
+                let tt = old.currentTemperatureAndTint
+                if tt.temperature.isFinite, tt.tint.isFinite, tt.temperature > 1000 { wbHandoff = tt }
+            }
             // 不清空取景画面：切换期间保留最后一帧（界面上加一层模糊），和系统相机一样
             switchTimingLock.lock(); switchStartedAt = nil; switchTimingLock.unlock()
             if attach(device: device) {
@@ -1041,6 +1049,20 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         }
     }
 
+    /// 白平衡交接结束：交还连续自动白平衡（只在仍是当前镜头、仍是自动模式时）。在 sessionQueue 上调用。
+    private func resumeAutoWhiteBalance(_ device: AVCaptureDevice) {
+        guard device === deviceInput?.device, deviceWB == .auto,
+              device.whiteBalanceMode == .locked,
+              device.isWhiteBalanceModeSupported(.continuousAutoWhiteBalance) else { return }
+        do {
+            try device.lockForConfiguration()
+        } catch {
+            return
+        }
+        device.whiteBalanceMode = .continuousAutoWhiteBalance
+        device.unlockForConfiguration()
+    }
+
     /// 设备必须已经 lockForConfiguration。
     private func applyWhiteBalance(to device: AVCaptureDevice, switchingLens: Bool) {
         func auto() {
@@ -1056,7 +1078,24 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         }
         switch deviceWB {
         case .auto:
-            auto()
+            // 换镜头：每颗镜头的系统自动白平衡各算各的，新镜头会从它上次停下时的旧状态慢慢追，
+            // 换完镜头颜色先偏一下再漂回来。这里先把新镜头锁在旧镜头刚测得的同一光源上
+            // （色温/色调按新镜头自己的校准换算成增益），生效后立刻交还连续自动白平衡，从这个起点继续跟随场景。
+            if switchingLens, let tt = wbHandoff, device.isLockingWhiteBalanceWithCustomDeviceGainsSupported {
+                wbHandoff = nil
+                device.setWhiteBalanceModeLocked(with: device.clampedGains(temperature: tt.temperature, tint: tt.tint)) {
+                    [weak self, weak device] _ in
+                    guard let self, let device else { return }
+                    self.sessionQueue.async { self.resumeAutoWhiteBalance(device) }
+                }
+                // 保险：万一迟迟没有生效回调，1 秒后也交还自动
+                sessionQueue.asyncAfter(deadline: .now() + 1.0) { [weak self, weak device] in
+                    guard let self, let device else { return }
+                    self.resumeAutoWhiteBalance(device)
+                }
+            } else {
+                auto()
+            }
         case .lockCurrent:
             if let tt = lockedTT {
                 // 换镜头：新镜头用锁定时记下的色温/色调
