@@ -4,7 +4,8 @@ import Foundation
 ///
 /// 规则：
 ///  1. 让第 99.5 百分位亮度经过色调曲线后落在约 90% 白（sRGB 编码 0.90）；
-///  2. 同时让中间调（中位数）保持正常：结果最多比“中间调正好落在中灰”亮 1 EV；
+///  2. 同时让中间调（中位数）保持正常：结果最多比“中间调正好落在中灰”亮 0.5 EV
+///     （以前是 1 EV：画面被深色物体占满时——深色牛仔裤、黑衣服——会被提得发灰、颜色变淡）；
 ///     往暗的方向，平时最多暗 1/3 EV（灯泡、反光这类小亮点交给色调曲线的肩部，不为它们压暗整张照片）；
 ///     但**大面积的亮区**（白墙、床单、天空、白纸，占画面 3% 起、20% 以上时完全生效）是画面的一部分，
 ///     允许整体最多暗 1.5 EV 把它们留在肩部以下、保住质感——专业相机矩阵测光的做法。
@@ -53,7 +54,7 @@ enum AutoExposure {
 
         // 低调场景适度保留暗的氛围
         let darkness = min(max(powf(median / 0.02, 0.25), 0.6), 1.0)
-        let midTarget: Float = 0.19 * darkness
+        let midTarget: Float = 0.18 * darkness   // 标准 18% 中灰
         let evMid = log2f(midTarget / max(median, 1e-6))
 
         // 大面积亮区：按“中间调正好”的曝光，没到顶、但会落进肩部最上面（sRGB 0.88 以上，几乎没有层次）的面积
@@ -86,7 +87,7 @@ enum AutoExposure {
         } else {
             // 小亮点最多为它暗 1/3 档；大面积亮区最多 1.5 档
             let lower = evMid - (1.0 / 3.0 + (1.5 - 1.0 / 3.0) * largeBright)
-            ev = min(max(evHi, lower), evMid + 1.0)
+            ev = min(max(evHi, lower), evMid + 0.5)
         }
         return min(max(ev, -3), 5)
     }
