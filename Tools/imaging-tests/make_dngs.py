@@ -308,6 +308,25 @@ def glow_window(name):
     return s
 
 
+def screen_dark(name, t, purpose):
+    """暗房间里拍发光的屏幕（游戏画面 + 白字）：同一个场景按两种拍摄曝光各拍一张（白字没到顶 / 到顶），
+    冲出来的亮度应该差不多（以前白字一到顶，自动亮度就改按中间调测光，屏幕的黑被提成发紫的灰，亮一档）。"""
+    s = Scene(name, 'D65', 800, t, 1.78, purpose)
+    s.fill(0, 0, W, H, 'black fabric', light=0.05)                          # 暗房间
+    s.fill(150, 80, 1386, 1100, 'black fabric', light=0.6)                  # 屏幕的黑
+    s.fill(150, 300, 1386, 560, 'neutral 5 (.70 D)', light=0.35)            # 游戏画面（灰）
+    for i, c in enumerate(['red', 'blue', 'foliage', 'orange']):
+        s.fill(200 + i * 280, 320, 380 + i * 280, 400, c, light=0.6)
+    s.fill(1250, 320, 1300, 370, 'white 9.5 (.05 D)', light=1.3)           # 月亮（没到顶）
+    for k in range(12):                                                      # 白字（弹幕）
+        s.fill(220, 620 + k * 38, 220 + 300 + (k * 97) % 600, 642 + k * 38, 'white 9.5 (.05 D)', light=1.0)
+    for nm, mat, light, rect in [('screen black', 'black fabric', 0.6, [200, 110, 1330, 270]),
+                                 ('game grey', 'neutral 5 (.70 D)', 0.35, [200, 430, 1330, 540])]:
+        s.regions.append(dict(name=nm, kind='dark' if 'black' in nm else 'neutral', material=mat, rect=rect, light=light,
+                              srgb_lin_d65=[v * light for v in MAT['illuminants']['D65']['materials'][mat]['srgb_lin_d65']]))
+    return s
+
+
 # 等色相渐变用的颜色（色卡实测光谱）：肤色两种、蓝天、绿植、橙、黄、红、蓝、青
 HUE_RAMP = ['light skin', 'dark skin', 'blue sky', 'foliage', 'orange', 'yellow', 'red', 'blue', 'cyan']
 
@@ -367,6 +386,9 @@ if __name__ == '__main__':
     jobs.append((glow_window('glow_window'), 0.0, 'grey'))
     jobs.append((hue_ramps('hue_ramps'), 0.0, 'grey'))
     jobs.append((sky_gradient('sky_gradient'), 0.0, 'average'))
+    # 同一个暗室屏幕场景：白字约 64% 满量程（没到顶），再多曝 1.3 档（快门同样变长，白字到顶）
+    jobs.append((screen_dark('screen_dark', 1 / 60, '暗室拍屏幕（白字没到顶）'), 0.0, 'grey'))
+    jobs.append((screen_dark('screen_dark_over', 1 / 60 * 2 ** 1.3, '暗室拍屏幕（多曝 1.3 档，白字到顶）'), 1.3, 'grey'))
     truth = []
     for s, ev, meter in jobs:
         truth.append(s.render(out, ev, meter))

@@ -23,7 +23,9 @@ import Foundation
 ///  · 让（没到顶的）第 99.5 百分位落在约 90% 白；
 ///  · 小亮点最多为它压暗 0.8 档，大面积亮区（占 3% 起、20% 完全生效）最多 2.5 档；
 ///  · 最多比中间调正好亮 0.3 档；
-///  · 高光已被传感器截断（> 0.3%）时以中间调为准，只有还没到顶的大面积亮区才允许压暗。
+///  · 高光已被传感器截断（> 0.3%）时以中间调为准，只有还没到顶的大面积亮区才允许压暗；
+///    但暗场景（绝对亮度 3 档以下）逐渐改回按到顶值照样保护高光（0 档以下完全保护），
+///    免得同一个场景因为拍摄时高光刚好到顶而亮一档（暗室拍屏幕）。
 /// 白色锚定（见 WhiteAnchor）：画面里有大片平整、接近中性的白色表面（白墙、白柜门）、并且是被灯光或日光照亮的，
 /// 就把它提到约 200/255（不超过保住高光所需的曝光，最多提亮 1.5 档）——反射式测光会把白色房间拍灰，人眼看到的是白的。
 /// 最终限制在 −3 … +5 EV。
@@ -39,6 +41,9 @@ enum AutoExposure {
     static let keyA: Float = -0.5
     static let keyB: Float = 0.14
     static let keyRange: ClosedRange<Float> = -2.4...1.5
+    /// 暗场景里高光已截断时，仍按“到顶值”保护高光的比例和生效的绝对亮度范围（档），见 compute
+    static var darkClipMix: Float = 1.0
+    static let darkClipRange: ClosedRange<Float> = 0...3
 
     /// 拍摄的 EV100 = log2(N² / t) − log2(ISO / 100)
     static func ev100(iso: Float, exposureTime t: Float, fNumber n: Float) -> Float? {
@@ -123,9 +128,11 @@ enum AutoExposure {
         // 中灰目标：按场景绝对亮度偏移（知道 EV100 时）；不知道时退回只按画面亮度判断暗场景
         var darkness: Float = 1
         var keyOffset: Float = 0
+        var darkClipProtect: Float?
         if let ev100 = frameEV100, ev100.isFinite {
             let absolute = log2f(max(median / whiteLevel, 1e-6)) + ev100
             keyOffset = min(max(keyA + keyB * absolute, keyRange.lowerBound), keyRange.upperBound)
+            darkClipProtect = darkClipMix * (1 - ColorMath.smoothstep(darkClipRange.lowerBound, darkClipRange.upperBound, absolute))
         } else {
             let sceneMedian = median * exp2f(-min(captureOffset, 0))
             darkness = min(max(powf(sceneMedian / 0.02, 0.25), 0.6), 1.0)
@@ -137,39 +144,53 @@ enum AutoExposure {
         let gMid = exp2f(evMid)
         let sHi = ToneCurve(contrast: contrast, white: whiteLevel * gMid)
             .scene(forDisplay: ColorMath.srgbToLinear(0.88)) / gMid
-        let firstBright = unclippedLum.firstIndex { $0 >= sHi } ?? unclippedLum.count
-        let brightFraction = Float(unclippedLum.count - firstBright) / Float(n)
-        let largeBright = ColorMath.smoothstep(0.03, 0.20, brightFraction)
+        func brightShare(_ list: [Float]) -> Float {
+            let first = list.firstIndex { $0 >= sHi } ?? list.count
+            return ColorMath.smoothstep(0.03, 0.20, Float(list.count - first) / Float(n))
+        }
+        let largeBright = brightShare(unclippedLum)
 
-        // 让（没到顶的）第 99.5 百分位落在约 90% 白
-        let p995 = percentile(isClipped ? unclippedLum : lum, 0.995)
+        // 让第 99.5 百分位落在约 90% 白所需的曝光
         let target = ColorMath.srgbToLinear(0.90)
-        var evHi: Float = 8
-        var e: Float = -4
-        while e <= 8 {
-            let g = exp2f(e)
-            let curve = ToneCurve(contrast: contrast, white: whiteLevel * g)
-            if curve.display(p995 * g) >= target {
-                evHi = e
-                break
+        func evFor(_ p995: Float) -> Float {
+            var e: Float = -4
+            while e <= 8 {
+                let g = exp2f(e)
+                if ToneCurve(contrast: contrast, white: whiteLevel * g).display(p995 * g) >= target { return e }
+                e += 1.0 / 32.0
             }
-            e += 1.0 / 32.0
+            return 8
+        }
+        let evHi = evFor(percentile(isClipped ? unclippedLum : lum, 0.995))
+
+        // 没截断时的高光上限：小亮点最多压暗 0.8 档，大面积亮区最多 2.5 档，最多比中间调亮 0.3 档
+        func openHighlight(evHi: Float, largeBright: Float) -> Float {
+            let lower = evMid - (smallHighlightStops + (largeHighlightStops - smallHighlightStops) * largeBright)
+            return min(max(evHi, lower), evMid + maxAboveMid)
+        }
+        // 测光：中间调测光与胶片相机中央重点测光折中（只往暗的方向），不比“保住高光所需”再暗太多
+        let metered = evMid - filmMeterMix * max(evMid - evFilm, 0)
+        func finish(_ evHighlight: Float) -> Float {
+            max(min(metered, evHighlight), min(evHighlight, evMid) - filmMeterFloor)
         }
 
-        // 高光允许的最大曝光
-        var evHighlight: Float
+        var ev: Float
         if isClipped {
             // 已有到顶的地方：以中间调为准；只有大面积“还没到顶的亮区”才允许压暗
-            evHighlight = min(max(evHi, evMid - largeHighlightStops * largeBright), evMid)
+            ev = finish(min(max(evHi, evMid - largeHighlightStops * largeBright), evMid))
+            // 暗场景（夜景、暗室里拍屏幕）例外：到顶的像素按到顶值算进去，和没截断时同一个公式照样保护高光。
+            // 否则同一个场景，拍摄时高光刚好到顶 / 没到顶，冲出来会差约 1 档（暗室拍屏幕：屏幕的黑被提成发紫的灰）。
+            // 模拟暗室拍屏幕（白字到顶 / 没到顶）：两张相差 1.0 档 → 0.2 档。
+            // FiveK 312 张检验（Tools/calibration/darkclip.py）：绝对亮度 0 档以下完全照样保护、3 档以上不变，
+            // 总误差 0.483 → 0.481 档，暗场景里有截断的 19 张 0.45 → 0.43 档；5 折交叉验证 0.483 → 0.485（在误差范围内，
+            // 不算改善）。所以依据是“同一场景结果要稳定”，FiveK 只说明不会变差。
+            if let w = darkClipProtect, w > 0.001 {
+                let protect = finish(openHighlight(evHi: evFor(percentile(lum, 0.995)), largeBright: brightShare(lum)))
+                ev += w * (protect - ev)
+            }
         } else {
-            let lower = evMid - (smallHighlightStops + (largeHighlightStops - smallHighlightStops) * largeBright)
-            evHighlight = min(max(evHi, lower), evMid + maxAboveMid)
+            ev = finish(openHighlight(evHi: evHi, largeBright: largeBright))
         }
-        // 测光：中间调测光与胶片相机中央重点测光折中（只往暗的方向）
-        let metered = evMid - filmMeterMix * max(evMid - evFilm, 0)
-        var ev = min(metered, evHighlight)
-        // 不比“保住高光所需”再暗太多
-        ev = max(ev, min(evHighlight, evMid) - filmMeterFloor)
         // 白色锚定：大片白色表面（白墙、白柜门）拍成白的，不是灰的（见 WhiteAnchor）
         ev = WhiteAnchor.lifted(ev: ev, evHi: evHi,
                                 result: WhiteAnchor.find(rgba: rgba, width: width, height: height, whiteLevel: whiteLevel),

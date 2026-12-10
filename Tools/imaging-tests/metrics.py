@@ -271,6 +271,32 @@ for o in outs:
     put(f'clip_pct[{name}]', hi, f'到顶像素 %·{name}', 0.30, gate=not ref)
     put(f'crush_pct[{name}]', lo, f'到底像素 %·{name}', 0.30, gate=not ref)
 
+# ------------------------------------------------ 9. 同一场景、不同拍摄曝光：冲出来的亮度要稳定（暗室拍屏幕）
+pair = [out_for('screen_dark', original=True), out_for('screen_dark_over', original=True)]
+if all(pair) and 'screen_dark' in truth:
+    regs = {r['name']: r for r in truth['screen_dark']['regions']}
+    Ls = {}
+    for o in pair:
+        img = lin(load8(o['file']) / 255)
+        Ls[o['scene']] = {k: float(lab_from_lin(region(img, regs[k]['rect']).reshape(-1, 3).mean(0))[0])
+                          for k in ('screen black', 'game grey')}
+    for k in ('screen black', 'game grey'):
+        d = abs(Ls['screen_dark'][k] - Ls['screen_dark_over'][k])
+        put(f'exposure_jump[{k}]', d, f'同一场景两种拍摄曝光的亮度差 L*（暗室拍屏幕·{k}）', 3.0)
+    olds = [next((x for x in outs if x['scene'] == sc and x['styleID'].endswith('original.old')), None)
+            for sc in ('screen_dark', 'screen_dark_over')]
+    if all(olds):                                         # 对照：改之前的自动亮度
+        Lo = []
+        for o in olds:
+            img = lin(load8(o['file']) / 255)
+            Lo.append({k: float(lab_from_lin(region(img, regs[k]['rect']).reshape(-1, 3).mean(0))[0])
+                       for k in ('screen black', 'game grey')})
+        for k in ('screen black', 'game grey'):
+            put(f'exposure_jump_old[{k}]', abs(Lo[0][k] - Lo[1][k]),
+                f'同一场景两种拍摄曝光的亮度差 L*（暗室拍屏幕·{k}·改之前（对照））', 3.0, gate=False)
+        Ls['改之前'] = Lo
+    clip['screen_dark_pair'] = Ls
+
 decoded = {}
 for suf in ['', '_m1', '_m2']:                             # 苹果解码器的原始输出（诊断用，不算指标）：解码少曝 0 / 1 / 2 档
     dp = os.path.join(OUT, f'decoded_hue_ramps{suf}.json')

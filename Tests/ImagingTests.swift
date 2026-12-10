@@ -99,6 +99,18 @@ final class ImagingTests: XCTestCase {
                 log.append(["scene": name, "style": "原片 改之前（对照）", "styleID": FilmStyle.original.id + ".old",
                             "file": outName, "monochrome": false])
             }
+            // 对照：暗室拍屏幕用改之前的自动亮度（截断时不保护高光）再冲一张
+            if name.hasPrefix("screen_dark"), let original = styles.first(where: { $0.id == FilmStyle.original.id }) {
+                let old = AutoExposure.darkClipMix
+                AutoExposure.darkClipMix = 0
+                defer { AutoExposure.darkClipMix = old }
+                let res = try developer.develop(dng: dng, look: look(original, store: store, grain: false), biasEV: 0, crop: 1,
+                                                settings: settings, encode: false)
+                let outName = "\(name)__original_old.png"
+                try writePNG(res.image, to: outDir.appendingPathComponent(outName))
+                log.append(["scene": name, "style": "原片 改之前（对照）", "styleID": FilmStyle.original.id + ".old",
+                            "file": outName, "monochrome": false])
+            }
             // 柔光 / 光晕：同一场景再出一张“关掉”的（做前后对比），原片再出一张“开到 35%”的演示
             if glowScenes.contains(name) {
                 for style in styles {
