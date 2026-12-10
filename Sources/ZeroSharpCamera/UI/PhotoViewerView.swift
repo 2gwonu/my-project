@@ -7,6 +7,9 @@ struct PhotoViewerView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var selection: String = ""
     @State private var showRedevelop = false
+    @State private var exportFiles: ExportFiles?
+    @State private var exportingFiles = false
+    @State private var exportError: String?
 
     var body: some View {
         NavigationStack {
@@ -38,7 +41,12 @@ struct PhotoViewerView: View {
                 }
                 ToolbarItem(placement: .primaryAction) {
                     if model.record(for: selection)?.hasDNG == true {
-                        Button("重新冲洗") { showRedevelop = true }
+                        Menu {
+                            Button("重新冲洗") { showRedevelop = true }
+                            Button("导出原文件（app.jpg + app.dng）") { exportOriginals() }
+                        } label: {
+                            if exportingFiles { ProgressView() } else { Image(systemName: "ellipsis.circle") }
+                        }
                     }
                 }
             }
@@ -50,6 +58,43 @@ struct PhotoViewerView: View {
         .sheet(isPresented: $showRedevelop) {
             RedevelopView(model: model, assetID: selection)
                 .preferredColorScheme(.dark)
+        }
+        .sheet(item: $exportFiles) { files in
+            ShareSheet(items: files.urls)
+        }
+        .alert("导出失败", isPresented: Binding(get: { exportError != nil }, set: { if !$0 { exportError = nil } })) {
+            Button("好", role: .cancel) {}
+        } message: {
+            Text(exportError ?? "")
+        }
+    }
+
+    /// 对比拍摄用：把这张照片的成片和 DNG 原片原样（不重新编码）存成 app.jpg / app.dng，
+    /// 用“存储到文件”放进场景文件夹，再从“文件”上传到 GitHub（见 docs/shooting-list.md）。
+    private func exportOriginals() {
+        let id = selection
+        let dngID = model.record(for: id)?.dngAssetID ?? id
+        exportingFiles = true
+        PhotoLibraryService.loadMainPhoto(id: id) { main in
+            PhotoLibraryService.loadDNG(id: dngID) { dng in
+                Task { @MainActor in
+                    exportingFiles = false
+                    do {
+                        let (photo, ext) = try main.get()
+                        let raw = try dng.get()
+                        let dir = FileManager.default.temporaryDirectory
+                            .appendingPathComponent("export-\(UUID().uuidString)", isDirectory: true)
+                        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                        let a = dir.appendingPathComponent("app.\(ext)")
+                        let b = dir.appendingPathComponent("app.dng")
+                        try photo.write(to: a)
+                        try raw.write(to: b)
+                        exportFiles = ExportFiles(urls: [a, b])
+                    } catch {
+                        exportError = error.localizedDescription
+                    }
+                }
+            }
         }
     }
 
@@ -316,4 +361,18 @@ struct RedevelopView: View {
             if ok { dismiss() }
         }
     }
+}
+
+private struct ExportFiles: Identifiable {
+    let id = UUID()
+    let urls: [URL]
+}
+
+/// 系统分享面板（用来“存储到文件”）
+private struct ShareSheet: UIViewControllerRepresentable {
+    let items: [Any]
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: items, applicationActivities: nil)
+    }
+    func updateUIViewController(_ vc: UIActivityViewController, context: Context) {}
 }

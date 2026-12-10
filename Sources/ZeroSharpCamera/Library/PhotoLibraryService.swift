@@ -261,6 +261,21 @@ enum PhotoLibraryService {
             completion(.failure(PhotoLibraryError.noDNG))
             return
         }
+        loadData(resource, completion: completion)
+    }
+
+    /// 照片的主资源（本 App 存的 JPEG/HEIC 成片）；返回数据和文件扩展名
+    static func loadMainPhoto(id: String, completion: @escaping @Sendable (Result<(Data, String), Error>) -> Void) {
+        guard let asset = asset(for: id),
+              let resource = PHAssetResource.assetResources(for: asset).first(where: { $0.type == .photo }) else {
+            completion(.failure(PhotoLibraryError.loadFailed))
+            return
+        }
+        let ext = UTType(resource.uniformTypeIdentifier)?.preferredFilenameExtension ?? "jpg"
+        loadData(resource) { result in completion(result.map { ($0, ext == "jpeg" ? "jpg" : ext) }) }
+    }
+
+    private static func loadData(_ resource: PHAssetResource, completion: @escaping @Sendable (Result<Data, Error>) -> Void) {
         let options = PHAssetResourceRequestOptions()
         options.isNetworkAccessAllowed = true
         let buffer = DataBuffer()
