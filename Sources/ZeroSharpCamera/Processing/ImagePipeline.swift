@@ -284,8 +284,15 @@ final class ImagePipeline {
         let s = min(1, Self.opticsWorkLong / longSide)
         let toSmall = CGAffineTransform(translationX: -extent.minX, y: -extent.minY).concatenating(CGAffineTransform(scaleX: s, y: s))
         let toFull = toSmall.inverted()
-        let smallExtent = CGRect(x: 0, y: 0, width: extent.width * s, height: extent.height * s)
+        let smallExtent = CGRect(x: 0, y: 0, width: (extent.width * s).rounded(.up), height: (extent.height * s).rounded(.up))
         let L = Float(max(smallExtent.width, smallExtent.height))
+        // 大图（成片）：缩小图的每一步都先实际算出来放进内存，后面只读这块内存。
+        // 1200 万像素的成片 Core Image 会分块渲染，只靠懒计算 + insertingIntermediate 时，
+        // CI 测试里真实照片的后一半渲染成了纯黑（9f9deb9 之后仍然 50% 黑）。取景框是小图，保持原来的做法。
+        let explicit = longSide > Self.opticsExplicitAbove
+        func fix(_ im: CIImage) -> CIImage {
+            explicit ? materialize(im.cropped(to: smallExtent)) : im.cropped(to: smallExtent)
+        }
         func shrink(_ im: CIImage) -> CIImage {
             guard s < 0.999 else { return im.transformed(by: toSmall) }
             preBlur.inputImage = im.clampedToExtent()
@@ -295,19 +302,19 @@ final class ImagePipeline {
         }
         func grow(_ im: CIImage) -> CIImage {
             // 小图算完先落成中间结果，原图的合成只读它（GPU 程序不会拼得过大）；放大用线性插值
-            im.cropped(to: smallExtent).insertingIntermediate()
-                .clampedToExtent().transformed(by: toFull).cropped(to: extent)
+            let small = explicit ? im : im.cropped(to: smallExtent).insertingIntermediate()
+            return small.clampedToExtent().transformed(by: toFull).cropped(to: extent)
         }
 
         // 1. 过曝程度（原图上判断，小灯泡也算得到）→ 缩小 → 模糊成“周围过曝面积比例”
         guard let mask = k.clipMask.apply(extent: extent, arguments: [img, clip]) else { return img }
-        blurMask.inputImage = shrink(mask).clampedToExtent()
+        blurMask.inputImage = fix(shrink(mask)).clampedToExtent()
         blurMask.radius = 0.012 * L
-        guard let fracSmall = blurMask.outputImage?.cropped(to: smallExtent) else { return img }
+        guard let fracSmall = blurMask.outputImage.map(fix) else { return img }
         let frac = grow(fracSmall)
         // 2. 散射源（原图上按过曝程度补回能量）→ 缩小 → 四级模糊
         guard let source = k.scatterSource.apply(extent: extent, arguments: [img, frac, clip]) else { return img }
-        let clamped = shrink(source).clampedToExtent()
+        let clamped = fix(shrink(source)).clampedToExtent()
         let blurs = [blur1, blur2, blur3, blur4]
         let radii: [Float] = [0.003, 0.010, 0.030, 0.080]
         var b: [CIImage] = []
@@ -324,10 +331,35 @@ final class ImagePipeline {
         let h = Self.halationMax * min(max(halation, 0), 1)
         return k.filmScatter.apply(
             extent: extent,
-            arguments: [img, frac, grow(blSmall), grow(hSmall), clip,
+            arguments: [img, frac, grow(fix(blSmall)), grow(fix(hSmall)), clip,
                         Self.bloomMax * min(max(bloom, 0), 1),
                         CIVector(x: CGFloat(h.x), y: CGFloat(h.y), z: CGFloat(h.z))]
         ) ?? img
+    }
+
+    /// 原生胶片算法里“快到顶时往白色走”从哪里开始（占传感器到顶值的比例；0.5 = 离到顶 1 档开始）。
+    /// 现在的默认值没有改；成像测试会临时改成别的值出对照图，给你看了以后由你决定。
+    static var clipFadeStart: Float = 0.5
+
+    /// 长边超过这个像素数的图，光学效果的缩小图逐步实际渲染（见 applyFilmOptics）
+    static let opticsExplicitAbove: CGFloat = 2048
+    private lazy var opticsContext: CIContext = GPU.makeContext(cacheIntermediates: false)
+
+    /// 把一张小图实际渲染进内存（RGBA 半浮点，线性 Display P3 = 工作空间，数值原样保留），返回只读这块内存的 CIImage
+    private func materialize(_ im: CIImage) -> CIImage {
+        let r = im.extent
+        let w = max(1, Int(r.width.rounded(.up))), h = max(1, Int(r.height.rounded(.up)))
+        let rowBytes = w * 8
+        var data = Data(count: rowBytes * h)
+        data.withUnsafeMutableBytes { p in
+            guard let base = p.baseAddress else { return }
+            opticsContext.render(im, toBitmap: base, rowBytes: rowBytes,
+                                 bounds: CGRect(x: r.minX, y: r.minY, width: CGFloat(w), height: CGFloat(h)),
+                                 format: .RGBAh, colorSpace: ColorSpaces.linearP3)
+        }
+        return CIImage(bitmapData: data, bytesPerRow: rowBytes, size: CGSize(width: w, height: h),
+                       format: .RGBAh, colorSpace: ColorSpaces.linearP3)
+            .transformed(by: CGAffineTransform(translationX: r.minX, y: r.minY))
     }
 
     // MARK: - LUT
@@ -367,7 +399,7 @@ final class ImagePipeline {
         let clip = max(clipLevel, 1e-4)
         guard let encoded = k.logEncode.apply(
             extent: extent,
-            arguments: [img, logDomain.x, logDomain.y - logDomain.x, contrastK, saturation, clip]
+            arguments: [img, logDomain.x, logDomain.y - logDomain.x, contrastK, saturation, clip, Self.clipFadeStart]
         ) else { return img }
         if cubeKey != lut.key {
             cube.cubeDimension = Float(lut.dimension)
@@ -377,7 +409,7 @@ final class ImagePipeline {
         cube.inputImage = encoded
         guard let out = cube.outputImage,
               let linear = out.matchedToWorkingSpace(from: ColorSpaces.sRGB) else { return img }
-        let faded = k.clipFade.apply(extent: extent, arguments: [linear.cropped(to: extent), img, clip]) ?? linear
+        let faded = k.clipFade.apply(extent: extent, arguments: [linear.cropped(to: extent), img, clip, Self.clipFadeStart]) ?? linear
         return faded.cropped(to: extent)
     }
 
