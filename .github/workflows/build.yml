@@ -91,6 +91,16 @@ jobs:
         if: always()
         run: .venv/bin/python Tools/imaging-tests/make_dngs.py "$RUNNER_TEMP/zs-dngs"
 
+      - name: 成像测试：下载公开的真实 iPhone 样片
+        if: always()
+        continue-on-error: true
+        run: |
+          # iPhone 15 Pro Max（5 倍长焦）Bayer DNG，公开在 LightCraft 问题 #548 里用来复现“过曝发粉”：
+          # 文件写的白点 4095，传感器实际到 3567 就满了。检查苹果解码器 + 本 App 怎么处理。不存进仓库。
+          curl -sSL -m 180 -o "$RUNNER_TEMP/zs-dngs/iphone15promax_tele.dng" \
+            "https://drive.google.com/uc?export=download&id=1vYZ2fAz445EZsUC0gw1TskyBiExoyier" || rm -f "$RUNNER_TEMP/zs-dngs/iphone15promax_tele.dng"
+          ls -la "$RUNNER_TEMP/zs-dngs" | tail -3
+
       - name: 成像测试：在模拟器里用 App 真实代码冲洗
         if: always()
         run: |

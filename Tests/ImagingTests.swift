@@ -1,5 +1,6 @@
 import XCTest
 import CoreImage
+import simd
 import ImageIO
 import UniformTypeIdentifiers
 @testable import ZeroSharpCamera
@@ -100,6 +101,57 @@ final class ImagingTests: XCTestCase {
                 }
             }
         }
+        // 真实相机文件（文件夹里 truth.json 没列出的 DNG，例如公开的 iPhone 15 Pro Max 样片）：
+        // 原片 + 几个风格出图，并记录苹果解码器输出的高光数值（看传感器到顶的地方是不是 1.0、有没有偏粉）
+        let listed = Set(truth.compactMap { $0["file"] as? String })
+        let extra = (try FileManager.default.contentsOfDirectory(atPath: inDir.path))
+            .filter { $0.lowercased().hasSuffix(".dng") && !listed.contains($0) }.sorted()
+        let realStyles = styles.filter { [FilmStyle.original.id].contains($0.id) || ["Portra 400", "Velvia 50", "Tri-X 400"].contains($0.name) }
+        for file in extra {
+            let name = "real_" + (file as NSString).deletingPathExtension
+            let dng = try Data(contentsOf: inDir.appendingPathComponent(file))
+            var stats: [String: Any] = [:]
+            if let raw = CIRAWFilter(imageData: dng, identifierHint: "com.adobe.raw-image") {
+                RAWDeveloper.configure(raw, settings: settings)
+                raw.scaleFactor = 0.25
+                if let img = raw.outputImage {
+                    let ext = img.extent.integral
+                    let w = Int(ext.width), h = Int(ext.height)
+                    var buf = [Float](repeating: 0, count: w * h * 4)
+                    let ctx = GPU.makeContext()
+                    ctx.render(img, toBitmap: &buf, rowBytes: w * 16, bounds: ext, format: .RGBAf, colorSpace: ColorSpaces.linearP3)
+                    var mx = SIMD3<Float>(0, 0, 0)
+                    var lum: [Float] = []
+                    lum.reserveCapacity(w * h)
+                    for i in 0..<(w * h) {
+                        let p = SIMD3<Float>(buf[4 * i], buf[4 * i + 1], buf[4 * i + 2])
+                        mx = simd_max(mx, p)
+                        lum.append(max(p.x, max(p.y, p.z)))
+                    }
+                    let sorted = lum.sorted()
+                    let thr = sorted[Int(Double(sorted.count - 1) * 0.995)]
+                    var top = SIMD3<Float>(0, 0, 0); var nTop: Float = 0
+                    for i in 0..<(w * h) where lum[i] >= thr {
+                        top += SIMD3<Float>(buf[4 * i], buf[4 * i + 1], buf[4 * i + 2]); nTop += 1
+                    }
+                    top /= max(nTop, 1)
+                    stats = ["decodedMax": [mx.x, mx.y, mx.z], "top05Mean": [top.x, top.y, top.z],
+                             "p99_5MaxChannel": thr, "p50MaxChannel": sorted[sorted.count / 2],
+                             "baselineExposure": raw.baselineExposure, "size": [w, h]]
+                }
+            }
+            for style in realStyles {
+                let res = try developer.develop(dng: dng, look: look(style, store: store, grain: false), biasEV: 0, crop: 1,
+                                                settings: settings, encode: false)
+                let safe = style.id == FilmStyle.original.id ? "original" : style.name.replacingOccurrences(of: " ", with: "_")
+                let outName = "\(name)__\(safe).png"
+                try writePNG(res.image, to: outDir.appendingPathComponent(outName))
+                log.append(["scene": name, "style": style.name, "styleID": style.id, "file": outName,
+                            "monochrome": style.isMonochrome, "decodedStats": stats,
+                            "wbGains": [res.wbGains.x, res.wbGains.y, res.wbGains.z]])
+            }
+        }
+
         // 带颗粒的一组（看颗粒是否正常、有没有色块）
         if let s = truth.first(where: { ($0["file"] as? String) == "chart_D65.dng" }), let file = s["file"] as? String {
             let dng = try Data(contentsOf: inDir.appendingPathComponent(file))

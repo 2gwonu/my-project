@@ -350,6 +350,26 @@ for scene in ['glow_night', 'glow_window']:
         P(f'| {scene} | {sn} | {dv:.1f} | {dab[0]:+.1f} {dab[1]:+.1f} | {near:+.1f} | {" ".join(note)} |')
 P('')
 
+# ------------------------------------------------------------ 8. 真实相机文件
+reals = [o for o in outs if o['scene'].startswith('real_')]
+if reals:
+    P('## 8. 真实相机文件（苹果解码器输出的高光数值）\n')
+    P('传感器到顶的地方，三个通道应该都接近 1.0（白）。如果绿明显低于红和蓝，过曝处会发粉/发紫。\n')
+    seen = set()
+    for o in reals:
+        if o['scene'] in seen:
+            continue
+        seen.add(o['scene'])
+        st = o.get('decodedStats') or {}
+        P(f"- {o['scene']}：解码后各通道最大值 {st.get('decodedMax')}；最亮 0.5% 像素的平均 RGB {st.get('top05Mean')}；"
+          f"最大通道的第 99.5 百分位 {st.get('p99_5MaxChannel')}，中位 {st.get('p50MaxChannel')}；BaselineExposure {st.get('baselineExposure')}")
+        top = st.get('top05Mean')
+        if top and max(top) > 0 and (min(top[0], top[2]) - top[1]) / max(top) > 0.06:
+            flag('问题', f"{o['scene']}：最亮处绿色比红、蓝低 {100 * (min(top[0], top[2]) - top[1]) / max(top):.0f}%（过曝发粉）")
+        if top and max(top) < 0.93:
+            flag('问题', f"{o['scene']}：传感器到顶处解码后只有 {max(top):.2f}（不到 1.0，App 会以为没过曝）")
+    P('')
+
 # ------------------------------------------------------------ 拼图
 def sheet(files, labels, path, cols=5, w=384):
     ims = [Image.open(os.path.join(OUT, f)).convert('RGB') for f in files]
@@ -380,6 +400,8 @@ scs = [s for s in ['chart_D65', 'chart_D65_iso800', 'chart_D65_iso3200', 'chart_
                    'chart_D65_iso12800_under2', 'chart_A', 'chart_K3500', 'room_lit', 'room_evening', 'room_dark',
                    'black_fabric', 'snow', 'snow_sunny', 'night', 'ramp'] if out_for(s)]
 sheet([out_for(s)['file'] for s in scs], scs, 'sheet_scenes_original.jpg')
+if reals:
+    sheet([o['file'] for o in reals], [o['scene'] + ' ' + o['style'] for o in reals], 'sheet_real.jpg', cols=2, w=640)
 for scene in ['glow_night', 'glow_window']:
     files, labels = [], []
     for sn in ['原片', 'Portra 400', 'Portra 800', 'Ektar 100', 'Pro 400H', 'Superia 400', 'Velvia 50', 'Kodachrome 64', 'Tri-X 400']:
