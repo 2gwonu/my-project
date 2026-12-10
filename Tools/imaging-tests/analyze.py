@@ -242,6 +242,79 @@ for sn in style_names:
     P(f'| {sn} | {g[1]:+.1f} {g[2]:+.1f} | {hue:.0f}° {ch:.0f} | {rr["rev"]:.2f} | {rr["cast"]:.1f} | {o.get("ms", 0):.0f} | {" ".join(note)} |')
 P('')
 
+# ------------------------------------------------------------ 6. 风格颜色细查
+P('## 6. 风格颜色细查（和原片逐块比）\n')
+P('说明：风格本来就会改变颜色（这是设计），这里只找“客观问题”：'
+  '色相翻转（某个颜色被改成完全不同的颜色，> 45°）、鲜艳颜色被压成 0 或 255 失去层次、'
+  '彩色渐变断层/跳变、高 ISO 时风格把噪点放大成彩色斑点。\n')
+P('| 风格 | 色相变化最大的色块 | 色相变化° | 到顶/到底失去层次的色块 | 彩色渐变跳变 | ISO 6400 彩色噪点（原片 → 风格） | 说明 |\n|---|---|---|---|---|---|---|')
+orig = load(out_for('chart_D65')['file'])
+regs = {r['name']: r for r in truth['chart_D65']['regions']}
+o_noise = out_for('chart_D65_iso6400')
+noise_orig = None
+def chroma_noise(img):
+    vals = []
+    for n in ['neutral 6.5 (.44 D)', 'neutral 5 (.70 D)', 'neutral 3.5 (1.05 D)']:
+        lab = lab_from_lin(lin(region(img, truth['chart_D65_iso6400']['regions'][[r['name'] for r in truth['chart_D65_iso6400']['regions']].index(n)]['rect'])))
+        vals.append(np.hypot(lab[:, 1].std(), lab[:, 2].std()))
+    return float(np.mean(vals))
+if o_noise:
+    noise_orig = chroma_noise(load(o_noise['file']))
+def strip_jumps(img):
+    # 下半部分四条彩色渐变：相邻列之间颜色（Lab）跳变的最大值，只看中等亮度
+    h = img.shape[0]
+    worst = 0.0
+    for i in range(4):
+        y0 = h // 2 + i * (h // 8) + h // 32
+        band = img[y0:y0 + h // 16]
+        col = lab_from_lin(lin(band).mean(0))
+        ok = (col[:, 0] > 15) & (col[:, 0] < 90)
+        d = np.linalg.norm(np.diff(col, axis=0), axis=1)
+        d = d[ok[1:] & ok[:-1]]
+        if len(d):
+            worst = max(worst, float(np.max(d)))
+    return worst
+for sn in style_names:
+    if sn == '原片' or out_for('chart_D65', sn)['styleID'].endswith('original'):
+        continue
+    o = out_for('chart_D65', sn)
+    img = load(o['file'])
+    worst, wname = 0.0, ''
+    lost = []
+    for n, r in regs.items():
+        if r.get('kind') != 'color':
+            continue
+        a = lab_from_lin(lin(region(orig, r['rect'])).mean(0))
+        b = lab_from_lin(lin(region(img, r['rect'])).mean(0))
+        if np.hypot(a[1], a[2]) > 15 and np.hypot(b[1], b[2]) > 15 and not o.get('monochrome'):
+            dh = abs((np.degrees(np.arctan2(b[2], b[1])) - np.degrees(np.arctan2(a[2], a[1])) + 180) % 360 - 180)
+            if dh > worst:
+                worst, wname = dh, n
+        px = region(img, r['rect']) * 255
+        if ((px <= 0.5) | (px >= 254.5)).mean() > 0.5:
+            lost.append(n)
+    ro = out_for('ramp', sn)
+    jump = strip_jumps(load(ro['file'])) if ro else 0
+    jump_o = strip_jumps(load(out_for('ramp')['file']))
+    no = out_for('chart_D65_iso6400', sn)
+    nz = chroma_noise(load(no['file'])) if no else None
+    note = []
+    if worst > 45:
+        note.append('⚠️ 色相翻转')
+        flag('注意', f'风格 {sn}：{wname} 色相变了 {worst:.0f}°（检查是否设计如此）')
+    if lost:
+        note.append('⚠️ 颜色失去层次')
+        flag('注意', f'风格 {sn}：{", ".join(lost)} 一半以上像素到顶/到底')
+    if jump > max(6.0, 2.5 * jump_o):
+        note.append('❌ 渐变跳变')
+        flag('问题', f'风格 {sn}：彩色渐变有跳变（最大 {jump:.1f}，原片 {jump_o:.1f}）')
+    if nz is not None and noise_orig and nz > 1.6 * noise_orig and nz > 3:
+        note.append('⚠️ 放大彩色噪点')
+        flag('注意', f'风格 {sn}：ISO 6400 彩色噪点 {nz:.1f}（原片 {noise_orig:.1f}）')
+    nzs = f'{noise_orig:.1f} → {nz:.1f}' if nz is not None and noise_orig else '-'
+    P(f'| {sn} | {wname} | {worst:.0f} | {", ".join(lost) or "无"} | {jump:.1f}（原片 {jump_o:.1f}） | {nzs} | {" ".join(note)} |')
+P('')
+
 # ------------------------------------------------------------ 拼图
 def sheet(files, labels, path, cols=5, w=384):
     ims = [Image.open(os.path.join(OUT, f)).convert('RGB') for f in files]
@@ -267,6 +340,7 @@ def sheet(files, labels, path, cols=5, w=384):
 sheet([out_for('chart_D65', s)['file'] for s in style_names], style_names, 'sheet_styles_chart.jpg')
 sheet([out_for('ramp', s)['file'] for s in style_names if out_for('ramp', s)], style_names, 'sheet_styles_ramp.jpg')
 sheet([out_for('room_lit', s)['file'] for s in style_names if out_for('room_lit', s)], style_names, 'sheet_styles_room.jpg')
+sheet([out_for('chart_D65_iso6400', s)['file'] for s in style_names if out_for('chart_D65_iso6400', s)], style_names, 'sheet_styles_iso6400.jpg')
 scs = [s for s in ['chart_D65', 'chart_D65_iso800', 'chart_D65_iso3200', 'chart_D65_iso6400', 'chart_D65_iso12800',
                    'chart_D65_iso12800_under2', 'chart_A', 'chart_K3500', 'room_lit', 'room_evening', 'room_dark',
                    'black_fabric', 'snow', 'night', 'ramp'] if out_for(s)]
