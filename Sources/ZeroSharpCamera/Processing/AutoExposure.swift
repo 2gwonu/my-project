@@ -24,6 +24,8 @@ import Foundation
 ///  · 小亮点最多为它压暗 0.8 档，大面积亮区（占 3% 起、20% 完全生效）最多 2.5 档；
 ///  · 最多比中间调正好亮 0.3 档；
 ///  · 高光已被传感器截断（> 0.3%）时以中间调为准，只有还没到顶的大面积亮区才允许压暗。
+/// 白色锚定（见 WhiteAnchor）：画面里有大片平整、接近中性的白色表面（白墙、白柜门）、并且是被灯光或日光照亮的，
+/// 就把它提到约 200/255（不超过保住高光所需的曝光，最多提亮 1.5 档）——反射式测光会把白色房间拍灰，人眼看到的是白的。
 /// 最终限制在 −3 … +5 EV。
 enum AutoExposure {
     static let filmMeterMix: Float = 0.8
@@ -168,6 +170,11 @@ enum AutoExposure {
         var ev = min(metered, evHighlight)
         // 不比“保住高光所需”再暗太多
         ev = max(ev, min(evHighlight, evMid) - filmMeterFloor)
+        // 白色锚定：大片白色表面（白墙、白柜门）拍成白的，不是灰的（见 WhiteAnchor）
+        ev = WhiteAnchor.lifted(ev: ev, evHi: evHi,
+                                result: WhiteAnchor.find(rgba: rgba, width: width, height: height, whiteLevel: whiteLevel),
+                                whiteLevel: whiteLevel, contrast: contrast,
+                                frameEV100: frameEV100, normalEV: normalEV)
         // 暗处保持暗：噪点大（等效 ISO 超过上限）时不硬拉亮度
         ev = LowLight.limited(ev: ev, iso: iso, normalEV: normalEV)
         return min(max(ev, -3), 5)
