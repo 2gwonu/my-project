@@ -248,8 +248,9 @@ for o in outs:
     lo = float((a.max(-1) <= 0.5).mean() * 100)
     name = o['scene'] + ('' if is_orig(o) else '·' + o['style'])
     clip[name] = dict(clipped_pct=round(hi, 3), crushed_pct=round(lo, 3))
-    put(f'clip_pct[{name}]', hi, f'到顶像素 %·{name}', 0.30)
-    put(f'crush_pct[{name}]', lo, f'到底像素 %·{name}', 0.30)
+    ref = '对照' in name   # 试验用的对照图只列出、不参与判定（以后删掉也不算缺失）
+    put(f'clip_pct[{name}]', hi, f'到顶像素 %·{name}', 0.30, gate=not ref)
+    put(f'crush_pct[{name}]', lo, f'到底像素 %·{name}', 0.30, gate=not ref)
 
 json.dump(dict(metrics=metrics, details=dict(hue_ramps=hue_detail, skin=skin, grain=grain, clip=clip)),
           open(os.path.join(OUT, 'metrics.json'), 'w'), ensure_ascii=False, indent=1, sort_keys=True)

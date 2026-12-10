@@ -1,0 +1,1244 @@
+{
+ "metrics": {
+  "banding[Acros 100]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "渐变色带（局部平均偏离平滑曲线，8 位码值 RMS）·Acros 100",
+   "tol": 0.1,
+   "value": 0.1249
+  },
+  "banding[Agfa Vista 200]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "渐变色带（局部平均偏离平滑曲线，8 位码值 RMS）·Agfa Vista 200",
+   "tol": 0.1,
+   "value": 0.2153
+  },
+  "banding[Astia 100F]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "渐变色带（局部平均偏离平滑曲线，8 位码值 RMS）·Astia 100F",
+   "tol": 0.1,
+   "value": 0.2759
+  },
+  "banding[Ektachrome 100VS]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "渐变色带（局部平均偏离平滑曲线，8 位码值 RMS）·Ektachrome 100VS",
+   "tol": 0.1,
+   "value": 0.3236
+  },
+  "banding[Ektar 100]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "渐变色带（局部平均偏离平滑曲线，8 位码值 RMS）·Ektar 100",
+   "tol": 0.1,
+   "value": 0.2354
+  },
+  "banding[HP5 Plus 400]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "渐变色带（局部平均偏离平滑曲线，8 位码值 RMS）·HP5 Plus 400",
+   "tol": 0.1,
+   "value": 0.119
+  },
+  "banding[Kodachrome 64]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "渐变色带（局部平均偏离平滑曲线，8 位码值 RMS）·Kodachrome 64",
+   "tol": 0.1,
+   "value": 0.3245
+  },
+  "banding[Portra 160]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "渐变色带（局部平均偏离平滑曲线，8 位码值 RMS）·Portra 160",
+   "tol": 0.1,
+   "value": 0.2262
+  },
+  "banding[Portra 400]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "渐变色带（局部平均偏离平滑曲线，8 位码值 RMS）·Portra 400",
+   "tol": 0.1,
+   "value": 0.3905
+  },
+  "banding[Portra 800]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "渐变色带（局部平均偏离平滑曲线，8 位码值 RMS）·Portra 800",
+   "tol": 0.1,
+   "value": 0.2645
+  },
+  "banding[Pro 400H]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "渐变色带（局部平均偏离平滑曲线，8 位码值 RMS）·Pro 400H",
+   "tol": 0.1,
+   "value": 0.2598
+  },
+  "banding[Provia 100F]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "渐变色带（局部平均偏离平滑曲线，8 位码值 RMS）·Provia 100F",
+   "tol": 0.1,
+   "value": 0.2437
+  },
+  "banding[Reala 100]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "渐变色带（局部平均偏离平滑曲线，8 位码值 RMS）·Reala 100",
+   "tol": 0.1,
+   "value": 0.2256
+  },
+  "banding[Superia 400]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "渐变色带（局部平均偏离平滑曲线，8 位码值 RMS）·Superia 400",
+   "tol": 0.1,
+   "value": 0.3916
+  },
+  "banding[Tri-X 400]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "渐变色带（局部平均偏离平滑曲线，8 位码值 RMS）·Tri-X 400",
+   "tol": 0.1,
+   "value": 0.2503
+  },
+  "banding[Velvia 50]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "渐变色带（局部平均偏离平滑曲线，8 位码值 RMS）·Velvia 50",
+   "tol": 0.1,
+   "value": 0.3273
+  },
+  "banding[原片]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "渐变色带（局部平均偏离平滑曲线，8 位码值 RMS）·原片",
+   "tol": 0.1,
+   "value": 0.2114
+  },
+  "chroma_noise_iso12800": {
+   "direction": "lower",
+   "gate": true,
+   "label": "彩色噪点（a*b* 起伏）ISO 12800",
+   "tol": 0.3,
+   "value": 0.8825
+  },
+  "chroma_noise_iso3200": {
+   "direction": "lower",
+   "gate": true,
+   "label": "彩色噪点（a*b* 起伏）ISO 3200",
+   "tol": 0.3,
+   "value": 0.6485
+  },
+  "chroma_noise_iso6400": {
+   "direction": "lower",
+   "gate": true,
+   "label": "彩色噪点（a*b* 起伏）ISO 6400",
+   "tol": 0.3,
+   "value": 0.6092
+  },
+  "clip_pct[black_fabric]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "到顶像素 %·black_fabric",
+   "tol": 0.3,
+   "value": 0.0
+  },
+  "clip_pct[glow_night]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "到顶像素 %·glow_night",
+   "tol": 0.3,
+   "value": 0.6305
+  },
+  "clip_pct[glow_night_optics35]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "到顶像素 %·glow_night_optics35",
+   "tol": 0.3,
+   "value": 0.6265
+  },
+  "clip_pct[glow_window]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "到顶像素 %·glow_window",
+   "tol": 0.3,
+   "value": 20.0091
+  },
+  "clip_pct[glow_window_optics35]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "到顶像素 %·glow_window_optics35",
+   "tol": 0.3,
+   "value": 19.4335
+  },
+  "clip_pct[night]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "到顶像素 %·night",
+   "tol": 0.3,
+   "value": 0.1676
+  },
+  "clip_pct[real_iphone15promax_tele]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "到顶像素 %·real_iphone15promax_tele",
+   "tol": 0.3,
+   "value": 0.0252
+  },
+  "clip_pct[real_iphone15promax_tele·Portra 400 无柔光光晕]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "到顶像素 %·real_iphone15promax_tele·Portra 400 无柔光光晕",
+   "tol": 0.3,
+   "value": 6.2724
+  },
+  "clip_pct[real_iphone15promax_tele·Portra 400 淡白从 0.8 开始（对照）]": {
+   "direction": "lower",
+   "gate": false,
+   "label": "到顶像素 %·real_iphone15promax_tele·Portra 400 淡白从 0.8 开始（对照）",
+   "tol": 0.3,
+   "value": 1.2232
+  },
+  "clip_pct[real_iphone15promax_tele·Portra 400]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "到顶像素 %·real_iphone15promax_tele·Portra 400",
+   "tol": 0.3,
+   "value": 6.48
+  },
+  "clip_pct[real_iphone15promax_tele·Tri-X 400]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "到顶像素 %·real_iphone15promax_tele·Tri-X 400",
+   "tol": 0.3,
+   "value": 4.7688
+  },
+  "clip_pct[real_iphone15promax_tele·Velvia 50]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "到顶像素 %·real_iphone15promax_tele·Velvia 50",
+   "tol": 0.3,
+   "value": 8.7521
+  },
+  "clip_pct[room_dark]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "到顶像素 %·room_dark",
+   "tol": 0.3,
+   "value": 0.0
+  },
+  "clip_pct[room_evening]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "到顶像素 %·room_evening",
+   "tol": 0.3,
+   "value": 0.0308
+  },
+  "clip_pct[room_lit]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "到顶像素 %·room_lit",
+   "tol": 0.3,
+   "value": 0.5178
+  },
+  "clip_pct[sky_gradient]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "到顶像素 %·sky_gradient",
+   "tol": 0.3,
+   "value": 0.0
+  },
+  "clip_pct[snow]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "到顶像素 %·snow",
+   "tol": 0.3,
+   "value": 0.0
+  },
+  "clip_pct[snow_sunny]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "到顶像素 %·snow_sunny",
+   "tol": 0.3,
+   "value": 0.0
+  },
+  "crush_pct[black_fabric]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "到底像素 %·black_fabric",
+   "tol": 0.3,
+   "value": 0.0
+  },
+  "crush_pct[glow_night]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "到底像素 %·glow_night",
+   "tol": 0.3,
+   "value": 4.4782
+  },
+  "crush_pct[glow_night_optics35]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "到底像素 %·glow_night_optics35",
+   "tol": 0.3,
+   "value": 0.1133
+  },
+  "crush_pct[glow_window]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "到底像素 %·glow_window",
+   "tol": 0.3,
+   "value": 0.0
+  },
+  "crush_pct[glow_window_optics35]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "到底像素 %·glow_window_optics35",
+   "tol": 0.3,
+   "value": 0.0
+  },
+  "crush_pct[night]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "到底像素 %·night",
+   "tol": 0.3,
+   "value": 8.2812
+  },
+  "crush_pct[real_iphone15promax_tele]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "到底像素 %·real_iphone15promax_tele",
+   "tol": 0.3,
+   "value": 0.0
+  },
+  "crush_pct[real_iphone15promax_tele·Portra 400 无柔光光晕]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "到底像素 %·real_iphone15promax_tele·Portra 400 无柔光光晕",
+   "tol": 0.3,
+   "value": 0.0
+  },
+  "crush_pct[real_iphone15promax_tele·Portra 400 淡白从 0.8 开始（对照）]": {
+   "direction": "lower",
+   "gate": false,
+   "label": "到底像素 %·real_iphone15promax_tele·Portra 400 淡白从 0.8 开始（对照）",
+   "tol": 0.3,
+   "value": 0.0
+  },
+  "crush_pct[real_iphone15promax_tele·Portra 400]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "到底像素 %·real_iphone15promax_tele·Portra 400",
+   "tol": 0.3,
+   "value": 0.0
+  },
+  "crush_pct[real_iphone15promax_tele·Tri-X 400]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "到底像素 %·real_iphone15promax_tele·Tri-X 400",
+   "tol": 0.3,
+   "value": 0.0
+  },
+  "crush_pct[real_iphone15promax_tele·Velvia 50]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "到底像素 %·real_iphone15promax_tele·Velvia 50",
+   "tol": 0.3,
+   "value": 0.0
+  },
+  "crush_pct[room_dark]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "到底像素 %·room_dark",
+   "tol": 0.3,
+   "value": 7.9098
+  },
+  "crush_pct[room_evening]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "到底像素 %·room_evening",
+   "tol": 0.3,
+   "value": 1.3435
+  },
+  "crush_pct[room_lit]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "到底像素 %·room_lit",
+   "tol": 0.3,
+   "value": 0.2087
+  },
+  "crush_pct[sky_gradient]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "到底像素 %·sky_gradient",
+   "tol": 0.3,
+   "value": 0.0
+  },
+  "crush_pct[snow]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "到底像素 %·snow",
+   "tol": 0.3,
+   "value": 0.0
+  },
+  "crush_pct[snow_sunny]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "到底像素 %·snow_sunny",
+   "tol": 0.3,
+   "value": 0.0
+  },
+  "de00_max_A": {
+   "direction": "lower",
+   "gate": true,
+   "label": "色卡最大色差 ΔE00（A 光）",
+   "tol": 0.3,
+   "value": 2.3265
+  },
+  "de00_max_D65": {
+   "direction": "lower",
+   "gate": true,
+   "label": "色卡最大色差 ΔE00（D65 光）",
+   "tol": 0.3,
+   "value": 1.7221
+  },
+  "de00_max_K3500": {
+   "direction": "lower",
+   "gate": true,
+   "label": "色卡最大色差 ΔE00（K3500 光）",
+   "tol": 0.3,
+   "value": 2.1949
+  },
+  "de00_mean_A": {
+   "direction": "lower",
+   "gate": true,
+   "label": "色卡平均色差 ΔE00（A 光）",
+   "tol": 0.1,
+   "value": 0.4798
+  },
+  "de00_mean_D65": {
+   "direction": "lower",
+   "gate": true,
+   "label": "色卡平均色差 ΔE00（D65 光）",
+   "tol": 0.1,
+   "value": 0.4687
+  },
+  "de00_mean_K3500": {
+   "direction": "lower",
+   "gate": true,
+   "label": "色卡平均色差 ΔE00（K3500 光）",
+   "tol": 0.1,
+   "value": 0.7345
+  },
+  "false_color_near_white[Agfa Vista 200]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "过曝附近假色（彩度）·Agfa Vista 200",
+   "tol": 1.0,
+   "value": 0.0
+  },
+  "false_color_near_white[Astia 100F]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "过曝附近假色（彩度）·Astia 100F",
+   "tol": 1.0,
+   "value": 0.0
+  },
+  "false_color_near_white[Ektachrome 100VS]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "过曝附近假色（彩度）·Ektachrome 100VS",
+   "tol": 1.0,
+   "value": 15.9688
+  },
+  "false_color_near_white[Ektar 100]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "过曝附近假色（彩度）·Ektar 100",
+   "tol": 1.0,
+   "value": 0.0
+  },
+  "false_color_near_white[Kodachrome 64]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "过曝附近假色（彩度）·Kodachrome 64",
+   "tol": 1.0,
+   "value": 15.9389
+  },
+  "false_color_near_white[Portra 160]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "过曝附近假色（彩度）·Portra 160",
+   "tol": 1.0,
+   "value": 0.0
+  },
+  "false_color_near_white[Portra 400]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "过曝附近假色（彩度）·Portra 400",
+   "tol": 1.0,
+   "value": 0.0
+  },
+  "false_color_near_white[Portra 800]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "过曝附近假色（彩度）·Portra 800",
+   "tol": 1.0,
+   "value": 0.0
+  },
+  "false_color_near_white[Pro 400H]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "过曝附近假色（彩度）·Pro 400H",
+   "tol": 1.0,
+   "value": 0.0
+  },
+  "false_color_near_white[Provia 100F]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "过曝附近假色（彩度）·Provia 100F",
+   "tol": 1.0,
+   "value": 0.0
+  },
+  "false_color_near_white[Reala 100]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "过曝附近假色（彩度）·Reala 100",
+   "tol": 1.0,
+   "value": 0.0
+  },
+  "false_color_near_white[Superia 400]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "过曝附近假色（彩度）·Superia 400",
+   "tol": 1.0,
+   "value": 0.0
+  },
+  "false_color_near_white[Velvia 50]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "过曝附近假色（彩度）·Velvia 50",
+   "tol": 1.0,
+   "value": 0.0
+  },
+  "false_color_near_white[原片]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "过曝附近假色（彩度）·原片",
+   "tol": 1.0,
+   "value": 9.0253
+  },
+  "grain_chroma[Acros 100]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "颗粒带出的彩色起伏（应≈0）·Acros 100",
+   "tol": 0.3,
+   "value": 0.0033
+  },
+  "grain_chroma[Agfa Vista 200]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "颗粒带出的彩色起伏（应≈0）·Agfa Vista 200",
+   "tol": 0.3,
+   "value": -0.0053
+  },
+  "grain_chroma[Astia 100F]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "颗粒带出的彩色起伏（应≈0）·Astia 100F",
+   "tol": 0.3,
+   "value": -0.0067
+  },
+  "grain_chroma[Ektachrome 100VS]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "颗粒带出的彩色起伏（应≈0）·Ektachrome 100VS",
+   "tol": 0.3,
+   "value": 0.0023
+  },
+  "grain_chroma[Ektar 100]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "颗粒带出的彩色起伏（应≈0）·Ektar 100",
+   "tol": 0.3,
+   "value": 0.0006
+  },
+  "grain_chroma[HP5 Plus 400]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "颗粒带出的彩色起伏（应≈0）·HP5 Plus 400",
+   "tol": 0.3,
+   "value": 0.0002
+  },
+  "grain_chroma[Kodachrome 64]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "颗粒带出的彩色起伏（应≈0）·Kodachrome 64",
+   "tol": 0.3,
+   "value": -0.0039
+  },
+  "grain_chroma[Portra 160]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "颗粒带出的彩色起伏（应≈0）·Portra 160",
+   "tol": 0.3,
+   "value": 0.0031
+  },
+  "grain_chroma[Portra 400]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "颗粒带出的彩色起伏（应≈0）·Portra 400",
+   "tol": 0.3,
+   "value": -0.0017
+  },
+  "grain_chroma[Portra 800]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "颗粒带出的彩色起伏（应≈0）·Portra 800",
+   "tol": 0.3,
+   "value": -0.004
+  },
+  "grain_chroma[Pro 400H]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "颗粒带出的彩色起伏（应≈0）·Pro 400H",
+   "tol": 0.3,
+   "value": 0.0022
+  },
+  "grain_chroma[Provia 100F]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "颗粒带出的彩色起伏（应≈0）·Provia 100F",
+   "tol": 0.3,
+   "value": 0.0035
+  },
+  "grain_chroma[Reala 100]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "颗粒带出的彩色起伏（应≈0）·Reala 100",
+   "tol": 0.3,
+   "value": 0.0033
+  },
+  "grain_chroma[Superia 400]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "颗粒带出的彩色起伏（应≈0）·Superia 400",
+   "tol": 0.3,
+   "value": -0.0011
+  },
+  "grain_chroma[Tri-X 400]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "颗粒带出的彩色起伏（应≈0）·Tri-X 400",
+   "tol": 0.3,
+   "value": 0.0042
+  },
+  "grain_chroma[Velvia 50]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "颗粒带出的彩色起伏（应≈0）·Velvia 50",
+   "tol": 0.3,
+   "value": -0.0015
+  },
+  "grain_lowfreq[Acros 100]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "颗粒低频占比（成团）·Acros 100",
+   "tol": 0.05,
+   "value": 0.0328
+  },
+  "grain_lowfreq[Agfa Vista 200]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "颗粒低频占比（成团）·Agfa Vista 200",
+   "tol": 0.05,
+   "value": 0.0562
+  },
+  "grain_lowfreq[Astia 100F]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "颗粒低频占比（成团）·Astia 100F",
+   "tol": 0.05,
+   "value": 0.046
+  },
+  "grain_lowfreq[Ektachrome 100VS]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "颗粒低频占比（成团）·Ektachrome 100VS",
+   "tol": 0.05,
+   "value": 0.0533
+  },
+  "grain_lowfreq[Ektar 100]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "颗粒低频占比（成团）·Ektar 100",
+   "tol": 0.05,
+   "value": 0.0412
+  },
+  "grain_lowfreq[HP5 Plus 400]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "颗粒低频占比（成团）·HP5 Plus 400",
+   "tol": 0.05,
+   "value": 0.0297
+  },
+  "grain_lowfreq[Kodachrome 64]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "颗粒低频占比（成团）·Kodachrome 64",
+   "tol": 0.05,
+   "value": 0.0597
+  },
+  "grain_lowfreq[Portra 160]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "颗粒低频占比（成团）·Portra 160",
+   "tol": 0.05,
+   "value": 0.0267
+  },
+  "grain_lowfreq[Portra 400]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "颗粒低频占比（成团）·Portra 400",
+   "tol": 0.05,
+   "value": 0.0275
+  },
+  "grain_lowfreq[Portra 800]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "颗粒低频占比（成团）·Portra 800",
+   "tol": 0.05,
+   "value": 0.0411
+  },
+  "grain_lowfreq[Pro 400H]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "颗粒低频占比（成团）·Pro 400H",
+   "tol": 0.05,
+   "value": 0.0309
+  },
+  "grain_lowfreq[Provia 100F]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "颗粒低频占比（成团）·Provia 100F",
+   "tol": 0.05,
+   "value": 0.0533
+  },
+  "grain_lowfreq[Reala 100]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "颗粒低频占比（成团）·Reala 100",
+   "tol": 0.05,
+   "value": 0.0418
+  },
+  "grain_lowfreq[Superia 400]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "颗粒低频占比（成团）·Superia 400",
+   "tol": 0.05,
+   "value": 0.0378
+  },
+  "grain_lowfreq[Tri-X 400]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "颗粒低频占比（成团）·Tri-X 400",
+   "tol": 0.05,
+   "value": 0.0235
+  },
+  "grain_lowfreq[Velvia 50]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "颗粒低频占比（成团）·Velvia 50",
+   "tol": 0.05,
+   "value": 0.0571
+  },
+  "grey_cast_A": {
+   "direction": "lower",
+   "gate": true,
+   "label": "灰块偏色（和答案的 a*b* 差，A 光）",
+   "tol": 0.3,
+   "value": 0.2218
+  },
+  "grey_cast_D65": {
+   "direction": "lower",
+   "gate": true,
+   "label": "灰块偏色（和答案的 a*b* 差，D65 光）",
+   "tol": 0.3,
+   "value": 0.3393
+  },
+  "grey_cast_K3500": {
+   "direction": "lower",
+   "gate": true,
+   "label": "灰块偏色（和答案的 a*b* 差，K3500 光）",
+   "tol": 0.3,
+   "value": 0.2147
+  },
+  "hue_drift_lab[Agfa Vista 200]": {
+   "direction": "lower",
+   "gate": false,
+   "label": "等色相渐变 CIELAB 色相最大漂移（°，参考）·Agfa Vista 200",
+   "tol": 2.0,
+   "value": 18.7141
+  },
+  "hue_drift_lab[Astia 100F]": {
+   "direction": "lower",
+   "gate": false,
+   "label": "等色相渐变 CIELAB 色相最大漂移（°，参考）·Astia 100F",
+   "tol": 2.0,
+   "value": 18.4878
+  },
+  "hue_drift_lab[Ektachrome 100VS]": {
+   "direction": "lower",
+   "gate": false,
+   "label": "等色相渐变 CIELAB 色相最大漂移（°，参考）·Ektachrome 100VS",
+   "tol": 2.0,
+   "value": 22.0171
+  },
+  "hue_drift_lab[Ektar 100]": {
+   "direction": "lower",
+   "gate": false,
+   "label": "等色相渐变 CIELAB 色相最大漂移（°，参考）·Ektar 100",
+   "tol": 2.0,
+   "value": 13.0187
+  },
+  "hue_drift_lab[Kodachrome 64]": {
+   "direction": "lower",
+   "gate": false,
+   "label": "等色相渐变 CIELAB 色相最大漂移（°，参考）·Kodachrome 64",
+   "tol": 2.0,
+   "value": 21.9283
+  },
+  "hue_drift_lab[Portra 160]": {
+   "direction": "lower",
+   "gate": false,
+   "label": "等色相渐变 CIELAB 色相最大漂移（°，参考）·Portra 160",
+   "tol": 2.0,
+   "value": 14.5244
+  },
+  "hue_drift_lab[Portra 400]": {
+   "direction": "lower",
+   "gate": false,
+   "label": "等色相渐变 CIELAB 色相最大漂移（°，参考）·Portra 400",
+   "tol": 2.0,
+   "value": 13.2
+  },
+  "hue_drift_lab[Portra 800]": {
+   "direction": "lower",
+   "gate": false,
+   "label": "等色相渐变 CIELAB 色相最大漂移（°，参考）·Portra 800",
+   "tol": 2.0,
+   "value": 13.5772
+  },
+  "hue_drift_lab[Pro 400H]": {
+   "direction": "lower",
+   "gate": false,
+   "label": "等色相渐变 CIELAB 色相最大漂移（°，参考）·Pro 400H",
+   "tol": 2.0,
+   "value": 16.4749
+  },
+  "hue_drift_lab[Provia 100F]": {
+   "direction": "lower",
+   "gate": false,
+   "label": "等色相渐变 CIELAB 色相最大漂移（°，参考）·Provia 100F",
+   "tol": 2.0,
+   "value": 15.5856
+  },
+  "hue_drift_lab[Reala 100]": {
+   "direction": "lower",
+   "gate": false,
+   "label": "等色相渐变 CIELAB 色相最大漂移（°，参考）·Reala 100",
+   "tol": 2.0,
+   "value": 13.6577
+  },
+  "hue_drift_lab[Superia 400]": {
+   "direction": "lower",
+   "gate": false,
+   "label": "等色相渐变 CIELAB 色相最大漂移（°，参考）·Superia 400",
+   "tol": 2.0,
+   "value": 14.4178
+  },
+  "hue_drift_lab[Velvia 50]": {
+   "direction": "lower",
+   "gate": false,
+   "label": "等色相渐变 CIELAB 色相最大漂移（°，参考）·Velvia 50",
+   "tol": 2.0,
+   "value": 18.5115
+  },
+  "hue_drift_lab[原片]": {
+   "direction": "lower",
+   "gate": false,
+   "label": "等色相渐变 CIELAB 色相最大漂移（°，参考）·原片",
+   "tol": 2.0,
+   "value": 27.3567
+  },
+  "hue_drift_oklab[Agfa Vista 200]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "等色相渐变 Oklab 色相最大漂移（°）·Agfa Vista 200",
+   "tol": 2.0,
+   "value": 14.6034
+  },
+  "hue_drift_oklab[Astia 100F]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "等色相渐变 Oklab 色相最大漂移（°）·Astia 100F",
+   "tol": 2.0,
+   "value": 18.0069
+  },
+  "hue_drift_oklab[Ektachrome 100VS]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "等色相渐变 Oklab 色相最大漂移（°）·Ektachrome 100VS",
+   "tol": 2.0,
+   "value": 28.3365
+  },
+  "hue_drift_oklab[Ektar 100]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "等色相渐变 Oklab 色相最大漂移（°）·Ektar 100",
+   "tol": 2.0,
+   "value": 17.7805
+  },
+  "hue_drift_oklab[Kodachrome 64]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "等色相渐变 Oklab 色相最大漂移（°）·Kodachrome 64",
+   "tol": 2.0,
+   "value": 20.1878
+  },
+  "hue_drift_oklab[Portra 160]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "等色相渐变 Oklab 色相最大漂移（°）·Portra 160",
+   "tol": 2.0,
+   "value": 16.1723
+  },
+  "hue_drift_oklab[Portra 400]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "等色相渐变 Oklab 色相最大漂移（°）·Portra 400",
+   "tol": 2.0,
+   "value": 12.7967
+  },
+  "hue_drift_oklab[Portra 800]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "等色相渐变 Oklab 色相最大漂移（°）·Portra 800",
+   "tol": 2.0,
+   "value": 17.9679
+  },
+  "hue_drift_oklab[Pro 400H]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "等色相渐变 Oklab 色相最大漂移（°）·Pro 400H",
+   "tol": 2.0,
+   "value": 20.0883
+  },
+  "hue_drift_oklab[Provia 100F]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "等色相渐变 Oklab 色相最大漂移（°）·Provia 100F",
+   "tol": 2.0,
+   "value": 14.996
+  },
+  "hue_drift_oklab[Reala 100]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "等色相渐变 Oklab 色相最大漂移（°）·Reala 100",
+   "tol": 2.0,
+   "value": 10.4349
+  },
+  "hue_drift_oklab[Superia 400]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "等色相渐变 Oklab 色相最大漂移（°）·Superia 400",
+   "tol": 2.0,
+   "value": 15.8262
+  },
+  "hue_drift_oklab[Velvia 50]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "等色相渐变 Oklab 色相最大漂移（°）·Velvia 50",
+   "tol": 2.0,
+   "value": 14.3422
+  },
+  "hue_drift_oklab[原片]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "等色相渐变 Oklab 色相最大漂移（°）·原片",
+   "tol": 2.0,
+   "value": 28.1186
+  },
+  "luma_noise_iso12800": {
+   "direction": "lower",
+   "gate": false,
+   "label": "亮度噪点（L* 起伏，参考）ISO 12800",
+   "tol": 0.3,
+   "value": 4.4215
+  },
+  "luma_noise_iso3200": {
+   "direction": "lower",
+   "gate": false,
+   "label": "亮度噪点（L* 起伏，参考）ISO 3200",
+   "tol": 0.3,
+   "value": 2.3595
+  },
+  "luma_noise_iso6400": {
+   "direction": "lower",
+   "gate": false,
+   "label": "亮度噪点（L* 起伏，参考）ISO 6400",
+   "tol": 0.3,
+   "value": 3.2275
+  },
+  "noise_lowfreq_iso12800": {
+   "direction": "lower",
+   "gate": true,
+   "label": "亮度噪点低频占比（成团斑块）ISO 12800",
+   "tol": 0.03,
+   "value": 0.0421
+  },
+  "noise_lowfreq_iso3200": {
+   "direction": "lower",
+   "gate": true,
+   "label": "亮度噪点低频占比（成团斑块）ISO 3200",
+   "tol": 0.03,
+   "value": 0.0334
+  },
+  "noise_lowfreq_iso6400": {
+   "direction": "lower",
+   "gate": true,
+   "label": "亮度噪点低频占比（成团斑块）ISO 6400",
+   "tol": 0.03,
+   "value": 0.0384
+  },
+  "ramp_grey_cast": {
+   "direction": "lower",
+   "gate": true,
+   "label": "灰阶渐变最大偏色（a*b*）·原片",
+   "tol": 0.3,
+   "value": 0.4932
+  },
+  "ramp_reversal[Acros 100]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "灰阶渐变亮度回落（8 位级）·Acros 100",
+   "tol": 0.3,
+   "value": 0.1649
+  },
+  "ramp_reversal[Agfa Vista 200]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "灰阶渐变亮度回落（8 位级）·Agfa Vista 200",
+   "tol": 0.3,
+   "value": 0.2292
+  },
+  "ramp_reversal[Astia 100F]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "灰阶渐变亮度回落（8 位级）·Astia 100F",
+   "tol": 0.3,
+   "value": 0.1927
+  },
+  "ramp_reversal[Ektachrome 100VS]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "灰阶渐变亮度回落（8 位级）·Ektachrome 100VS",
+   "tol": 0.3,
+   "value": 0.1372
+  },
+  "ramp_reversal[Ektar 100]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "灰阶渐变亮度回落（8 位级）·Ektar 100",
+   "tol": 0.3,
+   "value": 0.1632
+  },
+  "ramp_reversal[HP5 Plus 400]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "灰阶渐变亮度回落（8 位级）·HP5 Plus 400",
+   "tol": 0.3,
+   "value": 0.2691
+  },
+  "ramp_reversal[Kodachrome 64]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "灰阶渐变亮度回落（8 位级）·Kodachrome 64",
+   "tol": 0.3,
+   "value": 0.2083
+  },
+  "ramp_reversal[Portra 160]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "灰阶渐变亮度回落（8 位级）·Portra 160",
+   "tol": 0.3,
+   "value": 0.2413
+  },
+  "ramp_reversal[Portra 400]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "灰阶渐变亮度回落（8 位级）·Portra 400",
+   "tol": 0.3,
+   "value": 0.3351
+  },
+  "ramp_reversal[Portra 800]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "灰阶渐变亮度回落（8 位级）·Portra 800",
+   "tol": 0.3,
+   "value": 0.5139
+  },
+  "ramp_reversal[Pro 400H]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "灰阶渐变亮度回落（8 位级）·Pro 400H",
+   "tol": 0.3,
+   "value": 0.4219
+  },
+  "ramp_reversal[Provia 100F]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "灰阶渐变亮度回落（8 位级）·Provia 100F",
+   "tol": 0.3,
+   "value": 0.158
+  },
+  "ramp_reversal[Reala 100]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "灰阶渐变亮度回落（8 位级）·Reala 100",
+   "tol": 0.3,
+   "value": 0.191
+  },
+  "ramp_reversal[Superia 400]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "灰阶渐变亮度回落（8 位级）·Superia 400",
+   "tol": 0.3,
+   "value": 0.2969
+  },
+  "ramp_reversal[Tri-X 400]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "灰阶渐变亮度回落（8 位级）·Tri-X 400",
+   "tol": 0.3,
+   "value": 0.2396
+  },
+  "ramp_reversal[Velvia 50]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "灰阶渐变亮度回落（8 位级）·Velvia 50",
+   "tol": 0.3,
+   "value": 0.1701
+  },
+  "ramp_reversal[原片]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "灰阶渐变亮度回落（8 位级）·原片",
+   "tol": 0.3,
+   "value": 0.2049
+  },
+  "skin_hue_offset[Agfa Vista 200]": {
+   "direction": "lower",
+   "gate": false,
+   "label": "浅肤色色相离偏好中心（46.5°）多少度·Agfa Vista 200",
+   "tol": 2.0,
+   "value": 0.5
+  },
+  "skin_hue_offset[Astia 100F]": {
+   "direction": "lower",
+   "gate": false,
+   "label": "浅肤色色相离偏好中心（46.5°）多少度·Astia 100F",
+   "tol": 2.0,
+   "value": 6.2
+  },
+  "skin_hue_offset[Ektachrome 100VS]": {
+   "direction": "lower",
+   "gate": false,
+   "label": "浅肤色色相离偏好中心（46.5°）多少度·Ektachrome 100VS",
+   "tol": 2.0,
+   "value": 9.0
+  },
+  "skin_hue_offset[Ektar 100]": {
+   "direction": "lower",
+   "gate": false,
+   "label": "浅肤色色相离偏好中心（46.5°）多少度·Ektar 100",
+   "tol": 2.0,
+   "value": 3.0
+  },
+  "skin_hue_offset[Kodachrome 64]": {
+   "direction": "lower",
+   "gate": false,
+   "label": "浅肤色色相离偏好中心（46.5°）多少度·Kodachrome 64",
+   "tol": 2.0,
+   "value": 6.9
+  },
+  "skin_hue_offset[Portra 160]": {
+   "direction": "lower",
+   "gate": false,
+   "label": "浅肤色色相离偏好中心（46.5°）多少度·Portra 160",
+   "tol": 2.0,
+   "value": 8.5
+  },
+  "skin_hue_offset[Portra 400]": {
+   "direction": "lower",
+   "gate": false,
+   "label": "浅肤色色相离偏好中心（46.5°）多少度·Portra 400",
+   "tol": 2.0,
+   "value": 6.5
+  },
+  "skin_hue_offset[Portra 800]": {
+   "direction": "lower",
+   "gate": false,
+   "label": "浅肤色色相离偏好中心（46.5°）多少度·Portra 800",
+   "tol": 2.0,
+   "value": 10.3
+  },
+  "skin_hue_offset[Pro 400H]": {
+   "direction": "lower",
+   "gate": false,
+   "label": "浅肤色色相离偏好中心（46.5°）多少度·Pro 400H",
+   "tol": 2.0,
+   "value": 6.6
+  },
+  "skin_hue_offset[Provia 100F]": {
+   "direction": "lower",
+   "gate": false,
+   "label": "浅肤色色相离偏好中心（46.5°）多少度·Provia 100F",
+   "tol": 2.0,
+   "value": 3.2
+  },
+  "skin_hue_offset[Reala 100]": {
+   "direction": "lower",
+   "gate": false,
+   "label": "浅肤色色相离偏好中心（46.5°）多少度·Reala 100",
+   "tol": 2.0,
+   "value": 4.9
+  },
+  "skin_hue_offset[Superia 400]": {
+   "direction": "lower",
+   "gate": false,
+   "label": "浅肤色色相离偏好中心（46.5°）多少度·Superia 400",
+   "tol": 2.0,
+   "value": 9.2
+  },
+  "skin_hue_offset[Velvia 50]": {
+   "direction": "lower",
+   "gate": false,
+   "label": "浅肤色色相离偏好中心（46.5°）多少度·Velvia 50",
+   "tol": 2.0,
+   "value": 7.1
+  },
+  "skin_hue_offset[原片]": {
+   "direction": "lower",
+   "gate": false,
+   "label": "浅肤色色相离偏好中心（46.5°）多少度·原片",
+   "tol": 2.0,
+   "value": 3.2
+  }
+ },
+ "说明": "客观指标基准：来自提交 097af68 的 CI（修好大图黑块后的版本，默认效果）。更新方法见 compare.py 开头。"
+}

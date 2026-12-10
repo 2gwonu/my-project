@@ -38,7 +38,7 @@ for k in sorted(set(base) | set(cur)):
     if c is None:
         if b.get('gate', True):
             missing.append(k)
-        rows.append((b['label'], b['value'], '缺失', '❌ 这次没有这项'))
+        rows.append((b['label'], b['value'], '缺失', '❌ 这次没有这项' if b.get('gate', True) else '这次没有（参考项，不判定）'))
         continue
     if b is None:
         rows.append((c['label'], '-', c['value'], '新指标'))
