@@ -15,6 +15,9 @@ import Foundation
 /// 这些白色表面合计占画面 3% 起开始生效、15% 完全生效；
 /// 并且它们的实际亮度要像“被室内灯或日光照亮的白色表面”（约 6–20 cd/m² 起生效，400–1500 cd/m² 以上逐渐不做，
 /// 那是户外强光，原来的按绝对亮度定中灰已经处理了）——很暗的屋子里不触发，暗处保持暗。
+/// 户外强光（400–1500 cd/m² 以上）另有一条：白色占画面 40% 起开始、70% 完全生效（雪地、白沙滩）。
+/// 反射式测光把雪拍成灰色是老问题；FiveK 里这类图（白色占一半以上的户外强光）4 张有 3 张提亮后更接近修图师，
+/// 总体误差不变（0.4806 档）；零散的白云、户外白墙面积不够，不触发。
 /// 生效时把它们的亮度提到约 200/255（和系统相机拍白墙接近），但不超过“保住高光”允许的最大曝光，最多提亮 1.5 档。
 ///
 /// 用 MIT-Adobe FiveK 的 312 张专业样片检验：触发 11 张，和 5 位修图师平均选择的误差 0.483 → 0.480 档（没有变差）；
@@ -27,6 +30,8 @@ enum WhiteAnchor {
     static let minBlob: Float = 0.01
     static let area0: Float = 0.03, area1: Float = 0.15
     static let cd0: Float = 6, cd1: Float = 20, cd2: Float = 400, cd3: Float = 1500
+    /// 户外强光下的白色面积要求（雪地、白沙滩）
+    static let brightArea0: Float = 0.4, brightArea1: Float = 0.7
     static let targetEncoded: Float = 200.0 / 255.0
     static let maxLift: Float = 1.5
 
@@ -194,8 +199,11 @@ enum WhiteAnchor {
         // 测光公式 L = 2^EV100 × K / 100（K = 12.5）对应中灰
         let cd = result.level * exp2f(normalEV) / 0.18 * exp2f(ev100) / 8
         let l = log2f(max(cd, 1e-3))
-        let lit = ColorMath.smoothstep(log2f(cd0), log2f(cd1), l) * (1 - ColorMath.smoothstep(log2f(cd2), log2f(cd3), l))
-        let weight = area * lit
+        let outdoor = ColorMath.smoothstep(log2f(cd2), log2f(cd3), l)
+        let lit = ColorMath.smoothstep(log2f(cd0), log2f(cd1), l) * (1 - outdoor)
+        // 户外强光：只有白色占画面一大半（雪地、白沙滩）才提亮；零散的白云、白墙不动
+        let snow = outdoor * ColorMath.smoothstep(brightArea0, brightArea1, result.fraction)
+        let weight = max(area * lit, snow)
         guard weight > 0.001 else { return ev }
         // 让白色表面落在约 200/255 的曝光
         let target = ColorMath.srgbToLinear(targetEncoded)
