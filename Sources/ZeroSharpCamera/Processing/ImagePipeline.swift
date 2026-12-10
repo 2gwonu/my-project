@@ -43,6 +43,8 @@ struct FrameParameters {
     var darkChromaFade: Float = 0
     /// 场景线性 P3 → 传感器通道（到顶 = 1）的矩阵；只有 RAW 成片有（见 SensorHeadroom）。nil = 按白平衡后的最大通道判断
     var sensorMatrix: simd_float3x3? = nil
+    /// 成片：传感器真的满了的地方在第 1 步封顶（见 zsSceneGrade）。取景框的视频已经被系统渲染、截断过，不用
+    var sensorCap = false
 }
 
 /// 高 ISO 的暗光处理（“暗处保持暗、没有彩色斑点”，像老 iPhone 那样）。
@@ -103,7 +105,7 @@ struct PipelineOutput {
 /// 成片与取景框共用的唯一处理链。
 ///
 /// 顺序（全部在 RGBAh 半浮点、线性 Display P3 工作空间中进行）：
-///  1. 场景线性：色温增益 × 全局曝光 × 光学暗角             （zsSceneGrade）
+///  1. 场景线性：传感器到顶封顶（仅成片）→ 色温增益 × 全局曝光 × 光学暗角（zsSceneGrade）
 ///  1.5 高 ISO 暗光：去彩色噪点 + 很暗处颜色淡出，亮度不动     （zsChromaMerge，见 LowLight）
 ///  4.5 高 ISO：套完风格后再去一次彩色噪点（LUT 会把暗处的明暗噪点变成颜色），只给 RAW 成片
 ///  2. 胶片光学：柔光（全部光按比例散射，能量守恒）+ 光晕（感红层被片基反射光再曝光）
@@ -151,16 +153,15 @@ final class ImagePipeline {
         let roi: CIKernelROICallback = { _, rect in rect }
 
         // 1. 场景线性
-        var img = k.grade.apply(
-            extent: extent,
-            roiCallback: roi,
-            arguments: [scene,
-                        Self.whiteBalanceGains(look.temperature, auto: frame.wbGains),
-                        gain,
-                        CIVector(x: extent.midX, y: extent.midY),
-                        Float(1 / max(halfDiag, 1)),
-                        look.vignette]
-        ) ?? scene
+        var gradeArgs: [Any] = [scene,
+                                Self.whiteBalanceGains(look.temperature, auto: frame.wbGains),
+                                gain,
+                                CIVector(x: extent.midX, y: extent.midY),
+                                Float(1 / max(halfDiag, 1)),
+                                look.vignette,
+                                frame.sensorCap ? frame.whiteLevel : Float.greatestFiniteMagnitude]
+        gradeArgs += Self.sensorRows(Self.useSensorHeadroom ? frame.sensorMatrix : nil) as [Any]
+        var img = k.grade.apply(extent: extent, roiCallback: roi, arguments: gradeArgs) ?? scene
 
         // 1.5 暗光：去彩色噪点、很暗处颜色淡出（只换颜色，亮度不动；见 LowLight）
         if frame.chromaNRSigma > 0.01 || frame.darkChromaFade > 0.001 {
@@ -409,9 +410,7 @@ final class ImagePipeline {
                                 extent: CGRect, contrastK: Float, saturation: Float, clipLevel: Float,
                                 sensor: simd_float3x3?) -> CIImage {
         let clip = max(clipLevel, 1e-4)
-        // 矩阵按行传给内核（内核里逐行点乘）；没有矩阵 = 单位矩阵 = 以前的判断
-        let m = sensor ?? matrix_identity_float3x3
-        let rows = (0..<3).map { i in CIVector(x: CGFloat(m.columns.0[i]), y: CGFloat(m.columns.1[i]), z: CGFloat(m.columns.2[i])) }
+        let rows = Self.sensorRows(sensor)
         guard let encoded = k.logEncode.apply(
             extent: extent,
             arguments: [img, logDomain.x, logDomain.y - logDomain.x, contrastK, saturation, clip, Self.clipFadeStart,
@@ -431,6 +430,13 @@ final class ImagePipeline {
     }
 
     // MARK: - 工具
+
+    /// 场景线性 P3 → 传感器通道的矩阵，按行拆成 3 个 CIVector 传给内核（内核里逐行点乘）。
+    /// 没有矩阵 = 单位矩阵 = 按最大通道判断（以前的做法）
+    static func sensorRows(_ sensor: simd_float3x3?) -> [CIVector] {
+        let m = sensor ?? matrix_identity_float3x3
+        return (0..<3).map { i in CIVector(x: CGFloat(m.columns.0[i]), y: CGFloat(m.columns.1[i]), z: CGFloat(m.columns.2[i])) }
+    }
 
     /// 把一张已经渲染好的普通照片（显示参考）按取景框同样的参考曲线反推成近似场景线性数据（风格样张用）
     static func unrenderDisplay(_ img: CIImage) -> CIImage {

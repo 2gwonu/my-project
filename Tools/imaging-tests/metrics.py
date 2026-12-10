@@ -264,7 +264,9 @@ for suf in ['', '_m1', '_m2']:                             # 苹果解码器的�
     dp = os.path.join(OUT, f'decoded_hue_ramps{suf}.json')
     if os.path.exists(dp):
         decoded['ev' + (suf.replace('_m', '-') or '0')] = json.load(open(dp))
+real_decoded = {o['scene']: o['decodedStats'] for o in outs
+                if o['scene'].startswith('real_') and o.get('decodedStats')}   # 真实样片解码器原始输出的统计（诊断用）
 json.dump(dict(metrics=metrics, details=dict(hue_ramps=hue_detail, skin=skin, grain=grain, clip=clip,
-                                             decoded_hue_ramps=decoded)),
+                                             decoded_hue_ramps=decoded, real_decoded=real_decoded)),
           open(os.path.join(OUT, 'metrics.json'), 'w'), ensure_ascii=False, indent=1, sort_keys=True)
 print(f'metrics.json：{len(metrics)} 项指标')

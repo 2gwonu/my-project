@@ -218,11 +218,18 @@ float4 zsChromaMerge(sample_t s, sample_t blurred, float useBlur, float fade, fl
     return float4(float3(Y) + (rgb - float3(Y)) * w, s.a);
 }
 
-// 场景线性阶段：色温增益 × 全局曝光增益 × 光学暗角。
+// 场景线性阶段：传感器到顶封顶 → 色温增益 × 全局曝光增益 × 光学暗角。
+// 封顶：解码数据换算回传感器通道（a0/a1/a2，见 SensorHeadroom.swift），最高的那一路超过传感器到顶值 white 时，
+// 三个通道按同一比例缩到 white（颜色比例不变）。超过到顶的部分是解码器按没满的通道猜出来的，不可信；
+// 以前解码器自己把每个通道截在 1.0，这里换成“只截传感器真的满了的地方”，红、橙这类传感器没满的颜色保留真实数值。
 // 暗角是 cos⁴ 型的平滑衰减：1/(1 + k²r²)²，没有任何圆形边界。
 float4 zsSceneGrade(sampler src, float3 gains, float exposureGain, float2 center,
-                    float invHalfDiag, float vignetteAmount, destination dest) {
+                    float invHalfDiag, float vignetteAmount, float white, float3 a0, float3 a1, float3 a2,
+                    destination dest) {
     float4 px = src.sample(src.coord());
+    float3 raw = max(px.rgb, float3(0.0f));
+    float m = zs::sensorMax(raw, a0, a1, a2);
+    if (m > white) px.rgb = raw * (white / m);
     float3 rgb = px.rgb * gains * exposureGain;
     float2 d = (dest.coord() - center) * invHalfDiag;
     float t = 1.0f / (1.0f + 0.58f * dot(d, d));

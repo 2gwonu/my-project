@@ -206,6 +206,7 @@ final class RAWDeveloper {
         frame.darkChromaFade = LowLight.fade(iso: shotISO)
         // 解码器最终用的色温 → 换算回传感器通道的矩阵（判断“真的快过曝”用，见 SensorHeadroom）
         frame.sensorMatrix = SensorHeadroom.matrix(dng: dng, temperature: raw.neutralTemperature)
+        frame.sensorCap = true
         let out = pipeline.process(scene: scene, look: look, frame: frame)
         let finalImage = settings.aspect.crop(out.image)
         let extent = finalImage.extent
