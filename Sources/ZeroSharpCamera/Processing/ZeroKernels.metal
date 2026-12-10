@@ -269,6 +269,13 @@ float4 zsFilmScatter(sample_t base, sample_t frac, sample_t bl, sample_t h,
 
 // 几级模糊按权重相加（柔光：1%、3%、8% 三级 = 0.40 / 0.35 / 0.25；光晕：0.3%、1%、3% = 0.25 / 0.45 / 0.30）。
 // 在缩小的图上做，再放大回原尺寸（这些都是很柔的大范围光，缩小不损失细节）。
+// RAW 成片：正常解码（lo，苹果解码器把每个通道截在 1.0）和少曝解码（hi × scale，不截）合并。
+// 正常解码的最大通道在 a…b 之间平滑换成少曝解码；以下完全是正常解码，以上完全是少曝解码。见 RAWDeveloper.headroomEV。
+float4 zsHeadroomMerge(sample_t lo, sample_t hi, float scale, float a, float b) {
+    float m = max(lo.r, max(lo.g, lo.b));
+    float w = smoothstep(a, b, m);
+    return float4(mix(lo.rgb, hi.rgb * scale, w), lo.a);
+}
 float4 zsMix3(sample_t a, sample_t b, sample_t c, float3 w) {
     return float4(w.x * a.rgb + w.y * b.rgb + w.z * c.rgb, 1.0f);
 }

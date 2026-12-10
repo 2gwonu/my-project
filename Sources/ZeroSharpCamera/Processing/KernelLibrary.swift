@@ -3,6 +3,8 @@ import Foundation
 
 struct ZSKernels {
     let unrender: CIColorKernel
+    /// RAW 成片：正常解码 + 少曝解码合并（见 RAWDeveloper.headroomEV）
+    let headroomMerge: CIColorKernel
     let grade: CIKernel
     /// 胶片光学（柔光 + 光晕）：过曝程度、散射源、合成（见 ImagePipeline.applyFilmOptics）
     let clipMask: CIColorKernel
@@ -39,6 +41,7 @@ enum KernelLibrary {
         do {
             let k = ZSKernels(
                 unrender: try CIColorKernel(functionName: "zsUnrender", fromMetalLibraryData: data),
+                headroomMerge: try CIColorKernel(functionName: "zsHeadroomMerge", fromMetalLibraryData: data),
                 grade: try CIKernel(functionName: "zsSceneGrade", fromMetalLibraryData: data),
                 clipMask: try CIColorKernel(functionName: "zsClipMask", fromMetalLibraryData: data),
                 scatterSource: try CIColorKernel(functionName: "zsScatterSource", fromMetalLibraryData: data),
