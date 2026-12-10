@@ -308,6 +308,42 @@ def glow_window(name):
     return s
 
 
+# 等色相渐变用的颜色（色卡实测光谱）：肤色两种、蓝天、绿植、橙、黄、红、蓝、青
+HUE_RAMP = ['light skin', 'dark skin', 'blue sky', 'foliage', 'orange', 'yellow', 'red', 'blue', 'cyan']
+
+
+def hue_ramps(name):
+    """等色相渐变：每一条是同一个物体颜色（光谱不变），亮度从传感器满量程下 10 档一直到满量程上 2 档（过曝）。
+    真实世界里光变强颜色不变，所以成片里色相应保持不变，过曝后平滑变白，中间不能出现别的颜色（假色）。
+    看：蓝天会不会变紫/变青、亮肤色会不会变黄、黄橙会不会变绿、单个通道先到顶时有没有假色。"""
+    s = Scene(name, 'D65', 50, 1 / 100, 1.78, '等色相渐变')
+    stops = np.linspace(-10, 2, W)
+    k = (2.0 ** stops / 0.128)[None, :, None]
+    hh = H // len(HUE_RAMP)
+    for i, m in enumerate(HUE_RAMP):
+        X = xyz('D65', m)
+        y0 = i * hh
+        s.Y[y0:y0 + hh] = X[None, None, :] * (0.18 / X[1]) * k
+        mm = MAT['illuminants']['D65']['materials'][m]
+        s.regions.append(dict(name=m, kind='hue_ramp', material=m, rect=[0, y0 + hh // 5, W, y0 + hh - hh // 5],
+                              stops=[-10, 2], srgb_lin_d65=mm['srgb_lin_d65']))
+    return s
+
+
+def sky_gradient(name):
+    """大面积平滑渐变：上 2/3 是蓝天（从上到下亮度 0.55 → 1.25 倍，接近真实天空从天顶到地平线变亮），
+    下 1/3 是灰色从左到右 0.25 → 1.1 倍。基础 ISO，噪声很小，看 8 位输出有没有色带（台阶）。"""
+    s = Scene(name, 'D65', 50, 1 / 500, 1.78, '天空渐变（看色带）')
+    top = (2 * H) // 3
+    sky = xyz('D65', 'blue sky')
+    s.Y[:top] = sky[None, None, :] * np.linspace(0.55, 1.25, top)[:, None, None]
+    grey = xyz('D65', 'neutral 6.5 (.44 D)')
+    s.Y[top:] = grey[None, None, :] * np.linspace(0.25, 1.1, W)[None, :, None]
+    s.regions.append(dict(name='sky', kind='gradient', axis='y', rect=[200, 40, W - 200, top - 40]))
+    s.regions.append(dict(name='grey', kind='gradient', axis='x', rect=[40, top + 60, W - 40, H - 60]))
+    return s
+
+
 if __name__ == '__main__':
     out = sys.argv[1] if len(sys.argv) > 1 else 'dngs'
     os.makedirs(out, exist_ok=True)
@@ -329,6 +365,8 @@ if __name__ == '__main__':
     jobs.append((night('night'), -1.0, 'average'))
     jobs.append((glow_night('glow_night'), -1.5, 'grey'))
     jobs.append((glow_window('glow_window'), 0.0, 'grey'))
+    jobs.append((hue_ramps('hue_ramps'), 0.0, 'grey'))
+    jobs.append((sky_gradient('sky_gradient'), 0.0, 'average'))
     truth = []
     for s, ev, meter in jobs:
         truth.append(s.render(out, ev, meter))

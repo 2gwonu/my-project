@@ -8,7 +8,7 @@ on:
 jobs:
   build:
     runs-on: macos-15
-    timeout-minutes: 60
+    timeout-minutes: 90
 
     steps:
       - name: 检出代码
@@ -108,7 +108,9 @@ jobs:
           UDID=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print(next(x['udid'] for k,v in sorted(d.items(), reverse=True) if 'iOS' in k for x in v if x['name'].startswith('iPhone')))")
           echo "模拟器：$UDID"
           mkdir -p "$RUNNER_TEMP/zs-out"
+          # compare-set/ 是用户拍的对比集（见 docs/shooting-list.md），有就一起用这一版代码重新冲洗
           TEST_RUNNER_ZS_TEST_DNG_DIR="$RUNNER_TEMP/zs-dngs" TEST_RUNNER_ZS_TEST_OUT_DIR="$RUNNER_TEMP/zs-out" \
+          TEST_RUNNER_ZS_COMPARE_DIR="$PWD/compare-set" \
           xcodebuild test \
             -project ZeroSharpCamera.xcodeproj \
             -scheme ZeroSharpCamera \
@@ -132,6 +134,21 @@ jobs:
           done
           grep -E "error:|Test Case|Executed|XCTAssert|failed" test.log | head -60 || true
 
+      - name: 成像测试：客观指标 + 和上一版比较
+        id: metrics
+        if: always()
+        run: |
+          .venv/bin/python Tools/imaging-tests/metrics.py "$RUNNER_TEMP/zs-dngs" "$RUNNER_TEMP/zs-out" || echo "指标脚本出错" >> "$RUNNER_TEMP/zs-out/metrics-error.txt"
+          # 指标原样打进日志：要更新基准时，把这段存成 Tools/imaging-tests/baseline.json 提交
+          echo "=====METRICS-BEGIN====="; cat "$RUNNER_TEMP/zs-out/metrics.json" 2>/dev/null || true; echo; echo "=====METRICS-END====="
+          set +e
+          .venv/bin/python Tools/imaging-tests/compare.py Tools/imaging-tests/baseline.json "$RUNNER_TEMP/zs-out/metrics.json" "$RUNNER_TEMP/zs-out/compare.md"
+          code=$?
+          set -e
+          cat "$RUNNER_TEMP/zs-out/compare.md" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
+          echo "=====COMPARE-BEGIN====="; cat "$RUNNER_TEMP/zs-out/compare.md" 2>/dev/null || true; echo "=====COMPARE-END====="
+          echo "regressed=$code" >> "$GITHUB_OUTPUT"
+
       - name: 成像测试：上传报告和全部成片
         if: always()
         uses: actions/upload-artifact@v4
@@ -139,3 +156,15 @@ jobs:
           name: imaging-report
           path: ${{ runner.temp }}/zs-out
           if-no-files-found: warn
+
+      # 放在最后：报告和成片都已经上传，再按“指标退步”判失败（失败的提交不能合并）
+      - name: 成像测试：指标有退步就判失败
+        if: always()
+        run: |
+          r="${{ steps.metrics.outputs.regressed }}"
+          if [ "$r" != "0" ]; then
+            echo "客观指标和上一版比有退步（或缺了必须有的指标），见上面“和上一版比较”的表。"
+            echo "如果是有意的改变（并且有依据），把这次日志里 METRICS 段存成 Tools/imaging-tests/baseline.json 一起提交。"
+            exit 1
+          fi
+          echo "指标没有退步。"

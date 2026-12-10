@@ -254,6 +254,28 @@
   - 打开设置页时暂停取景处理；看照片时相机整个停掉，回来再启动；
   - 手机发热时取景临时降帧（见上方“拍摄”）。
 
+### 客观指标和“不退步”检查（每次提交 CI 自动跑）
+
+CI 用 App 自己的代码，在 iOS 模拟器里冲洗一组**已知正确答案**的合成 DNG（`Tools/imaging-tests/make_dngs.py`：
+BabelColor 公布的 ColorChecker 光谱 × 标准光源 × iPhone XS 的 ColorMatrix，Bayer RGGB，带按 ISO 的噪声），
+再用 `Tools/imaging-tests/metrics.py` 算客观指标，`compare.py` 和基准（`Tools/imaging-tests/baseline.json`）比较。
+**参与判定的指标比基准差超过允许波动，或者少了一项，CI 就判失败，这个提交不能合并。**
+
+| 指标 | 怎么算 | 依据 |
+|---|---|---|
+| 色卡 ΔE | 原片在 D65 / A 光 / 3500K 下 24 色的 CIEDE2000 平均和最大 | CIE 2001（Sharma 等 2005 的实现说明） |
+| 中性轴偏色 | 6 个灰块 a\*b\* 色度的平均 | — |
+| 灰阶 | 亮度倒挂、灰阶偏色 | — |
+| 等色相渐变 | 9 种颜色（浅肤色、深肤色、蓝天、树叶、橙、黄、红、蓝、青）从 −10 档到 +2 档（远超过曝），每档的 **Oklab 色相**和这种颜色本身色相的最大偏差；近白处（L\* > 85）偏离 25° 以上的“假色”色度 | Oklab（Ottosson 2020）对蓝色的色相更均匀，用来看 Abney 效应式的“变亮发紫/发青”；CIELAB 色相同时列出供参考 |
+| 肤色 | 浅肤色、深肤色块的色相和偏好中心的差（只列出，不判定） | 偏好中心 C\*ab 25、h 46.5°（D65，手机屏幕实验，Peng、Luo 等 2020，CIC28）；Zeng & Luo 2011（CIC19）的中心更艳更黄（h ≈ 49°），同时说明色相容差远小于彩度容差 |
+| 8 位断层 | 大面积渐变（天空 + 灰墙）的 8 位局部平均值减去 8 次多项式拟合后的残差 | — |
+| 噪声形状 | ISO 3200/6400/12800 灰块 96 像素 FFT：低频（< 1/16 周期/像素）能量占比（越高越“糊成一团”）、彩色噪声 | — |
+| 颗粒 | 每款有颗粒的风格：颗粒的彩色成分、低频占比 | — |
+| 死白 / 死黑 | 场景成片和真实 iPhone 样片里 ≥ 254 / ≤ 1 的像素比例 | — |
+
+基准怎么更新：只有**有依据、并经过你盲测**的有意改变才更新。CI 日志里 `METRICS-BEGIN` 到 `METRICS-END` 之间就是这次的
+metrics.json，存成 `Tools/imaging-tests/baseline.json` 和改动一起提交。
+
 ---
 
 ## 二、诚实说明：做不到或和需求不同的地方
@@ -272,6 +294,9 @@
 | 内置 LUT 精度 | 内置风格来自 G'MIC 网站的 HaldCLUT（.png），是 **8 位、64³**：每个格点的数值精度是 1/255。已无损转成 .cube（数值 = 字节 ÷ 255），没有平滑或改动。G'MIC 网站同时提供的 .cube 只有 13³，实测与 64³ 版平均相差约 3.5/255，所以没有用它。 |
 | 没有 Gold 200 | G'MIC 的胶片包里没有 Kodak Gold 200，**没有拿别的胶片冒充**。暖调消费级负片可以用内置的 Agfa Vista 200。 |
 | 胶片模拟只是近似 | G'MIC 官方声明这些 LUT 只是“近似”对应胶片的风格，网上也没有找到与真实胶片逐款对比的严谨评测。 |
+| 客观指标只来自合成 DNG | CI 里没有真的色卡照片：色卡、渐变都是按公开光谱和 iPhone XS 的色彩矩阵**合成**的 Bayer 数据，能检查“处理链有没有把颜色弄错、弄退步”，不能代表真实镜头和传感器的全部特性。真实样片目前只有一张公开的 iPhone 15 Pro Max 长焦 DNG。 |
+| 不退步检查的基准 | 第一次运行时还没有基准，只列出数值；基准是我从第一次 CI 结果里存下来的，代表“当时的版本”，不代表“正确”。 |
+| 删掉了“老 iPhone 质感” | 它是自己写的风格，不是公认的专业 LUT，按“不准自创风格”的要求删除了。以前选了它的，会回到“原片”。 |
 
 ---
 
@@ -312,6 +337,13 @@ Sources/ZeroSharpCamera/
   Library/PhotoLibraryService.swift           存相册（JPEG + DNG）、读取 DNG
   UI/*.swift                                  界面（取景、白平衡/曝光面板、风格抽屉、调节面板、设置、致谢、查看器）
   Resources/Assets.xcassets                   App 图标
+Tests/ImagingTests.swift                      成像测试（模拟器里用 App 代码冲洗测试 DNG 和对比拍摄集）
+Tools/imaging-tests/make_dngs.py              生成已知正确答案的测试 DNG
+Tools/imaging-tests/analyze.py                成像测试报告（色卡、白、光晕、真实样片……）
+Tools/imaging-tests/metrics.py                客观指标（ΔE、等色相渐变、肤色、断层、噪声形状、颗粒、死白死黑）
+Tools/imaging-tests/compare.py                和基准比较，退步就让 CI 失败
+Tools/imaging-tests/colorlib.py               色彩公式（CIELAB、Oklab、CIEDE2000）
+compare-set/                                  你拍的对比集（系统相机 vs 本 App，见 docs/shooting-list.md）
 ```
 
 ---

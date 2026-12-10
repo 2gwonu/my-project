@@ -63,7 +63,8 @@ final class ImagingTests: XCTestCase {
         let settings = AppSettings().processing
         let developer = RAWDeveloper()
         var log: [[String: Any]] = []
-        let styleScenes: Set<String> = ["chart_D65", "ramp", "room_lit", "chart_D65_iso6400", "glow_night", "glow_window"]
+        let styleScenes: Set<String> = ["chart_D65", "ramp", "room_lit", "chart_D65_iso6400", "glow_night", "glow_window",
+                                        "hue_ramps", "sky_gradient"]
         let glowScenes: Set<String> = ["glow_night", "glow_window"]
 
         for scene in truth {
@@ -141,8 +142,10 @@ final class ImagingTests: XCTestCase {
                 }
             }
             for style in realStyles {
+                // 原片和 Portra 400 全尺寸（检查 1200 万像素大图的渲染），其他半尺寸（模拟器里全尺寸一张约 2 分钟）
+                let full = style.id == FilmStyle.original.id || style.name == "Portra 400"
                 let res = try developer.develop(dng: dng, look: look(style, store: store, grain: false), biasEV: 0, crop: 1,
-                                                settings: settings, encode: false)
+                                                settings: settings, scale: full ? 1 : 0.5, encode: false)
                 let safe = style.id == FilmStyle.original.id ? "original" : style.name.replacingOccurrences(of: " ", with: "_")
                 let outName = "\(name)__\(safe).png"
                 try writePNG(res.image, to: outDir.appendingPathComponent(outName))
@@ -153,7 +156,7 @@ final class ImagingTests: XCTestCase {
             // 对照：Portra 400 关掉柔光和光晕（分清高光变化是光学效果还是胶片曲线造成的）
             if let portra = realStyles.first(where: { $0.name == "Portra 400" }) {
                 let res = try developer.develop(dng: dng, look: look(portra, store: store, grain: false, optics: 0), biasEV: 0, crop: 1,
-                                                settings: settings, encode: false)
+                                                settings: settings, scale: 0.5, encode: false)
                 let outName = "\(name)__Portra_400_nooptics.png"
                 try writePNG(res.image, to: outDir.appendingPathComponent(outName))
                 log.append(["scene": name, "style": "Portra 400 无柔光光晕", "styleID": portra.id + ".nooptics", "file": outName,
@@ -174,6 +177,36 @@ final class ImagingTests: XCTestCase {
                             "monochrome": style.isMonochrome])
             }
         }
+        // 对比拍摄集（compare-set/<场景>/app.dng，见 docs/shooting-list.md）：用这一版的代码重新冲洗，给盲测和差距报告用。
+        // 风格默认只冲原片；环境变量 ZS_COMPARE_STYLES 可以加风格名（逗号分隔）。半尺寸（约 300 万像素，手机屏幕看足够）。
+        let env = ProcessInfo.processInfo.environment
+        if let cmp = env["ZS_COMPARE_DIR"], FileManager.default.fileExists(atPath: cmp) {
+            let root = URL(fileURLWithPath: cmp, isDirectory: true)
+            let cmpOut = outDir.appendingPathComponent("compare", isDirectory: true)
+            try FileManager.default.createDirectory(at: cmpOut, withIntermediateDirectories: true)
+            let extraNames = (env["ZS_COMPARE_STYLES"] ?? "").split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+            let cmpStyles = styles.filter { $0.id == FilmStyle.original.id || extraNames.contains($0.name) }
+            var cmpSettings = settings
+            cmpSettings.fileFormat = .jpeg
+            let scenes = (try FileManager.default.contentsOfDirectory(atPath: root.path)).sorted()
+            for scene in scenes {
+                let dngURL = root.appendingPathComponent(scene).appendingPathComponent("app.dng")
+                guard FileManager.default.fileExists(atPath: dngURL.path) else { continue }
+                let dng = try Data(contentsOf: dngURL)
+                for style in cmpStyles {
+                    let res = try developer.develop(dng: dng, look: look(style, store: store, grain: true), biasEV: 0, crop: 1,
+                                                    settings: cmpSettings, scale: 0.5, encode: true)
+                    let safe = style.id == FilmStyle.original.id ? "original" : style.name.replacingOccurrences(of: " ", with: "_")
+                    let outName = "\(scene)__\(safe).jpg"
+                    if let data = res.encoded {
+                        try data.write(to: cmpOut.appendingPathComponent(outName))
+                    }
+                    log.append(["scene": "compare_" + scene, "style": style.name, "styleID": style.id,
+                                "file": "compare/" + outName, "monochrome": style.isMonochrome])
+                }
+            }
+        }
+
         let meta: [String: Any] = ["outputs": log, "styleProblems": loaded.problems,
                                    "kernels": KernelLibrary.kernels != nil,
                                    "decoder": RAWDecoderInfo.current ?? "",
