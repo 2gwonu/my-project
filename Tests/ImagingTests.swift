@@ -181,7 +181,17 @@ final class ImagingTests: XCTestCase {
                         top += SIMD3<Float>(buf[4 * i], buf[4 * i + 1], buf[4 * i + 2]); nTop += 1
                     }
                     top /= max(nTop, 1)
-                    stats = ["decodedMax": [mx.x, mx.y, mx.z], "top05Mean": [top.x, top.y, top.z],
+                    // 少曝 2 档解码（×4 换回同一尺度）：看解码器截断前真实数值到多高
+                    var mx2 = SIMD3<Float>(0, 0, 0)
+                    raw.exposure = -2
+                    if let img2 = raw.outputImage {
+                        var buf2 = [Float](repeating: 0, count: w * h * 4)
+                        ctx.render(img2, toBitmap: &buf2, rowBytes: w * 16, bounds: ext, format: .RGBAf, colorSpace: ColorSpaces.linearP3)
+                        for i in 0..<(w * h) {
+                            mx2 = simd_max(mx2, 4 * SIMD3<Float>(buf2[4 * i], buf2[4 * i + 1], buf2[4 * i + 2]))
+                        }
+                    }
+                    stats = ["decodedMax": [mx.x, mx.y, mx.z], "decodedMaxHeadroom2": [mx2.x, mx2.y, mx2.z], "top05Mean": [top.x, top.y, top.z],
                              "p99_5MaxChannel": thr, "p50MaxChannel": sorted[sorted.count / 2],
                              "baselineExposure": raw.baselineExposure, "size": [w, h]]
                 }
@@ -198,16 +208,18 @@ final class ImagingTests: XCTestCase {
                             "monochrome": style.isMonochrome, "decodedStats": stats,
                             "wbGains": [res.wbGains.x, res.wbGains.y, res.wbGains.z]])
             }
-            // 对照：Portra 400 按传感器通道判断“快到顶”（默认关，见 ImagePipeline.useSensorHeadroom）
-            if let portra = realStyles.first(where: { $0.name == "Portra 400" }) {
-                ImagePipeline.clipFadeStart = 0.5
-                ImagePipeline.useSensorHeadroom = true
-                defer { ImagePipeline.clipFadeStart = 0.5; ImagePipeline.useSensorHeadroom = false }
-                let res = try developer.develop(dng: dng, look: look(portra, store: store, grain: false), biasEV: 0, crop: 1,
+            // 对照：改之前的高光处理（解码不少曝、按解码后的最大通道判断“快到顶”），和这一版逐张比较
+            for style in realStyles where style.id == FilmStyle.original.id || style.name == "Portra 400" {
+                let oldHeadroom = RAWDeveloper.headroomEV, oldSensor = ImagePipeline.useSensorHeadroom
+                RAWDeveloper.headroomEV = 0
+                ImagePipeline.useSensorHeadroom = false
+                defer { RAWDeveloper.headroomEV = oldHeadroom; ImagePipeline.useSensorHeadroom = oldSensor }
+                let res = try developer.develop(dng: dng, look: look(style, store: store, grain: false), biasEV: 0, crop: 1,
                                                 settings: settings, scale: 0.5, encode: false)
-                let outName = "\(name)__Portra_400_sensor.png"
+                let safe = style.id == FilmStyle.original.id ? "original" : style.name.replacingOccurrences(of: " ", with: "_")
+                let outName = "\(name)__\(safe)_old.png"
                 try writePNG(res.image, to: outDir.appendingPathComponent(outName))
-                log.append(["scene": name, "style": "Portra 400 按传感器判断（对照）", "styleID": portra.id + ".sensor",
+                log.append(["scene": name, "style": style.name + " 改之前（对照）", "styleID": style.id + ".old",
                             "file": outName, "monochrome": false, "decodedStats": stats,
                             "wbGains": [res.wbGains.x, res.wbGains.y, res.wbGains.z]])
             }

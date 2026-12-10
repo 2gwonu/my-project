@@ -346,10 +346,11 @@ final class ImagePipeline {
     /// （苹果解码器在快到顶时颜色就开始偏，以前 1 档的过渡把它遮住了），黑白灰阶亮度回落也变大，CI 判退步，所以退回 0.5。
     /// 要改得先查清解码器从多少开始偏（测试已记录解码器原始输出 decoded_hue_ramps）。
     static var clipFadeStart: Float = 0.5
-    /// “快到顶”按传感器通道判断（SensorHeadroom）。现在关着：CI 的解码器原始输出显示，苹果解码器把输出的每个通道截在 1.0，
-    /// 亮肤色的 R 在传感器只到 0.62 时就被截住，之后颜色往黄偏（+46°）。只看传感器会漏掉这种截断，肤色发黄（CI 判退步）。
-    /// 根本办法是让解码器不截断（少曝解码再补回，正在测试）；那之后这里要同时看传感器和解码器上限。
-    static var useSensorHeadroom = false
+    /// “快到顶”按传感器通道判断（SensorHeadroom）：把颜色换算回传感器的三个通道，看离传感器到顶还有多远。
+    /// 以前（关着时）看的是解码后 P3 的最大通道，但苹果解码器在 exposure = 0 时把每个通道截在 1.0，
+    /// 红、橙、亮肤色在传感器远没到顶时就被截住，被当成“快过曝”往白拉（红车变粉、天空大片发白）。
+    /// 现在成片少曝解码（RAWDeveloper.headroomEV），解码器不再截断，可以按传感器判断了。
+    static var useSensorHeadroom = true
 
     /// 长边超过这个像素数的图，光学效果的缩小图逐步实际渲染（见 applyFilmOptics）
     static let opticsExplicitAbove: CGFloat = 2048

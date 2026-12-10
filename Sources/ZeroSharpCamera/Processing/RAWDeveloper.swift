@@ -80,6 +80,15 @@ final class RAWDeveloper {
     private let context = GPU.makeContext(cacheIntermediates: false)
     private let pipeline = ImagePipeline()
 
+    /// 成片解码时少曝几档（EV），之后在处理链里乘回去。
+    /// 原因（CI 测试 decoded_hue_ramps 实测）：苹果解码器在 exposure = 0 时把输出的每个颜色通道截在 1.0，
+    /// 而传感器在这之上还有余量——亮肤色的 R 在传感器只到 0.62 时就被截住，之后颜色往黄偏；
+    /// 橙、红在传感器只到 0.35–0.49 时就被截住，红车的高光因此变粉。少曝 2 档解码后再乘 4：
+    /// 没被截的地方数值完全一样（逐档比对，差 < 0.01），被截的地方恢复成真实数值（红最高到约 3.0）。
+    /// 乘回去不在解码器里做，而是和自动亮度的增益合在一起（autoEV + headroomEV，白点 × 2^-headroomEV），
+    /// 中间没有任何截断。
+    static var headroomEV: Float = 2
+
     /// 对 CIRAWFilter 做“几乎零处理”设置。每一项都先检查是否支持。
     static func configure(_ raw: CIRAWFilter, settings: ProcessingSettings) {
         // 解码器版本要最先设：换版本会把其他参数恢复成该版本的默认值。
@@ -181,11 +190,15 @@ final class RAWDeveloper {
             raw.neutralTint = n.y
         }
 
+        let headroom = max(Self.headroomEV, 0)
+        raw.exposure = -headroom
         guard var decoded = raw.outputImage else { throw DevelopError.cannotOpenRAW }
         if settings.mirror { decoded = decoded.oriented(.upMirrored) }
         let scene = Self.centerCrop(decoded, factor: crop)
 
-        var frame = FrameParameters(autoEV: autoEV, biasEV: biasEV, whiteLevel: 1.0,
+        // 少曝解码的补偿：增益多乘 2^headroom，白点（传感器到顶时的数值）同样缩小，
+        // 所以影调曲线、“快到顶”判断和以前对应同一个场景亮度
+        var frame = FrameParameters(autoEV: autoEV + headroom, biasEV: biasEV, whiteLevel: exp2f(-headroom),
                                     outputGamut: settings.outputGamut, grainEnabled: true,
                                     seed: Float(Int.random(in: 0..<65_536)), dither: true, calibration: nil,
                                     wbGains: wbGains)
@@ -205,6 +218,8 @@ final class RAWDeveloper {
         var stats: ImageStats?
         // 校准统计：和取景框完全相同的做法（缩小的场景数据 → 同一条处理链，不加颗粒、不抖动 → 240 像素）
         var statsFrame = frame
+        statsFrame.autoEV = autoEV        // 统计小图是正常曝光（exposure = 0）解码的
+        statsFrame.whiteLevel = 1.0
         statsFrame.grainEnabled = false
         statsFrame.dither = false
         statsFrame.chromaNRSigma = 0      // 240 像素的统计小图按格子平均，不需要（取景框也不做）
