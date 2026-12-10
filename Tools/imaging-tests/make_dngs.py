@@ -256,8 +256,8 @@ def fabric(name):
     return s
 
 
-def snow(name):
-    s = Scene(name, 'D65', 50, 1 / 1000, 1.78, '雪地')
+def snow(name, t=1 / 1000, purpose='雪地（阴天，约 EV 12.6）'):
+    s = Scene(name, 'D65', 50, t, 1.78, purpose)
     s.fill(0, 0, W, H // 3, 'blue sky', light=1.6, region='sky', kind='color')
     s.fill(0, H // 3, W, H, 'snow')
     s.fill(300, 500, 420, 900, 'foliage', region='tree', kind='color')
@@ -325,6 +325,7 @@ if __name__ == '__main__':
     jobs.append((room('room_dark', 'K3500', 10000, 1 / 15, purpose='很暗的房间'), -3.0, 'average'))
     jobs.append((fabric('black_fabric'), 0.0, 'average'))
     jobs.append((snow('snow'), 0.0, 'average'))
+    jobs.append((snow('snow_sunny', t=1 / 4000, purpose='雪地（晴天，约 EV 14.6）'), 0.0, 'average'))
     jobs.append((night('night'), -1.0, 'average'))
     jobs.append((glow_night('glow_night'), -1.5, 'grey'))
     jobs.append((glow_window('glow_window'), 0.0, 'grey'))

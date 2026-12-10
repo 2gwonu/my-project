@@ -160,6 +160,16 @@ inline float scatterBoost(float3 rgb, float frac, float clipLevel) {
     return 1.0f + (over - 1.0f) * t;
 }
 
+// 接近过曝时“该不该往白走”的权重（0…1）：颜色的亮度和它最大通道的比 Y/max。
+// 肤色、橙、黄、绿、青、浅色（比值 ≥ 0.7）照常走向白；深红、深蓝、品红（比值 0.08–0.3）保持本色——
+// 把它们拉到“最大通道那么亮的白”会在最后一档里突然提亮 2–2.5 档（红花、蓝灯变白块，黑白片里尤其明显），
+// 真实胶片里这类颜色只有在其他感光层也曝光满时才变白。
+inline float whitePathWeight(float3 rgb) {
+    float m = max(rgb.r, max(rgb.g, rgb.b));
+    if (m <= 1e-9f) return 1.0f;
+    return smoothstep(0.2f, 0.7f, dot(rgb, lumaP3()) / m);
+}
+
 } // namespace zs
 
 extern "C" {
@@ -270,10 +280,11 @@ float4 zsTone(sample_t s, float c, float S, float G, float capKnee,
 // - saturation：在线性空间缩放色度，加饱和时限制在不出现负值的范围内；
 // - clipLevel：传感器白点（场景单位）。任一通道接近它时颜色已不可信（另外两个通道还在涨，会出现
 //   天空发青、肤色发黄这类假色），这里在最后 1 档内平滑地往中性（最大通道）靠；变白由 zsClipFade 在输出端完成。
+//   深红、深蓝这类“亮度远低于最大通道”的颜色不这样做（见 zs::whitePathWeight），保持本色。
 float4 zsLogEncode(sample_t s, float lo, float span, float contrastK, float saturation, float clipLevel) {
     float3 rgb = max(s.rgb, float3(0.0f));
     float m = max(rgb.r, max(rgb.g, rgb.b));
-    float w = smoothstep(0.5f * clipLevel, clipLevel, m);
+    float w = smoothstep(0.5f * clipLevel, clipLevel, m) * zs::whitePathWeight(rgb);
 
     float Y = dot(rgb, zs::lumaP3());
     if (Y > 1e-9f) {
@@ -302,7 +313,7 @@ float4 zsLogEncode(sample_t s, float lo, float span, float contrastK, float satu
 float4 zsClipFade(sample_t o, sample_t scene, float clipLevel) {
     float3 rgb = max(scene.rgb, float3(0.0f));
     float m = max(rgb.r, max(rgb.g, rgb.b));
-    float w = smoothstep(0.5f * clipLevel, clipLevel, m);
+    float w = smoothstep(0.5f * clipLevel, clipLevel, m) * zs::whitePathWeight(rgb);
     if (w <= 0.0f) return o;
     float3 g = pow(max(o.rgb, float3(0.0f)), float3(1.0f / 2.2f));
     g = mix(g, float3(1.0f), w);

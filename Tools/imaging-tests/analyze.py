@@ -187,9 +187,10 @@ expect = {
     ('room_lit', 'black fabric'): ('黑布应保持黑', lambda v, l: v <= 70),
     ('black_fabric', 'black fabric'): ('满画面黑布应保持深色', lambda v, l: v <= 90),
     ('snow', 'snow'): ('雪应是白的', lambda v, l: v >= 200),
+    ('snow_sunny', 'snow'): ('晴天的雪应是白的', lambda v, l: v >= 200),
     ('night', 'street'): ('夜景应保持暗', lambda v, l: v <= 90),
 }
-for scene in ['room_lit', 'room_evening', 'room_dark', 'black_fabric', 'snow', 'night']:
+for scene in ['room_lit', 'room_evening', 'room_dark', 'black_fabric', 'snow', 'snow_sunny', 'night']:
     o = out_for(scene)
     if not o:
         continue
@@ -377,7 +378,7 @@ sheet([out_for('room_lit', s)['file'] for s in style_names if out_for('room_lit'
 sheet([out_for('chart_D65_iso6400', s)['file'] for s in style_names if out_for('chart_D65_iso6400', s)], style_names, 'sheet_styles_iso6400.jpg')
 scs = [s for s in ['chart_D65', 'chart_D65_iso800', 'chart_D65_iso3200', 'chart_D65_iso6400', 'chart_D65_iso12800',
                    'chart_D65_iso12800_under2', 'chart_A', 'chart_K3500', 'room_lit', 'room_evening', 'room_dark',
-                   'black_fabric', 'snow', 'night', 'ramp'] if out_for(s)]
+                   'black_fabric', 'snow', 'snow_sunny', 'night', 'ramp'] if out_for(s)]
 sheet([out_for(s)['file'] for s in scs], scs, 'sheet_scenes_original.jpg')
 for scene in ['glow_night', 'glow_window']:
     files, labels = [], []
