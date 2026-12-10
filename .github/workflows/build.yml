@@ -79,3 +79,46 @@ jobs:
         with:
           name: ZeroSharpCamera-ipa
           path: ZeroSharpCamera.ipa
+
+      # ───────── 成像测试（不影响上面的 IPA；失败也照样出报告）─────────
+      - name: 成像测试：准备 Python
+        if: always()
+        run: |
+          python3 -m venv .venv
+          .venv/bin/pip install -q numpy pillow
+
+      - name: 成像测试：生成已知正确答案的测试 DNG
+        if: always()
+        run: .venv/bin/python Tools/imaging-tests/make_dngs.py "$RUNNER_TEMP/zs-dngs"
+
+      - name: 成像测试：在模拟器里用 App 真实代码冲洗
+        if: always()
+        run: |
+          set -o pipefail
+          UDID=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print(next(x['udid'] for k,v in sorted(d.items(), reverse=True) if 'iOS' in k for x in v if x['name'].startswith('iPhone')))")
+          echo "模拟器：$UDID"
+          mkdir -p "$RUNNER_TEMP/zs-out"
+          TEST_RUNNER_ZS_TEST_DNG_DIR="$RUNNER_TEMP/zs-dngs" TEST_RUNNER_ZS_TEST_OUT_DIR="$RUNNER_TEMP/zs-out" \
+          xcodebuild test \
+            -project ZeroSharpCamera.xcodeproj \
+            -scheme ZeroSharpCamera \
+            -destination "id=$UDID" \
+            -derivedDataPath build-sim \
+            -only-testing:ZeroSharpCameraTests \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGN_IDENTITY="" \
+            2>&1 | tee test.log | grep -E "error:|Test Case|passed|failed|Executed" | head -100
+
+      - name: 成像测试：出报告
+        if: always()
+        run: |
+          .venv/bin/python Tools/imaging-tests/analyze.py "$RUNNER_TEMP/zs-dngs" "$RUNNER_TEMP/zs-out" || true
+          cp test.log "$RUNNER_TEMP/zs-out/" 2>/dev/null || true
+          test -f "$RUNNER_TEMP/zs-out/report.md" && cat "$RUNNER_TEMP/zs-out/report.md" >> "$GITHUB_STEP_SUMMARY" || true
+
+      - name: 成像测试：上传报告和全部成片
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: imaging-report
+          path: ${{ runner.temp }}/zs-out
+          if-no-files-found: warn

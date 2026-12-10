@@ -20,7 +20,9 @@ targets:
     type: application
     platform: iOS
     deploymentTarget: "17.0"
-    scheme: {}
+    scheme:
+      testTargets:
+        - ZeroSharpCameraTests
     sources:
       - path: Sources
       # LUTs/ 文件夹以“文件夹引用”整体打包进 App（蓝色文件夹）。
@@ -71,3 +73,20 @@ targets:
         MTL_COMPILER_FLAGS: "-fcikernel"
         MTLLINKER_FLAGS: "-fcikernel"
         MTL_FAST_MATH: NO
+
+  # 成像测试：在 iOS 模拟器里用 App 的真实代码冲洗“已知正确答案”的测试 DNG（见 Tools/imaging-tests）
+  ZeroSharpCameraTests:
+    type: bundle.unit-test
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: Tests
+    dependencies:
+      - target: ZeroSharpCamera
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.zerosharpcam.tests
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/ZeroSharpCamera.app/ZeroSharpCamera"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+        SWIFT_STRICT_CONCURRENCY: minimal
