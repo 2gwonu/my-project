@@ -259,6 +259,11 @@ for o in outs:
     put(f'clip_pct[{name}]', hi, f'到顶像素 %·{name}', 0.30, gate=not ref)
     put(f'crush_pct[{name}]', lo, f'到底像素 %·{name}', 0.30, gate=not ref)
 
-json.dump(dict(metrics=metrics, details=dict(hue_ramps=hue_detail, skin=skin, grain=grain, clip=clip)),
+decoded = None
+dp = os.path.join(OUT, 'decoded_hue_ramps.json')
+if os.path.exists(dp):
+    decoded = json.load(open(dp))                         # 苹果解码器的原始输出（诊断用，不算指标）
+json.dump(dict(metrics=metrics, details=dict(hue_ramps=hue_detail, skin=skin, grain=grain, clip=clip,
+                                             decoded_hue_ramps=decoded)),
           open(os.path.join(OUT, 'metrics.json'), 'w'), ensure_ascii=False, indent=1, sort_keys=True)
 print(f'metrics.json：{len(metrics)} 项指标')

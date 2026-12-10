@@ -107,6 +107,46 @@ final class ImagingTests: XCTestCase {
         let listed = Set(truth.compactMap { $0["file"] as? String })
         let extra = (try FileManager.default.contentsOfDirectory(atPath: inDir.path))
             .filter { $0.lowercased().hasSuffix(".dng") && !listed.contains($0) }.sorted()
+        // 诊断：苹果解码器对“等色相渐变”的原始输出（线性 P3，白平衡用拍摄时的值），每 1/4 档一个点。
+        // 用来分清高光里的色相偏移是解码器本身就有，还是本 App 的曲线 / LUT 造成的（metrics.py 读进明细）
+        if let scene = truth.first(where: { ($0["file"] as? String) == "hue_ramps.dng" }),
+           let regions = scene["regions"] as? [[String: Any]],
+           let raw = CIRAWFilter(imageData: try Data(contentsOf: inDir.appendingPathComponent("hue_ramps.dng")),
+                                 identifierHint: "com.adobe.raw-image") {
+            RAWDeveloper.configure(raw, settings: settings)
+            raw.scaleFactor = 0.5
+            if let img = raw.outputImage {
+                let ext = img.extent.integral
+                let w = Int(ext.width), h = Int(ext.height)
+                var buf = [Float](repeating: 0, count: w * h * 4)
+                GPU.makeContext().render(img, toBitmap: &buf, rowBytes: w * 16, bounds: ext, format: .RGBAf,
+                                         colorSpace: ColorSpaces.linearP3)
+                var dump: [String: Any] = ["note": "苹果解码器输出（线性 P3），按档位采样", "size": [w, h]]
+                for r in regions {
+                    guard let rname = r["name"] as? String, let rect = r["rect"] as? [Int], rect.count == 4,
+                          let st = r["stops"] as? [Double], st.count == 2 else { continue }
+                    // truth 的坐标是全尺寸、左上角原点；解码图是半尺寸，渲染缓冲区第一行就是图像最上面一行
+                    let y0 = rect[1] / 2, y1 = max(y0 + 1, rect[3] / 2)
+                    var pts: [[Double]] = []
+                    var t = st[0]
+                    while t <= st[1] + 1e-6 {
+                        let x = min(w - 1, max(0, Int((t - st[0]) / (st[1] - st[0]) * Double(w - 1) + 0.5)))
+                        var acc = SIMD3<Double>(0, 0, 0)
+                        for y in y0..<min(y1, h) {
+                            let i = 4 * (y * w + x)
+                            acc += SIMD3<Double>(Double(buf[i]), Double(buf[i + 1]), Double(buf[i + 2]))
+                        }
+                        acc /= Double(max(1, min(y1, h) - y0))
+                        pts.append([t, acc.x, acc.y, acc.z])
+                        t += 0.25
+                    }
+                    dump[rname] = pts
+                }
+                let data = try JSONSerialization.data(withJSONObject: dump, options: [.sortedKeys])
+                try data.write(to: outDir.appendingPathComponent("decoded_hue_ramps.json"))
+            }
+        }
+
         let realStyles = styles.filter { [FilmStyle.original.id].contains($0.id) || ["Portra 400", "Velvia 50", "Tri-X 400"].contains($0.name) }
         for file in extra {
             let name = "real_" + (file as NSString).deletingPathExtension
@@ -157,7 +197,7 @@ final class ImagingTests: XCTestCase {
             if let portra = realStyles.first(where: { $0.name == "Portra 400" }) {
                 ImagePipeline.clipFadeStart = 0.5
                 ImagePipeline.useSensorHeadroom = false
-                defer { ImagePipeline.clipFadeStart = 0.8; ImagePipeline.useSensorHeadroom = true }
+                defer { ImagePipeline.clipFadeStart = 0.5; ImagePipeline.useSensorHeadroom = true }
                 let res = try developer.develop(dng: dng, look: look(portra, store: store, grain: false), biasEV: 0, crop: 1,
                                                 settings: settings, scale: 0.5, encode: false)
                 let outName = "\(name)__Portra_400_oldhighlight.png"
