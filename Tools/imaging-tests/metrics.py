@@ -133,8 +133,15 @@ def hue_ramp_stats(img8, regions, original):
         # 近白处假色：L* > 85 且还有明显颜色（C* > 6）的地方，色相偏离本色 > 25° 的最大彩度
         near = (lab[:, 0] > 85) & (C > 6) & (np.abs(hue_diff(h_lab, href_lab)) > 25)
         false_c = float(C[near].max()) if near.any() else 0.0
+        # 每隔约 1/2 档取一个点（曝光档位、L*、C*、Oklab 色相偏差），查问题出在哪一段用
+        st = r.get('stops', [-10, 2])
+        stops = np.linspace(st[0], st[1], len(col))      # 渐变从左到右按档位线性排列
+        pick = [int(np.argmin(np.abs(stops - t))) for t in np.arange(st[0], st[1] + 0.01, 0.5)]
+        curve = [[round(float(stops[i]), 2), round(float(lab[i, 0]), 1),
+                  round(float(C[i]), 1), round(float(hue_diff(h_ok[i], href_ok)), 1)] for i in pick]
         detail[r['name']] = dict(oklab_hue_drift=round(d_ok, 1), lab_hue_drift=round(d_lab, 1),
-                                 false_chroma=round(false_c, 1), ref_hue_lab=round(float(href_lab), 1))
+                                 false_chroma=round(false_c, 1), ref_hue_lab=round(float(href_lab), 1),
+                                 curve_stop_L_C_dh=curve)
         worst_ok, worst_lab, worst_false = max(worst_ok, d_ok), max(worst_lab, d_lab), max(worst_false, false_c)
     return worst_ok, worst_lab, worst_false, detail
 
