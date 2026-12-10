@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>零锐化相机 · 盲测</title>
+<style>
+  :root { color-scheme: dark; --bg: #000; --fg: #eee; --dim: #999; --acc: #f5c518; }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; background: var(--bg); color: var(--fg);
+    font: 16px/1.5 -apple-system, "PingFang SC", "Noto Sans SC", sans-serif; }
+  main { max-width: 900px; margin: 0 auto; padding: 12px 12px calc(16px + env(safe-area-inset-bottom)); }
+  h1 { font-size: 20px; margin: 8px 0 4px; }
+  p, li { color: #ccc; }
+  .dim { color: var(--dim); font-size: 14px; }
+  button, select, label.btn { font: inherit; color: var(--fg); background: #222; border: 1px solid #444;
+    border-radius: 10px; padding: 12px 14px; cursor: pointer; }
+  button.primary { background: var(--acc); color: #000; border-color: var(--acc); font-weight: 600; }
+  button:disabled { opacity: .4; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .row > * { flex: 1 1 auto; }
+  .card { background: #111; border: 1px solid #2a2a2a; border-radius: 12px; padding: 12px; margin: 12px 0; }
+  .stage { position: relative; background: #0a0a0a; border-radius: 8px; overflow: hidden; touch-action: pan-y pinch-zoom; }
+  .stage img { display: block; width: 100%; height: auto; max-height: 70vh; object-fit: contain; }
+  .tag { position: absolute; top: 8px; left: 8px; background: rgba(0,0,0,.65); padding: 2px 10px;
+    border-radius: 99px; font-weight: 700; font-size: 18px; }
+  .which { display: flex; gap: 8px; margin: 8px 0; }
+  .which button { flex: 1; font-size: 18px; }
+  .which button.on { background: #fff; color: #000; }
+  .choices { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; margin-top: 8px; }
+  .choices button { padding: 16px 6px; }
+  textarea { width: 100%; min-height: 220px; background: #111; color: var(--fg); border: 1px solid #333;
+    border-radius: 8px; font: 13px/1.4 ui-monospace, Menlo, monospace; padding: 8px; }
+  table { border-collapse: collapse; width: 100%; font-size: 14px; }
+  td, th { border-bottom: 1px solid #333; padding: 6px 4px; text-align: left; }
+  .bar { height: 6px; background: #333; border-radius: 3px; overflow: hidden; margin: 8px 0; }
+  .bar > div { height: 100%; background: var(--acc); }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <!-- 开始 -->
+  <section id="start">
+    <h1>盲测：哪张更好看</h1>
+    <p class="dim">每次给你看同一个场景的两张图（来自新版、旧版或系统相机，顺序和左右都是随机的，做完之前不告诉你是谁）。
+      点 ① / ② 或者点图片来回切换，在同一个位置比较；双指可以放大。选更喜欢的一张，分不出来就选“差不多”。</p>
+    <div class="card">
+      <div class="row">
+        <select id="setSelect"><option>正在读取测试集…</option></select>
+        <button class="primary" id="startBtn" disabled>开始</button>
+      </div>
+      <p class="dim" id="setNote"></p>
+    </div>
+    <div class="card">
+      <b>用手机里的照片测试（不上传，只在这个网页里看）</b>
+      <p class="dim">文件名要写成 <code>场景__版本.jpg</code>，例如 <code>01_天空__新版.jpg</code>、<code>01_天空__系统.jpg</code>。
+        同一个场景至少两张。版本名在做完之前同样隐藏。</p>
+      <label class="btn">选择照片<input type="file" id="localFiles" accept="image/*" multiple class="hidden"></label>
+      <span class="dim" id="localInfo"></span>
+    </div>
+    <div class="card hidden" id="resumeCard">
+      <p>上次有没做完的测试：<span id="resumeInfo"></span></p>
+      <div class="row"><button id="resumeBtn">继续</button><button id="discardBtn">放弃</button></div>
+    </div>
+  </section>
+
+  <!-- 测试中 -->
+  <section id="trial" class="hidden">
+    <div class="row" style="justify-content:space-between">
+      <span id="progress" class="dim"></span>
+      <button id="quitBtn" style="flex:0 0 auto;padding:6px 10px">结束并看结果</button>
+    </div>
+    <div class="bar"><div id="progBar" style="width:0"></div></div>
+    <div class="dim" id="sceneName"></div>
+    <div class="stage" id="stage"><img id="img" alt=""><span class="tag" id="tag">①</span></div>
+    <div class="which"><button id="show1" class="on">①</button><button id="show2">②</button></div>
+    <div class="choices">
+      <button id="pick1">① 更好</button>
+      <button id="pickTie">差不多</button>
+      <button id="pick2">② 更好</button>
+    </div>
+    <p class="dim">两张都看过才能选。上一题选错了可以 <a href="#" id="undo" style="color:var(--acc)">撤销</a>。</p>
+  </section>
+
+  <!-- 结果 -->
+  <section id="result" class="hidden">
+    <h1>结果</h1>
+    <div class="card" id="summary"></div>
+    <div class="card">
+      <b>文字结果</b>（复制发给我，或保存成文件）
+      <textarea id="export" readonly></textarea>
+      <div class="row" style="margin-top:8px">
+        <button class="primary" id="copyBtn">复制</button>
+        <button id="saveBtn">保存成 .txt</button>
+        <button id="againBtn">再测一次</button>
+      </div>
+    </div>
+  </section>
+</main>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const STORE = "zs-blindtest-v1";
+let sets = [], state = null;  // state: {setId, title, candidates:{key:label}, scenes:{id:name}, trials:[...], i, started}
+let localUrls = null;          // 本地模式：图片的 object URL（不能存进 localStorage）
+
+function shuffle(a) {
+  for (let i = a.length - 1; i > 0; i--) { const j = crypto.getRandomValues(new Uint32Array(1))[0] % (i + 1); [a[i], a[j]] = [a[j], a[i]]; }
+  return a;
+}
+function coin() { return crypto.getRandomValues(new Uint8Array(1))[0] & 1; }
+
+// 每个场景里，所有候选两两比较一次；题目顺序随机，左右（①②）随机
+function buildTrials(scenes) {
+  const trials = [];
+  for (const sc of scenes) {
+    const keys = Object.keys(sc.images);
+    for (let a = 0; a < keys.length; a++) for (let b = a + 1; b < keys.length; b++) {
+      const p = coin() ? [keys[a], keys[b]] : [keys[b], keys[a]];
+      trials.push({ scene: sc.id, one: p[0], two: p[1], src1: sc.images[p[0]], src2: sc.images[p[1]], choice: null });
+    }
+  }
+  return shuffle(trials);
+}
+
+async function loadSets() {
+  try {
+    const r = await fetch("sets/index.json", { cache: "no-store" });
+    sets = (await r.json()).sets || [];
+  } catch (e) { sets = []; }
+  const sel = $("setSelect");
+  sel.innerHTML = "";
+  if (!sets.length) { sel.innerHTML = "<option>没有找到测试集</option>"; return; }
+  for (const s of sets) { const o = document.createElement("option"); o.value = s.id; o.textContent = s.title; sel.appendChild(o); }
+  $("startBtn").disabled = false;
+  showNote();
+}
+function showNote() { const s = sets.find(x => x.id === $("setSelect").value); $("setNote").textContent = s && s.note || ""; }
+
+async function startSet(id) {
+  const base = "sets/" + encodeURIComponent(id) + "/";
+  const m = await (await fetch(base + "manifest.json", { cache: "no-store" })).json();
+  const scenes = m.scenes.map(sc => ({ id: sc.id, images: Object.fromEntries(Object.entries(sc.images).map(([k, f]) => [k, base + f])) }));
+  begin({ setId: id, title: m.title, candidates: Object.fromEntries(Object.entries(m.candidates).map(([k, v]) => [k, v.label])),
+          scenes: Object.fromEntries(m.scenes.map(sc => [sc.id, sc.name || sc.id])), trials: buildTrials(scenes) }, false);
+}
+
+function startLocal(files) {
+  const groups = {};
+  localUrls = [];
+  for (const f of files) {
+    const stem = f.name.replace(/\.[^.]+$/, "");
+    const k = stem.lastIndexOf("__");
+    if (k <= 0) continue;
+    const scene = stem.slice(0, k), cand = stem.slice(k + 2);
+    const url = URL.createObjectURL(f); localUrls.push(url);
+    (groups[scene] = groups[scene] || {})[cand] = url;
+  }
+  const scenes = Object.entries(groups).filter(([, im]) => Object.keys(im).length >= 2).map(([id, images]) => ({ id, images }));
+  if (!scenes.length) { $("localInfo").textContent = "没有找到可以比较的照片（文件名要写成 场景__版本.jpg，同一场景至少两张）。"; return; }
+  const cands = {}; scenes.forEach(s => Object.keys(s.images).forEach(c => cands[c] = c));
+  begin({ setId: "本地照片", title: "本地照片", candidates: cands,
+          scenes: Object.fromEntries(scenes.map(s => [s.id, s.id])), trials: buildTrials(scenes) }, true);
+}
+
+function begin(s, local) {
+  state = Object.assign(s, { i: 0, started: new Date().toISOString(), local });
+  save(); show("trial"); renderTrial();
+}
+function save() { if (state && !state.local) localStorage.setItem(STORE, JSON.stringify(state)); }
+function show(id) { for (const s of ["start", "trial", "result"]) $(s).classList.toggle("hidden", s !== id); window.scrollTo(0, 0); }
+
+let showing = 1, seen = new Set();
+function renderTrial() {
+  if (state.i >= state.trials.length) return finish();
+  const t = state.trials[state.i];
+  $("progress").textContent = `第 ${state.i + 1} / ${state.trials.length} 题`;
+  $("progBar").style.width = (100 * state.i / state.trials.length) + "%";
+  $("sceneName").textContent = "场景：" + (state.scenes[t.scene] || t.scene);
+  seen = new Set(); showing = 0;
+  // 先预载两张，避免切换时闪烁或者因为加载快慢暴露差异
+  [t.src1, t.src2].forEach(src => { const im = new Image(); im.src = src; });
+  setShow(1);
+}
+function setShow(n) {
+  const t = state.trials[state.i];
+  showing = n; seen.add(n);
+  $("img").src = n === 1 ? t.src1 : t.src2;
+  $("tag").textContent = n === 1 ? "①" : "②";
+  $("show1").classList.toggle("on", n === 1); $("show2").classList.toggle("on", n === 2);
+  const ok = seen.size === 2;
+  ["pick1", "pickTie", "pick2"].forEach(id => $(id).disabled = !ok);
+}
+function choose(c) {
+  state.trials[state.i].choice = c; state.trials[state.i].at = new Date().toISOString();
+  state.i++; save(); renderTrial();
+}
+
+function finish() {
+  show("result");
+  const done = state.trials.filter(t => t.choice);
+  const score = {}, n = {};
+  for (const k of Object.keys(state.candidates)) { score[k] = 0; n[k] = 0; }
+  for (const t of done) {
+    n[t.one]++; n[t.two]++;
+    if (t.choice === "1") score[t.one] += 1; else if (t.choice === "2") score[t.two] += 1;
+    else { score[t.one] += .5; score[t.two] += .5; }
+  }
+  const order = Object.keys(score).sort((a, b) => (score[b] / (n[b] || 1)) - (score[a] / (n[a] || 1)));
+  let html = `<b>${esc(state.title)}</b><p class="dim">完成 ${done.length} / ${state.trials.length} 题。胜率 = 赢的次数（差不多算半次）÷ 出现次数。</p>`;
+  html += "<table><tr><th>版本</th><th>胜率</th><th>得分 / 出现</th></tr>";
+  for (const k of order) html += `<tr><td>${esc(state.candidates[k])}</td><td>${n[k] ? Math.round(100 * score[k] / n[k]) + "%" : "-"}</td><td>${score[k]} / ${n[k]}</td></tr>`;
+  html += "</table>";
+  // 两两对比
+  html += "<p class='dim' style='margin-top:12px'>两两对比（赢-平-输）：</p><table>";
+  const keys = Object.keys(state.candidates);
+  for (let a = 0; a < keys.length; a++) for (let b = a + 1; b < keys.length; b++) {
+    let w = 0, tie = 0, l = 0;
+    for (const t of done) {
+      if (!((t.one === keys[a] && t.two === keys[b]) || (t.one === keys[b] && t.two === keys[a]))) continue;
+      const win = t.choice === "tie" ? null : (t.choice === "1" ? t.one : t.two);
+      if (win === null) tie++; else if (win === keys[a]) w++; else l++;
+    }
+    if (w + tie + l) html += `<tr><td>${esc(state.candidates[keys[a]])} 对 ${esc(state.candidates[keys[b]])}</td><td>${w}-${tie}-${l}</td></tr>`;
+  }
+  html += "</table>";
+  $("summary").innerHTML = html;
+  $("export").value = exportText(done, score, n, order);
+  if (!state.local) localStorage.removeItem(STORE);
+}
+
+function exportText(done, score, n, order) {
+  const L = [];
+  L.push("零锐化相机 盲测结果");
+  L.push("测试集：" + state.title + "（" + state.setId + "）");
+  L.push("开始：" + state.started + "  结束：" + new Date().toISOString());
+  L.push("设备：" + navigator.userAgent);
+  L.push("完成：" + done.length + " / " + state.trials.length);
+  L.push("");
+  L.push("胜率（差不多算半次）：");
+  for (const k of order) L.push(`  ${state.candidates[k]}：${score[k]} / ${n[k]}` + (n[k] ? `（${Math.round(100 * score[k] / n[k])}%）` : ""));
+  L.push("");
+  L.push("每一题（场景 | ① | ② | 选择）：");
+  for (const t of done) {
+    const c = t.choice === "1" ? "①更好" : t.choice === "2" ? "②更好" : "差不多";
+    L.push(`  ${state.scenes[t.scene] || t.scene} | ${state.candidates[t.one]} | ${state.candidates[t.two]} | ${c}`);
+  }
+  return L.join("\n");
+}
+function esc(s) { return String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
+
+// 事件
+$("setSelect").onchange = showNote;
+$("startBtn").onclick = () => startSet($("setSelect").value).catch(e => alert("读取测试集失败：" + e));
+$("localFiles").onchange = e => startLocal([...e.target.files]);
+$("show1").onclick = () => setShow(1);
+$("show2").onclick = () => setShow(2);
+$("img").onclick = () => setShow(showing === 1 ? 2 : 1);
+$("pick1").onclick = () => choose("1");
+$("pick2").onclick = () => choose("2");
+$("pickTie").onclick = () => choose("tie");
+$("undo").onclick = e => { e.preventDefault(); if (state.i > 0) { state.i--; state.trials[state.i].choice = null; save(); renderTrial(); } };
+$("quitBtn").onclick = () => { if (confirm("结束测试，看已经做完的结果？")) finish(); };
+$("copyBtn").onclick = async () => {
+  try { await navigator.clipboard.writeText($("export").value); $("copyBtn").textContent = "已复制"; }
+  catch (e) { $("export").select(); document.execCommand("copy"); $("copyBtn").textContent = "已复制"; }
+};
+$("saveBtn").onclick = () => {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([$("export").value], { type: "text/plain;charset=utf-8" }));
+  a.download = "盲测结果-" + new Date().toISOString().slice(0, 16).replace(/[:T]/g, "-") + ".txt";
+  a.click();
+};
+$("againBtn").onclick = () => { state = null; show("start"); };
+$("resumeBtn").onclick = () => { state = JSON.parse(localStorage.getItem(STORE)); show("trial"); renderTrial(); };
+$("discardBtn").onclick = () => { localStorage.removeItem(STORE); $("resumeCard").classList.add("hidden"); };
+
+// 没做完的测试可以继续
+try {
+  const s = JSON.parse(localStorage.getItem(STORE) || "null");
+  if (s && s.i < s.trials.length) {
+    $("resumeInfo").textContent = `${s.title}，做到第 ${s.i} / ${s.trials.length} 题`;
+    $("resumeCard").classList.remove("hidden");
+  }
+} catch (e) {}
+loadSets();
+</script>
+</body>
+</html>

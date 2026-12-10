@@ -276,6 +276,15 @@ BabelColor 公布的 ColorChecker 光谱 × 标准光源 × iPhone XS 的 ColorM
 基准怎么更新：只有**有依据、并经过你盲测**的有意改变才更新。CI 日志里 `METRICS-BEGIN` 到 `METRICS-END` 之间就是这次的
 metrics.json，存成 `Tools/imaging-tests/baseline.json` 和改动一起提交。
 
+### 盲测（最后由你决定用不用）
+
+`docs/blindtest/` 是一个手机网页：同一个场景的两张图（新版 / 旧版 / 系统相机）随机配对、随机先后，点按在同一个位置来回切换，
+选“① 更好 / 差不多 / ② 更好”。做完之前不显示版本名；最后给出胜率和每一题的文字结果（复制或存成 .txt 发给我）。
+测试集由 `Tools/blindtest/make_set.py` 生成：只缩小尺寸，保留原来的色彩描述文件，不做任何调色。
+打开方法见 [docs/shooting-list.md](docs/shooting-list.md) 最后一节（需要你在 GitHub 设置里开一次 Pages）。
+也可以不开 Pages：网页里“用手机里的照片测试”可以直接选本机照片。
+
+
 ---
 
 ## 二、诚实说明：做不到或和需求不同的地方
@@ -343,6 +352,9 @@ Tools/imaging-tests/analyze.py                成像测试报告（色卡、白�
 Tools/imaging-tests/metrics.py                客观指标（ΔE、等色相渐变、肤色、断层、噪声形状、颗粒、死白死黑）
 Tools/imaging-tests/compare.py                和基准比较，退步就让 CI 失败
 Tools/imaging-tests/colorlib.py               色彩公式（CIELAB、Oklab、CIEDE2000）
+Tools/blindtest/make_set.py                   生成盲测图组（缩小、随机文件名，不调色）
+docs/blindtest/index.html                     盲测网页
+docs/shooting-list.md                         对比拍摄清单
 compare-set/                                  你拍的对比集（系统相机 vs 本 App，见 docs/shooting-list.md）
 ```
 

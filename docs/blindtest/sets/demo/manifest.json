@@ -1,0 +1,46 @@
+{
+ "title": "功能演示（不是真实比较）",
+ "note": "同一张测试图的原样和整体调亮 0.2 档，只用来试一下网页怎么用。等你传了对比拍摄集，我会做真正的测试集。",
+ "candidates": {
+  "A": {
+   "label": "原样"
+  },
+  "B": {
+   "label": "调亮 0.2 档"
+  }
+ },
+ "scenes": [
+  {
+   "id": "glow_window",
+   "name": "窗户",
+   "images": {
+    "A": "cf8b89e5db65.jpg",
+    "B": "1408ce68759b.jpg"
+   }
+  },
+  {
+   "id": "room_lit",
+   "name": "室内",
+   "images": {
+    "A": "3e49b5754165.jpg",
+    "B": "c3ad70e0b656.jpg"
+   }
+  },
+  {
+   "id": "sky_gradient",
+   "name": "天空渐变",
+   "images": {
+    "A": "a4fe61cb8434.jpg",
+    "B": "262be3992b5d.jpg"
+   }
+  },
+  {
+   "id": "snow_sunny",
+   "name": "雪地",
+   "images": {
+    "A": "23558d7eeff8.jpg",
+    "B": "b4f6ee36b57a.jpg"
+   }
+  }
+ ]
+}
