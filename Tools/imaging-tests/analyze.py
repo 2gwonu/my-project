@@ -368,6 +368,27 @@ if reals:
             flag('问题', f"{o['scene']}：最亮处绿色比红、蓝低 {100 * (min(top[0], top[2]) - top[1]) / max(top):.0f}%（过曝发粉）")
         if top and max(top) < 0.93:
             flag('问题', f"{o['scene']}：传感器到顶处解码后只有 {max(top):.2f}（不到 1.0，App 会以为没过曝）")
+    # 每张成片：有没有大块纯黑（渲染失败）、纯白（≥250）的面积和原片比
+    P('\n| 文件 | 风格 | 纯黑块占比 | 纯白占比 | 平均亮度 |')
+    P('|---|---|---|---|---|')
+    white_of = {}
+    for o in reals:
+        a = np.asarray(Image.open(os.path.join(OUT, o['file'])).convert('RGB')).astype(np.int32)
+        hh, ww = a.shape[0] // 16 * 16, a.shape[1] // 16 * 16
+        blk = a[:hh, :ww].reshape(hh // 16, 16, ww // 16, 16, 3).max(axis=(1, 3, 4))
+        black = float((blk == 0).mean())
+        white = float((a.min(-1) >= 250).mean())
+        white_of[(o['scene'], '原片' if o['styleID'].endswith('original') else o['style'])] = white
+        P(f"| {o['scene']} | {o['style']} | {100 * black:.1f}% | {100 * white:.1f}% | {a.mean():.0f} |")
+        if black > 0.005:
+            flag('问题', f"{o['scene']} {o['style']}：出图有 {100 * black:.1f}% 是纯黑块（渲染失败）")
+    for o in reals:
+        if o['styleID'].endswith('original'):
+            continue
+        base = white_of.get((o['scene'], '原片'))
+        w = white_of[(o['scene'], o['style'])]
+        if base is not None and w - base > 0.08:
+            flag('问题', f"{o['scene']} {o['style']}：纯白面积 {100 * w:.0f}%，原片只有 {100 * base:.0f}%（高光丢层次）")
     P('')
 
 # ------------------------------------------------------------ 拼图
@@ -401,7 +422,7 @@ scs = [s for s in ['chart_D65', 'chart_D65_iso800', 'chart_D65_iso3200', 'chart_
                    'black_fabric', 'snow', 'snow_sunny', 'night', 'ramp'] if out_for(s)]
 sheet([out_for(s)['file'] for s in scs], scs, 'sheet_scenes_original.jpg')
 if reals:
-    sheet([o['file'] for o in reals], [o['scene'] + ' ' + o['style'] for o in reals], 'sheet_real.jpg', cols=2, w=640)
+    sheet([o['file'] for o in reals], [o['scene'] + ' ' + o['style'] for o in reals], 'sheet_real.jpg', cols=3, w=520)
 for scene in ['glow_night', 'glow_window']:
     files, labels = [], []
     for sn in ['原片', 'Portra 400', 'Portra 800', 'Ektar 100', 'Pro 400H', 'Superia 400', 'Velvia 50', 'Kodachrome 64', 'Tri-X 400']:

@@ -118,6 +118,7 @@ struct PipelineOutput {
 /// 每个实例内部的 CIFilter 都被复用，不会每帧重新创建；每个线程/队列各用一个实例。
 final class ImagePipeline {
     private let blurMask = CIFilter.gaussianBlur()
+    private let preBlur = CIFilter.gaussianBlur()
     private let blur1 = CIFilter.gaussianBlur()
     private let blur2 = CIFilter.gaussianBlur()
     private let blur3 = CIFilter.gaussianBlur()
@@ -269,29 +270,61 @@ final class ImagePipeline {
     static let halationMax = SIMD3<Float>(0.14, 0.035, 0)
 
     /// 原理见 zsFilmScatter。所有半径按画面长边的比例，所以取景框和成片（分辨率不同）效果一致
+    /// 散射计算用的缩小图长边（像素）。柔光、光晕都是很柔的大范围光（最小一级也有长边 0.3%），
+    /// 在约 1024 像素的小图上算和在原图上算看不出区别；1200 万像素原图上直接做 8% 的大模糊，
+    /// Core Image 会把几级模糊和合成拼成一个很大的 GPU 程序，实测在模拟器里编译失败（出图大块变黑），也慢得多。
+    static let opticsWorkLong: CGFloat = 1024
+
     private func applyFilmOptics(_ img: CIImage, kernels k: ZSKernels, clipLevel: Float,
                                  bloom: Float, halation: Float, extent: CGRect) -> CIImage {
         let clip = max(clipLevel, 1e-4)
-        let L = Float(max(extent.width, extent.height))
+        let longSide = max(extent.width, extent.height)
+        guard longSide >= 2 else { return img }
+        // 缩小：先按缩小倍数做一点模糊（防止细小的亮点在缩小时漏掉或闪烁，能量守恒），再线性采样。
+        let s = min(1, Self.opticsWorkLong / longSide)
+        let toSmall = CGAffineTransform(translationX: -extent.minX, y: -extent.minY).concatenating(CGAffineTransform(scaleX: s, y: s))
+        let toFull = toSmall.inverted()
+        let smallExtent = CGRect(x: 0, y: 0, width: extent.width * s, height: extent.height * s)
+        let L = Float(max(smallExtent.width, smallExtent.height))
+        func shrink(_ im: CIImage) -> CIImage {
+            guard s < 0.999 else { return im.transformed(by: toSmall) }
+            preBlur.inputImage = im.clampedToExtent()
+            preBlur.radius = Float(0.5 / s)
+            let blurred = preBlur.outputImage ?? im.clampedToExtent()
+            return blurred.transformed(by: toSmall).cropped(to: smallExtent)
+        }
+        func grow(_ im: CIImage) -> CIImage {
+            // 小图算完先落成中间结果，原图的合成只读它（GPU 程序不会拼得过大）；放大用线性插值
+            im.cropped(to: smallExtent).insertingIntermediate()
+                .clampedToExtent().transformed(by: toFull).cropped(to: extent)
+        }
+
+        // 1. 过曝程度（原图上判断，小灯泡也算得到）→ 缩小 → 模糊成“周围过曝面积比例”
         guard let mask = k.clipMask.apply(extent: extent, arguments: [img, clip]) else { return img }
-        blurMask.inputImage = mask.clampedToExtent()
+        blurMask.inputImage = shrink(mask).clampedToExtent()
         blurMask.radius = 0.012 * L
-        guard let frac = blurMask.outputImage?.cropped(to: extent),
-              let source = k.scatterSource.apply(extent: extent, arguments: [img, frac, clip]) else { return img }
-        let clamped = source.clampedToExtent()
+        guard let fracSmall = blurMask.outputImage?.cropped(to: smallExtent) else { return img }
+        let frac = grow(fracSmall)
+        // 2. 散射源（原图上按过曝程度补回能量）→ 缩小 → 四级模糊
+        guard let source = k.scatterSource.apply(extent: extent, arguments: [img, frac, clip]) else { return img }
+        let clamped = shrink(source).clampedToExtent()
         let blurs = [blur1, blur2, blur3, blur4]
         let radii: [Float] = [0.003, 0.010, 0.030, 0.080]
         var b: [CIImage] = []
         for (f, r) in zip(blurs, radii) {
             f.inputImage = clamped
             f.radius = r * L
-            guard let o = f.outputImage?.cropped(to: extent) else { return img }
+            guard let o = f.outputImage?.cropped(to: smallExtent) else { return img }
             b.append(o)
         }
+        // 3. 小图上按权重合成柔光层和光晕层，放大回原尺寸
+        guard let blSmall = k.mix3.apply(extent: smallExtent, arguments: [b[1], b[2], b[3], CIVector(x: 0.40, y: 0.35, z: 0.25)]),
+              let hSmall = k.mix3.apply(extent: smallExtent, arguments: [b[0], b[1], b[2], CIVector(x: 0.25, y: 0.45, z: 0.30)])
+        else { return img }
         let h = Self.halationMax * min(max(halation, 0), 1)
         return k.filmScatter.apply(
             extent: extent,
-            arguments: [img, frac, b[0], b[1], b[2], b[3], clip,
+            arguments: [img, frac, grow(blSmall), grow(hSmall), clip,
                         Self.bloomMax * min(max(bloom, 0), 1),
                         CIVector(x: CGFloat(h.x), y: CGFloat(h.y), z: CGFloat(h.z))]
         ) ?? img

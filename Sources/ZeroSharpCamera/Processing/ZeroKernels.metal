@@ -244,16 +244,20 @@ float4 zsScatterSource(sample_t s, sample_t frac, float clipLevel) {
 // · 光晕：穿过乳剂的光被片基背面反射回来，从背后再曝光最底层的感红层（少量到感绿层），范围更小（0.3%–3%）。
 //   只在“周围比自己亮”的地方加（真实胶片里亮处那一层本来就曝光满了），所以亮处中心不会变粉、不会整体偏红；
 //   分通道：红多、绿少、蓝没有，自然是红橙色，而且蓝色的光源几乎没有红晕（和真实胶片一样）。
-float4 zsFilmScatter(sample_t base, sample_t frac, sample_t b1, sample_t b2, sample_t b3, sample_t b4,
+float4 zsFilmScatter(sample_t base, sample_t frac, sample_t bl, sample_t h,
                      float clipLevel, float bloom, float3 halation) {
     float3 rgb = base.rgb;
     float boost = zs::scatterBoost(max(rgb, float3(0.0f)), frac.r, clipLevel);
     float3 S = max(rgb, float3(0.0f)) * boost;
-    float3 bl = 0.40f * b2.rgb + 0.35f * b3.rgb + 0.25f * b4.rgb;
-    float3 h  = 0.25f * b1.rgb + 0.45f * b2.rgb + 0.30f * b3.rgb;
-    float3 o = rgb * (1.0f - bloom) + bl * (bloom / boost);
-    o += halation * max(h - S, float3(0.0f)) / boost;
+    float3 o = rgb * (1.0f - bloom) + bl.rgb * (bloom / boost);
+    o += halation * max(h.rgb - S, float3(0.0f)) / boost;
     return float4(max(o, float3(0.0f)), base.a);
+}
+
+// 几级模糊按权重相加（柔光：1%、3%、8% 三级 = 0.40 / 0.35 / 0.25；光晕：0.3%、1%、3% = 0.25 / 0.45 / 0.30）。
+// 在缩小的图上做，再放大回原尺寸（这些都是很柔的大范围光，缩小不损失细节）。
+float4 zsMix3(sample_t a, sample_t b, sample_t c, float3 w) {
+    return float4(w.x * a.rgb + w.y * b.rgb + w.z * c.rgb, 1.0f);
 }
 
 // 全局色调：亮度走 log 空间 S 曲线，色度按比例保持（色相不变），

@@ -8,6 +8,7 @@ struct ZSKernels {
     let clipMask: CIColorKernel
     let scatterSource: CIColorKernel
     let filmScatter: CIColorKernel
+    let mix3: CIColorKernel
     let tone: CIColorKernel
     let logEncode: CIColorKernel
     let clipFade: CIColorKernel
@@ -42,6 +43,7 @@ enum KernelLibrary {
                 clipMask: try CIColorKernel(functionName: "zsClipMask", fromMetalLibraryData: data),
                 scatterSource: try CIColorKernel(functionName: "zsScatterSource", fromMetalLibraryData: data),
                 filmScatter: try CIColorKernel(functionName: "zsFilmScatter", fromMetalLibraryData: data),
+                mix3: try CIColorKernel(functionName: "zsMix3", fromMetalLibraryData: data),
                 tone: try CIColorKernel(functionName: "zsTone", fromMetalLibraryData: data),
                 logEncode: try CIColorKernel(functionName: "zsLogEncode", fromMetalLibraryData: data),
                 clipFade: try CIColorKernel(functionName: "zsClipFade", fromMetalLibraryData: data),

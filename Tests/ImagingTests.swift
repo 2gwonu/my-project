@@ -150,6 +150,16 @@ final class ImagingTests: XCTestCase {
                             "monochrome": style.isMonochrome, "decodedStats": stats,
                             "wbGains": [res.wbGains.x, res.wbGains.y, res.wbGains.z]])
             }
+            // 对照：Portra 400 关掉柔光和光晕（分清高光变化是光学效果还是胶片曲线造成的）
+            if let portra = realStyles.first(where: { $0.name == "Portra 400" }) {
+                let res = try developer.develop(dng: dng, look: look(portra, store: store, grain: false, optics: 0), biasEV: 0, crop: 1,
+                                                settings: settings, encode: false)
+                let outName = "\(name)__Portra_400_nooptics.png"
+                try writePNG(res.image, to: outDir.appendingPathComponent(outName))
+                log.append(["scene": name, "style": "Portra 400 无柔光光晕", "styleID": portra.id + ".nooptics", "file": outName,
+                            "monochrome": false, "decodedStats": stats,
+                            "wbGains": [res.wbGains.x, res.wbGains.y, res.wbGains.z]])
+            }
         }
 
         // 带颗粒的一组（看颗粒是否正常、有没有色块）
