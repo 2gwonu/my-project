@@ -47,12 +47,6 @@ enum FilmStyleDefaults {
 
     // 负片：光晕略强、柔光中等；反转片：光晕弱、柔光弱（画面清透）、颗粒细；黑白：颗粒明显、光晕很弱（黑白胶片有防光晕层）、柔光中等
     static let presets: [Preset] = [
-        // ---------- 数码直出（不是胶片：没有颗粒、没有光晕）----------
-        // “Early iPhone.cube”按 iPhone 7 / 6s / 6s Plus / SE 机内直出拍 ColorChecker 的实测数据拟合（见 README）：
-        // 单帧、无 HDR 的观感——中间调反差高、黑位沉、高光早到白、饱和度约 +16%、轻微偏暖。
-        Preset(match: ["early iphone"], nickname: "老 iPhone 质感", category: .digital,
-               values: make(strength: 1.0, grain: 0, grainSize: 1.0, halation: 0, vignette: 0.06, skin: 0, neutral: 0)),
-
         // ---------- 彩色负片 ----------
         Preset(match: ["portra 160"], nickname: "柔和人像", category: .negative,
                values: make(strength: 0.85, grain: 0.22, grainSize: 0.90, halation: 0.30, bloom: 0.30, vignette: 0.10)),

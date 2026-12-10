@@ -153,7 +153,7 @@ struct NativeFilm: Hashable {
     /// 每款胶片的宽容度（高光还能保留几档）和高光去饱和程度。
     /// 依据是各类胶片公认的特性：彩色负片过曝宽容度大（3–5 档），反转片小（约 1.5–2.5 档），
     /// 黑白负片介于两者之间。具体数值是按这些特性估的，不是实测胶片得来的。
-    /// 数码直出（老 iPhone）本来就是模仿数码相机的直出，不用胶片肩部；导入的 LUT 不知道是什么，保持原样。
+    /// 导入的 LUT 不知道是什么，保持原样（不用胶片肩部）。
     static func preset(forFileName name: String, category: StyleCategory) -> NativeFilm? {
         let n = " " + FilmStyleDefaults.normalize(name) + " "
         func has(_ k: String) -> Bool { n.contains(" " + k + " ") }
