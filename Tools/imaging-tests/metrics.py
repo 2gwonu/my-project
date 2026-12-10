@@ -259,10 +259,11 @@ for o in outs:
     put(f'clip_pct[{name}]', hi, f'到顶像素 %·{name}', 0.30, gate=not ref)
     put(f'crush_pct[{name}]', lo, f'到底像素 %·{name}', 0.30, gate=not ref)
 
-decoded = None
-dp = os.path.join(OUT, 'decoded_hue_ramps.json')
-if os.path.exists(dp):
-    decoded = json.load(open(dp))                         # 苹果解码器的原始输出（诊断用，不算指标）
+decoded = {}
+for suf in ['', '_m1', '_m2']:                             # 苹果解码器的原始输出（诊断用，不算指标）：解码少曝 0 / 1 / 2 档
+    dp = os.path.join(OUT, f'decoded_hue_ramps{suf}.json')
+    if os.path.exists(dp):
+        decoded['ev' + (suf.replace('_m', '-') or '0')] = json.load(open(dp))
 json.dump(dict(metrics=metrics, details=dict(hue_ramps=hue_detail, skin=skin, grain=grain, clip=clip,
                                              decoded_hue_ramps=decoded)),
           open(os.path.join(OUT, 'metrics.json'), 'w'), ensure_ascii=False, indent=1, sort_keys=True)

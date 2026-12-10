@@ -115,6 +115,9 @@ final class ImagingTests: XCTestCase {
                                  identifierHint: "com.adobe.raw-image") {
             RAWDeveloper.configure(raw, settings: settings)
             raw.scaleFactor = 0.5
+            // 解码时少曝 0 / 1 / 2 档各取一份：看解码器的“每通道截在 1.0”是不是在少曝以后就没有了
+            for ev in [0, -1, -2] {
+            raw.exposure = Float(ev)
             if let img = raw.outputImage {
                 let ext = img.extent.integral
                 let w = Int(ext.width), h = Int(ext.height)
@@ -143,7 +146,9 @@ final class ImagingTests: XCTestCase {
                     dump[rname] = pts
                 }
                 let data = try JSONSerialization.data(withJSONObject: dump, options: [.sortedKeys])
-                try data.write(to: outDir.appendingPathComponent("decoded_hue_ramps.json"))
+                let suffix = ev == 0 ? "" : "_m\(-ev)"
+                try data.write(to: outDir.appendingPathComponent("decoded_hue_ramps\(suffix).json"))
+            }
             }
         }
 
@@ -193,16 +198,16 @@ final class ImagingTests: XCTestCase {
                             "monochrome": style.isMonochrome, "decodedStats": stats,
                             "wbGains": [res.wbGains.x, res.wbGains.y, res.wbGains.z]])
             }
-            // 对照：Portra 400 用以前的高光判断（白平衡后最大通道、离到顶 1 档开始变白），和现在的默认比
+            // 对照：Portra 400 按传感器通道判断“快到顶”（默认关，见 ImagePipeline.useSensorHeadroom）
             if let portra = realStyles.first(where: { $0.name == "Portra 400" }) {
                 ImagePipeline.clipFadeStart = 0.5
-                ImagePipeline.useSensorHeadroom = false
-                defer { ImagePipeline.clipFadeStart = 0.5; ImagePipeline.useSensorHeadroom = true }
+                ImagePipeline.useSensorHeadroom = true
+                defer { ImagePipeline.clipFadeStart = 0.5; ImagePipeline.useSensorHeadroom = false }
                 let res = try developer.develop(dng: dng, look: look(portra, store: store, grain: false), biasEV: 0, crop: 1,
                                                 settings: settings, scale: 0.5, encode: false)
-                let outName = "\(name)__Portra_400_oldhighlight.png"
+                let outName = "\(name)__Portra_400_sensor.png"
                 try writePNG(res.image, to: outDir.appendingPathComponent(outName))
-                log.append(["scene": name, "style": "Portra 400 以前的高光判断（对照）", "styleID": portra.id + ".oldhighlight",
+                log.append(["scene": name, "style": "Portra 400 按传感器判断（对照）", "styleID": portra.id + ".sensor",
                             "file": outName, "monochrome": false, "decodedStats": stats,
                             "wbGains": [res.wbGains.x, res.wbGains.y, res.wbGains.z]])
             }
