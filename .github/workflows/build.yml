@@ -146,7 +146,7 @@ jobs:
           code=$?
           set -e
           cat "$RUNNER_TEMP/zs-out/compare.md" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
-          echo "=====COMPARE-BEGIN====="; cat "$RUNNER_TEMP/zs-out/compare.md" 2>/dev/null || true; echo "=====COMPARE-END====="
+          echo "=====COMPARE-BEGIN====="; cat "$RUNNER_TEMP/zs-out/compare.md" 2>/dev/null || true; echo; echo "=====COMPARE-END====="
           echo "regressed=$code" >> "$GITHUB_OUTPUT"
 
       - name: 成像测试：上传报告和全部成片

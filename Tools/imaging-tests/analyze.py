@@ -423,6 +423,16 @@ scs = [s for s in ['chart_D65', 'chart_D65_iso800', 'chart_D65_iso3200', 'chart_
 sheet([out_for(s)['file'] for s in scs], scs, 'sheet_scenes_original.jpg')
 if reals:
     sheet([o['file'] for o in reals], [o['scene'] + ' ' + o['style'] for o in reals], 'sheet_real.jpg', cols=3, w=520)
+    # 局部放大（房子、红车和下半片天空），看颜色细节：按相对位置裁切，原尺寸和半尺寸的成片裁到同一块
+    crops = []
+    for o in reals:
+        im = Image.open(os.path.join(OUT, o['file'])).convert('RGB')
+        W, H = im.size
+        c = im.crop((int(0.30 * W), int(0.20 * H), int(1.00 * W), int(0.66 * H)))
+        name = 'crop_' + o['file']
+        c.save(os.path.join(OUT, name))
+        crops.append(name)
+    sheet(crops, [o['style'] for o in reals], 'sheet_real_detail.jpg', cols=3, w=520)
 for scene in ['glow_night', 'glow_window']:
     files, labels = [], []
     for sn in ['原片', 'Portra 400', 'Portra 800', 'Ektar 100', 'Pro 400H', 'Superia 400', 'Velvia 50', 'Kodachrome 64', 'Tri-X 400']:

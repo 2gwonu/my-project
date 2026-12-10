@@ -164,6 +164,12 @@ inline float scatterBoost(float3 rgb, float frac, float clipLevel) {
 // 肤色、橙、黄、绿、青、浅色（比值 ≥ 0.7）照常走向白；深红、深蓝、品红（比值 0.08–0.3）保持本色——
 // 把它们拉到“最大通道那么亮的白”会在最后一档里突然提亮 2–2.5 档（红花、蓝灯变白块，黑白片里尤其明显），
 // 真实胶片里这类颜色只有在其他感光层也曝光满时才变白。
+// 传感器通道里离到顶最近的那一路（0…1 = 到顶）。a0/a1/a2 = 场景线性 P3 → 传感器通道矩阵的三行；
+// 单位矩阵时就是以前的“白平衡后的最大通道”。见 SensorHeadroom.swift。
+inline float sensorMax(float3 rgb, float3 a0, float3 a1, float3 a2) {
+    return max(dot(a0, rgb), max(dot(a1, rgb), dot(a2, rgb)));
+}
+
 inline float whitePathWeight(float3 rgb) {
     float m = max(rgb.r, max(rgb.g, rgb.b));
     if (m <= 1e-9f) return 1.0f;
@@ -285,9 +291,10 @@ float4 zsTone(sample_t s, float c, float S, float G, float capKnee,
 // - clipLevel：传感器白点（场景单位）。任一通道接近它时颜色已不可信（另外两个通道还在涨，会出现
 //   天空发青、肤色发黄这类假色），这里在最后 1 档内平滑地往中性（最大通道）靠；变白由 zsClipFade 在输出端完成。
 //   深红、深蓝这类“亮度远低于最大通道”的颜色不这样做（见 zs::whitePathWeight），保持本色。
-float4 zsLogEncode(sample_t s, float lo, float span, float contrastK, float saturation, float clipLevel, float fadeStart) {
+float4 zsLogEncode(sample_t s, float lo, float span, float contrastK, float saturation, float clipLevel, float fadeStart,
+                   float3 a0, float3 a1, float3 a2) {
     float3 rgb = max(s.rgb, float3(0.0f));
-    float m = max(rgb.r, max(rgb.g, rgb.b));
+    float m = zs::sensorMax(rgb, a0, a1, a2);
     float w = smoothstep(fadeStart * clipLevel, clipLevel, m) * zs::whitePathWeight(rgb);
 
     float Y = dot(rgb, zs::lumaP3());
@@ -314,9 +321,9 @@ float4 zsLogEncode(sample_t s, float lo, float span, float contrastK, float satu
 
 // 原生版 LUT 之后：传感器快到顶的地方（同 zsLogEncode 的权重）在近似感知均匀的 γ2.2 空间里平滑淡到白，
 // 这样到顶处是干净的白，过渡约 1 档，不会出现一圈灰色平台或突然跳白。
-float4 zsClipFade(sample_t o, sample_t scene, float clipLevel, float fadeStart) {
+float4 zsClipFade(sample_t o, sample_t scene, float clipLevel, float fadeStart, float3 a0, float3 a1, float3 a2) {
     float3 rgb = max(scene.rgb, float3(0.0f));
-    float m = max(rgb.r, max(rgb.g, rgb.b));
+    float m = zs::sensorMax(rgb, a0, a1, a2);
     float w = smoothstep(fadeStart * clipLevel, clipLevel, m) * zs::whitePathWeight(rgb);
     if (w <= 0.0f) return o;
     float3 g = pow(max(o.rgb, float3(0.0f)), float3(1.0f / 2.2f));

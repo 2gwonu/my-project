@@ -1,4 +1,5 @@
 import CoreImage
+import simd
 import CoreImage.CIFilterBuiltins
 import Foundation
 
@@ -40,6 +41,8 @@ struct FrameParameters {
     var chromaNRSigma: Float = 0
     /// 暗光颜色淡出强度（0…1，按 ISO 定，取景框和成片一样，见 LowLight）
     var darkChromaFade: Float = 0
+    /// 场景线性 P3 → 传感器通道（到顶 = 1）的矩阵；只有 RAW 成片有（见 SensorHeadroom）。nil = 按白平衡后的最大通道判断
+    var sensorMatrix: simd_float3x3? = nil
 }
 
 /// 高 ISO 的暗光处理（“暗处保持暗、没有彩色斑点”，像老 iPhone 那样）。
@@ -175,7 +178,8 @@ final class ImagePipeline {
             // 3+4. 原生版：影调曲线和胶片颜色都在 LUT 里，直接吃场景线性数据（不经过 zsTone）
             img = applyNativeLUT(img, lut: lut, logDomain: logDomain, kernels: k, extent: extent,
                                  contrastK: 1 + 0.35 * look.contrast, saturation: sat,
-                                 clipLevel: frame.whiteLevel * gain)
+                                 clipLevel: frame.whiteLevel * gain,
+                                 sensor: Self.useSensorHeadroom ? frame.sensorMatrix : nil)
         } else {
             // 3. 全局色调
             img = k.tone.apply(
@@ -340,6 +344,8 @@ final class ImagePipeline {
     /// 原生胶片算法里“快到顶时往白色走”从哪里开始（占传感器到顶值的比例；0.5 = 离到顶 1 档开始）。
     /// 现在的默认值没有改；成像测试会临时改成别的值出对照图，给你看了以后由你决定。
     static var clipFadeStart: Float = 0.5
+    /// “快到顶”是否按传感器通道判断（SensorHeadroom）。现在默认关（= 以前的效果）；成像测试临时打开出对照图，你看过再定。
+    static var useSensorHeadroom = false
 
     /// 长边超过这个像素数的图，光学效果的缩小图逐步实际渲染（见 applyFilmOptics）
     static let opticsExplicitAbove: CGFloat = 2048
@@ -395,11 +401,16 @@ final class ImagePipeline {
     }
 
     private func applyNativeLUT(_ img: CIImage, lut: BakedLUT, logDomain: SIMD2<Float>, kernels k: ZSKernels,
-                                extent: CGRect, contrastK: Float, saturation: Float, clipLevel: Float) -> CIImage {
+                                extent: CGRect, contrastK: Float, saturation: Float, clipLevel: Float,
+                                sensor: simd_float3x3?) -> CIImage {
         let clip = max(clipLevel, 1e-4)
+        // 矩阵按行传给内核（内核里逐行点乘）；没有矩阵 = 单位矩阵 = 以前的判断
+        let m = sensor ?? matrix_identity_float3x3
+        let rows = (0..<3).map { i in CIVector(x: CGFloat(m.columns.0[i]), y: CGFloat(m.columns.1[i]), z: CGFloat(m.columns.2[i])) }
         guard let encoded = k.logEncode.apply(
             extent: extent,
-            arguments: [img, logDomain.x, logDomain.y - logDomain.x, contrastK, saturation, clip, Self.clipFadeStart]
+            arguments: [img, logDomain.x, logDomain.y - logDomain.x, contrastK, saturation, clip, Self.clipFadeStart,
+                        rows[0], rows[1], rows[2]]
         ) else { return img }
         if cubeKey != lut.key {
             cube.cubeDimension = Float(lut.dimension)
@@ -409,7 +420,8 @@ final class ImagePipeline {
         cube.inputImage = encoded
         guard let out = cube.outputImage,
               let linear = out.matchedToWorkingSpace(from: ColorSpaces.sRGB) else { return img }
-        let faded = k.clipFade.apply(extent: extent, arguments: [linear.cropped(to: extent), img, clip, Self.clipFadeStart]) ?? linear
+        let faded = k.clipFade.apply(extent: extent, arguments: [linear.cropped(to: extent), img, clip, Self.clipFadeStart,
+                                                                 rows[0], rows[1], rows[2]]) ?? linear
         return faded.cropped(to: extent)
     }
 
