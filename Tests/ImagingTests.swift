@@ -86,6 +86,19 @@ final class ImagingTests: XCTestCase {
                             "wbGains": [res.wbGains.x, res.wbGains.y, res.wbGains.z],
                             "wbNeutral": res.wbNeutral.map { [$0.x, $0.y] } ?? []])
             }
+            // 对照：色卡用改之前的高光处理（解码不少曝、不按传感器封顶）再冲一张，metrics.py 逐块比较色差
+            if name.hasPrefix("chart_") && !name.contains("iso"), let original = styles.first(where: { $0.id == FilmStyle.original.id }) {
+                let oldHeadroom = RAWDeveloper.headroomEV, oldSensor = ImagePipeline.useSensorHeadroom
+                RAWDeveloper.headroomEV = 0
+                ImagePipeline.useSensorHeadroom = false
+                defer { RAWDeveloper.headroomEV = oldHeadroom; ImagePipeline.useSensorHeadroom = oldSensor }
+                let res = try developer.develop(dng: dng, look: look(original, store: store, grain: false), biasEV: 0, crop: 1,
+                                                settings: settings, encode: false)
+                let outName = "\(name)__original_old.png"
+                try writePNG(res.image, to: outDir.appendingPathComponent(outName))
+                log.append(["scene": name, "style": "原片 改之前（对照）", "styleID": FilmStyle.original.id + ".old",
+                            "file": outName, "monochrome": false])
+            }
             // 柔光 / 光晕：同一场景再出一张“关掉”的（做前后对比），原片再出一张“开到 35%”的演示
             if glowScenes.contains(name) {
                 for style in styles {

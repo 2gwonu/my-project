@@ -61,24 +61,36 @@ def region(img, rect):
     return img[y0:y1, x0:x1]
 
 
-styles = sorted({o['style'] for o in outs if o['scene'] == 'chart_D65' and not is_orig(o)})
+styles = sorted({o['style'] for o in outs if o['scene'] == 'chart_D65' and not is_orig(o) and not o['styleID'].endswith('.old')})
 mono = {o['style'] for o in outs if o.get('monochrome')}
 
 # ------------------------------------------------ 1. 色卡色差 + 2. 灰轴（原片）
-for scene, tag in [('chart_D65', 'D65'), ('chart_A', 'A'), ('chart_K3500', 'K3500')]:
-    o = out_for(scene, original=True)
-    if not o:
-        continue
+def chart_de(scene, o):
     img = lin(load8(o['file']) / 255)
-    des, dab = [], []
+    des, dab, per = [], [], {}
     for r in truth[scene]['regions']:
         m = region(img, r['rect']).reshape(-1, 3).mean(0)
         ref = np.array(r['srgb_lin_d65'])
         refm = ref * ((m @ M[1]) / max(ref @ M[1], 1e-9))
         lm, lr = lab_from_lin(m), lab_from_lin(refm)
         des.append(float(de2000(lr, lm)))
+        per[r.get('name', str(len(per)))] = dict(de=round(des[-1], 2), lab=[round(float(v), 1) for v in lm],
+                                                 ref=[round(float(v), 1) for v in lr])
         if r.get('kind') == 'neutral':
             dab.append(float(np.abs(lm[1:] - lr[1:]).max()))
+    return des, dab, per
+
+
+chart_detail = {}
+for scene, tag in [('chart_D65', 'D65'), ('chart_A', 'A'), ('chart_K3500', 'K3500')]:
+    o = out_for(scene, original=True)
+    if not o:
+        continue
+    des, dab, per = chart_de(scene, o)
+    chart_detail[tag] = per
+    old = next((x for x in outs if x['scene'] == scene and x['styleID'].endswith('original.old')), None)
+    if old:                                               # 对照（改之前的高光处理），只记明细
+        chart_detail[tag + ' 改之前'] = chart_de(scene, old)[2]
     put(f'de00_mean_{tag}', np.mean(des), f'色卡平均色差 ΔE00（{tag} 光）', 0.10)
     put(f'de00_max_{tag}', np.max(des), f'色卡最大色差 ΔE00（{tag} 光）', 0.30)
     put(f'grey_cast_{tag}', max(dab), f'灰块偏色（和答案的 a*b* 差，{tag} 光）', 0.30)
@@ -267,6 +279,7 @@ for suf in ['', '_m1', '_m2']:                             # 苹果解码器的�
 real_decoded = {o['scene']: o['decodedStats'] for o in outs
                 if o['scene'].startswith('real_') and o.get('decodedStats')}   # 真实样片解码器原始输出的统计（诊断用）
 json.dump(dict(metrics=metrics, details=dict(hue_ramps=hue_detail, skin=skin, grain=grain, clip=clip,
-                                             decoded_hue_ramps=decoded, real_decoded=real_decoded)),
+                                             decoded_hue_ramps=decoded, real_decoded=real_decoded,
+                                             chart=chart_detail)),
           open(os.path.join(OUT, 'metrics.json'), 'w'), ensure_ascii=False, indent=1, sort_keys=True)
 print(f'metrics.json：{len(metrics)} 项指标')
