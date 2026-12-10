@@ -605,6 +605,7 @@ final class CameraViewModel: ObservableObject {
                        grain: a.grain,
                        grainSize: a.grainSize,
                        halation: a.halation,
+                       bloom: max(a.bloom, 0),
                        vignette: a.vignette,
                        exposureEV: a.exposure,
                        contrast: a.contrast,

@@ -17,6 +17,7 @@ struct LookParameters {
     var grain: Float = 0          // 0…1
     var grainSize: Float = 1      // 0.5…2
     var halation: Float = 0       // 0…1
+    var bloom: Float = 0          // 柔光 0…1
     var vignette: Float = 0       // 0…1
     var exposureEV: Float = 0     // -2…2
     var contrast: Float = 0       // -1…1
@@ -102,7 +103,8 @@ struct PipelineOutput {
 ///  1. 场景线性：色温增益 × 全局曝光 × 光学暗角             （zsSceneGrade）
 ///  1.5 高 ISO 暗光：去彩色噪点 + 很暗处颜色淡出，亮度不动     （zsChromaMerge，见 LowLight）
 ///  4.5 高 ISO：套完风格后再去一次彩色噪点（LUT 会把暗处的明暗噪点变成颜色），只给 RAW 成片
-///  2. 光晕：平滑阈值提取高光 → 三级高斯模糊 → 红橙色叠加      （zsHalationMask / zsHalationAdd）
+///  2. 胶片光学：柔光（全部光按比例散射，能量守恒）+ 光晕（感红层被片基反射光再曝光）
+///     过曝像素按估计补回能量再散射；没有亮度门槛                 （zsClipMask / zsScatterSource / zsFilmScatter）
 ///  3. 全局色调：log 空间 S 曲线 + 柔和高光滚降 + 饱和度 + 色域映射（zsTone）
 ///  4. 胶片 LUT：先平滑映射进 sRGB 色域 → 转 sRGB 编码 → CIColorCube（浮点数据）→ 转回线性
 ///  5. 颗粒（zsGrain）
@@ -115,9 +117,11 @@ struct PipelineOutput {
 ///
 /// 每个实例内部的 CIFilter 都被复用，不会每帧重新创建；每个线程/队列各用一个实例。
 final class ImagePipeline {
+    private let blurMask = CIFilter.gaussianBlur()
     private let blur1 = CIFilter.gaussianBlur()
     private let blur2 = CIFilter.gaussianBlur()
     private let blur3 = CIFilter.gaussianBlur()
+    private let blur4 = CIFilter.gaussianBlur()
     private let cube = CIFilter.colorCube()
     private var cubeKey: String?
     private let domainFilter = CIFilter.colorMatrix()
@@ -126,8 +130,6 @@ final class ImagePipeline {
     /// 按颜色校准（3D LUT），有按颜色校准数据的镜头用它代替上面的 CIColorCurves
     private let calibrationCube: CIFilter? = CIFilter(name: "CIColorCubeWithColorSpace")
     private var cubeValue: CalibrationCurve?
-
-    static let halationTint = CIVector(x: 1.0, y: 0.40, z: 0.16)
 
     func process(scene: CIImage, look: LookParameters, frame: FrameParameters) -> PipelineOutput {
         let extent = scene.extent
@@ -161,9 +163,10 @@ final class ImagePipeline {
             img = cleanChroma(img, sigma: frame.chromaNRSigma, fade: frame.darkChromaFade, kernels: k, extent: extent)
         }
 
-        // 2. 光晕
-        if look.halation > 0.001 {
-            img = applyHalation(img, kernels: k, curve: curve, amount: look.halation, extent: extent)
+        // 2. 胶片光学：柔光 + 光晕
+        if look.halation > 0.001 || look.bloom > 0.001 {
+            img = applyFilmOptics(img, kernels: k, clipLevel: frame.whiteLevel * gain,
+                                  bloom: look.bloom, halation: look.halation, extent: extent)
         }
 
         let sat: Float = look.saturation >= 0 ? 1 + 0.6 * look.saturation : 1 + look.saturation
@@ -258,30 +261,39 @@ final class ImagePipeline {
                                                LowLight.fadeLo, LowLight.fadeHi]) ?? img
     }
 
-    // MARK: - 光晕
+    // MARK: - 胶片光学（柔光 + 光晕）
 
-    private func applyHalation(_ img: CIImage, kernels k: ZSKernels, curve: ToneCurve,
-                               amount: Float, extent: CGRect) -> CIImage {
-        // 阈值跟随色调曲线：显示亮度约 80%（sRGB 编码）以上才算“真正的高光”，过渡 1.3 档
-        let lo = log2f(max(curve.scene(forEncoded: 0.80), 1e-4))
-        let hi = lo + 1.3
-        guard let mask = k.halationMask.apply(extent: extent, arguments: [img, lo, hi]) else { return img }
+    /// 柔光最大散射比例（滑块 100% 时）：8% 的光被散射到大范围（约相当于 1/8 黑柔焦镜加上乳剂本身的漫射）
+    static let bloomMax: Float = 0.08
+    /// 光晕最大反射比例（滑块 100% 时），分通道：感红层最多、感绿层少、感蓝层在最上面没有
+    static let halationMax = SIMD3<Float>(0.14, 0.035, 0)
+
+    /// 原理见 zsFilmScatter。所有半径按画面长边的比例，所以取景框和成片（分辨率不同）效果一致
+    private func applyFilmOptics(_ img: CIImage, kernels k: ZSKernels, clipLevel: Float,
+                                 bloom: Float, halation: Float, extent: CGRect) -> CIImage {
+        let clip = max(clipLevel, 1e-4)
         let L = Float(max(extent.width, extent.height))
-        let clamped = mask.clampedToExtent()
-
-        blur1.inputImage = clamped
-        blur1.radius = 0.0035 * L
-        blur2.inputImage = clamped
-        blur2.radius = 0.010 * L
-        blur3.inputImage = clamped
-        blur3.radius = 0.028 * L
-        guard let b1 = blur1.outputImage?.cropped(to: extent),
-              let b2 = blur2.outputImage?.cropped(to: extent),
-              let b3 = blur3.outputImage?.cropped(to: extent) else { return img }
-
-        return k.halationAdd.apply(
+        guard let mask = k.clipMask.apply(extent: extent, arguments: [img, clip]) else { return img }
+        blurMask.inputImage = mask.clampedToExtent()
+        blurMask.radius = 0.012 * L
+        guard let frac = blurMask.outputImage?.cropped(to: extent),
+              let source = k.scatterSource.apply(extent: extent, arguments: [img, frac, clip]) else { return img }
+        let clamped = source.clampedToExtent()
+        let blurs = [blur1, blur2, blur3, blur4]
+        let radii: [Float] = [0.003, 0.010, 0.030, 0.080]
+        var b: [CIImage] = []
+        for (f, r) in zip(blurs, radii) {
+            f.inputImage = clamped
+            f.radius = r * L
+            guard let o = f.outputImage?.cropped(to: extent) else { return img }
+            b.append(o)
+        }
+        let h = Self.halationMax * min(max(halation, 0), 1)
+        return k.filmScatter.apply(
             extent: extent,
-            arguments: [img, b1, b2, b3, Self.halationTint, amount * 1.2]
+            arguments: [img, frac, b[0], b[1], b[2], b[3], clip,
+                        Self.bloomMax * min(max(bloom, 0), 1),
+                        CIVector(x: CGFloat(h.x), y: CGFloat(h.y), z: CGFloat(h.z))]
         ) ?? img
     }
 

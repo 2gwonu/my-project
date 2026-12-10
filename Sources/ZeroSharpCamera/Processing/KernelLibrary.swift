@@ -4,8 +4,10 @@ import Foundation
 struct ZSKernels {
     let unrender: CIColorKernel
     let grade: CIKernel
-    let halationMask: CIColorKernel
-    let halationAdd: CIColorKernel
+    /// 胶片光学（柔光 + 光晕）：过曝程度、散射源、合成（见 ImagePipeline.applyFilmOptics）
+    let clipMask: CIColorKernel
+    let scatterSource: CIColorKernel
+    let filmScatter: CIColorKernel
     let tone: CIColorKernel
     let logEncode: CIColorKernel
     let clipFade: CIColorKernel
@@ -37,8 +39,9 @@ enum KernelLibrary {
             let k = ZSKernels(
                 unrender: try CIColorKernel(functionName: "zsUnrender", fromMetalLibraryData: data),
                 grade: try CIKernel(functionName: "zsSceneGrade", fromMetalLibraryData: data),
-                halationMask: try CIColorKernel(functionName: "zsHalationMask", fromMetalLibraryData: data),
-                halationAdd: try CIColorKernel(functionName: "zsHalationAdd", fromMetalLibraryData: data),
+                clipMask: try CIColorKernel(functionName: "zsClipMask", fromMetalLibraryData: data),
+                scatterSource: try CIColorKernel(functionName: "zsScatterSource", fromMetalLibraryData: data),
+                filmScatter: try CIColorKernel(functionName: "zsFilmScatter", fromMetalLibraryData: data),
                 tone: try CIColorKernel(functionName: "zsTone", fromMetalLibraryData: data),
                 logEncode: try CIColorKernel(functionName: "zsLogEncode", fromMetalLibraryData: data),
                 clipFade: try CIColorKernel(functionName: "zsClipFade", fromMetalLibraryData: data),

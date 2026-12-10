@@ -33,6 +33,7 @@ struct StyleAdjustPanel: View {
                     }
                     AdjustSlider(title: "颗粒", value: $adjustments.grain, range: 0...1, format: .percent)
                     AdjustSlider(title: "颗粒大小", value: $adjustments.grainSize, range: 0.5...2, format: .multiplier)
+                    AdjustSlider(title: "柔光", value: $adjustments.bloom, range: 0...1, format: .percent)
                     AdjustSlider(title: "光晕", value: $adjustments.halation, range: 0...1, format: .percent)
                     AdjustSlider(title: "暗角", value: $adjustments.vignette, range: 0...1, format: .percent)
                     Divider().opacity(0.4)

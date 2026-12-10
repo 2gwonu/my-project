@@ -117,11 +117,13 @@ for scene in ['chart_D65', 'chart_K3500', 'chart_A']:
         bad = [n for n, _, _, d in rows if d > 5]
         if bad:
             flag('问题', f'日光色卡色差 > 5 的色块：{", ".join(bad)}')
-    neutr = [(n, lm) for n, lm, _, _ in rows if n.startswith(('white', 'neutral', 'black'))]
-    ab = np.array([lm[1:] for _, lm in neutr])
-    P(f'灰块平均 a* {ab[:,0].mean():+.2f}，b* {ab[:,1].mean():+.2f}（0 = 不偏色；暖光下按设计保留一点暖调时 b* 为正）\n')
-    if scene == 'chart_D65' and np.abs(ab).max() > 2:
-        flag('问题', f'日光下灰块偏色：最大 |a*|/|b*| = {np.abs(ab).max():.1f}')
+    neutr = [(n, lm, lr) for n, lm, lr, _ in rows if n.startswith(('white', 'neutral', 'black'))]
+    ab = np.array([lm[1:] for _, lm, _ in neutr])
+    # 偏色按“和答案的差”算：色卡的白块本身就带一点黄（答案 b* ≈ +2.4），不能当成偏色
+    dab = np.array([lm[1:] - lr[1:] for _, lm, lr in neutr])
+    P(f'灰块平均 a* {ab[:,0].mean():+.2f}，b* {ab[:,1].mean():+.2f}；和答案相比最大差 {np.abs(dab).max():.2f}\n')
+    if scene == 'chart_D65' and np.abs(dab).max() > 2:
+        flag('问题', f'日光下灰块偏色：和答案相比最大 |Δa*|/|Δb*| = {np.abs(dab).max():.1f}')
 
 # ------------------------------------------------------------ 2. 噪点（原片，ISO 递增）
 P('## 2. 高 ISO：噪点和偏色（原片，灰块）\n')
@@ -315,6 +317,38 @@ for sn in style_names:
     P(f'| {sn} | {wname} | {worst:.0f} | {", ".join(lost) or "无"} | {jump:.1f}（原片 {jump_o:.1f}） | {nzs} | {" ".join(note)} |')
 P('')
 
+# ------------------------------------------------------------ 7. 柔光 / 光晕
+P('## 7. 柔光 / 光晕（同一风格：关掉 vs 默认）\n')
+P('检查：离光源很远的平整区域应完全不变（能量守恒：不整体发灰、不整体偏红）；没有 NaN / 黑点；光源附近确实有光。\n')
+P('| 场景 | 风格 | 远处平整区域变化（8 位） | 远处颜色变化 Δa* Δb* | 光源旁边变亮（8 位） | 说明 |\n|---|---|---|---|---|---|')
+FAR = {'glow_night': [1350, 1050, 1520, 1140], 'glow_window': [20, 1050, 90, 1140]}
+NEAR = {'glow_night': [790, 170, 830, 230], 'glow_window': [1310, 300, 1345, 400]}   # 中号路灯右侧 / 窗户右侧外面的墙
+for scene in ['glow_night', 'glow_window']:
+    for sn in style_names:
+        on, off = out_for(scene, sn), out_for(scene + '_off', sn)
+        if sn == '原片':
+            on, off = out_for(scene + '_optics35', sn), out_for(scene, sn)
+        if not on or not off:
+            continue
+        A, B = load(on['file']), load(off['file'])
+        note = []
+        if not np.isfinite(A).all() or A.std() < 1e-4:
+            note.append('❌ 坏图')
+            flag('问题', f'柔光：{scene} {sn} 输出异常')
+        fa, fb = region(A, FAR[scene]), region(B, FAR[scene])
+        dv = float(np.abs(fa.mean(0) - fb.mean(0)).max() * 255)
+        la, lb = lab_from_lin(lin(fa).mean(0)), lab_from_lin(lin(fb).mean(0))
+        dab = la[1:] - lb[1:]
+        near = float((region(A, NEAR[scene]).mean() - region(B, NEAR[scene]).mean()) * 255)
+        if dv > 3:
+            note.append('❌ 远处也变了')
+            flag('问题', f'柔光：{scene} {sn} 远离光源的区域变化 {dv:.1f}/255（应几乎不变）')
+        if np.abs(dab).max() > 1.5:
+            note.append('❌ 整体偏色')
+            flag('问题', f'柔光：{scene} {sn} 远处偏色 Δa* {dab[0]:+.1f} Δb* {dab[1]:+.1f}')
+        P(f'| {scene} | {sn} | {dv:.1f} | {dab[0]:+.1f} {dab[1]:+.1f} | {near:+.1f} | {" ".join(note)} |')
+P('')
+
 # ------------------------------------------------------------ 拼图
 def sheet(files, labels, path, cols=5, w=384):
     ims = [Image.open(os.path.join(OUT, f)).convert('RGB') for f in files]
@@ -345,6 +379,18 @@ scs = [s for s in ['chart_D65', 'chart_D65_iso800', 'chart_D65_iso3200', 'chart_
                    'chart_D65_iso12800_under2', 'chart_A', 'chart_K3500', 'room_lit', 'room_evening', 'room_dark',
                    'black_fabric', 'snow', 'night', 'ramp'] if out_for(s)]
 sheet([out_for(s)['file'] for s in scs], scs, 'sheet_scenes_original.jpg')
+for scene in ['glow_night', 'glow_window']:
+    files, labels = [], []
+    for sn in ['原片', 'Portra 400', 'Portra 800', 'Ektar 100', 'Pro 400H', 'Superia 400', 'Velvia 50', 'Kodachrome 64', 'Tri-X 400']:
+        if sn == '原片':
+            on, off = out_for(scene + '_optics35'), out_for(scene)
+        else:
+            on, off = out_for(scene, sn), out_for(scene + '_off', sn)
+        if on and off:
+            files += [off['file'], on['file']]
+            labels += [f'{sn} 关', f'{sn} 开（原片演示 35%）' if sn == '原片' else f'{sn} 开（默认）']
+    if files:
+        sheet(files, labels, f'sheet_{scene}.jpg', cols=4, w=480)
 
 head = ['# 成像测试报告\n', f'Metal 内核加载：{"正常" if meta.get("kernels") else "失败"}；RAW 解码器：{meta.get("decoder")}；'
         f'风格加载问题：{meta.get("styleProblems") or "无"}\n', '## 结论\n']

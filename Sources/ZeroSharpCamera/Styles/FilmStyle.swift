@@ -50,6 +50,8 @@ struct StyleAdjustments: Codable, Equatable, Hashable {
     var grain: Float = 0             // 颗粒 0…1
     var grainSize: Float = 1         // 颗粒大小 0.5…2
     var halation: Float = 0          // 光晕 0…1
+    /// 柔光 0…1。旧版本存下来的参数里没有这一项，读出来是 -1，表示“用这个风格的默认值”（见 StyleAdjustmentStore）
+    var bloom: Float = 0
     var vignette: Float = 0          // 暗角 0…1
     var exposure: Float = 0          // 曝光 -2…2 EV
     var contrast: Float = 0          // 对比度 -1…1
@@ -57,6 +59,31 @@ struct StyleAdjustments: Codable, Equatable, Hashable {
     var temperature: Float = 0       // 色温 -1（冷）…1（暖）
     var skinProtect: Float = 0.35    // 肤色保护 0…1
     var neutralProtect: Float = 0.35 // 中性灰保护 0…1
+
+    private enum CodingKeys: String, CodingKey {
+        case strength, grain, grainSize, halation, bloom, vignette, exposure, contrast, saturation, temperature,
+             skinProtect, neutralProtect
+    }
+}
+
+extension StyleAdjustments {
+    /// 手写解码：新加的参数在旧数据里没有时不报错（否则用户保存的全部风格调整都会读不出来）
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = StyleAdjustments()
+        strength = try c.decodeIfPresent(Float.self, forKey: .strength) ?? d.strength
+        grain = try c.decodeIfPresent(Float.self, forKey: .grain) ?? d.grain
+        grainSize = try c.decodeIfPresent(Float.self, forKey: .grainSize) ?? d.grainSize
+        halation = try c.decodeIfPresent(Float.self, forKey: .halation) ?? d.halation
+        bloom = try c.decodeIfPresent(Float.self, forKey: .bloom) ?? -1
+        vignette = try c.decodeIfPresent(Float.self, forKey: .vignette) ?? d.vignette
+        exposure = try c.decodeIfPresent(Float.self, forKey: .exposure) ?? d.exposure
+        contrast = try c.decodeIfPresent(Float.self, forKey: .contrast) ?? d.contrast
+        saturation = try c.decodeIfPresent(Float.self, forKey: .saturation) ?? d.saturation
+        temperature = try c.decodeIfPresent(Float.self, forKey: .temperature) ?? d.temperature
+        skinProtect = try c.decodeIfPresent(Float.self, forKey: .skinProtect) ?? d.skinProtect
+        neutralProtect = try c.decodeIfPresent(Float.self, forKey: .neutralProtect) ?? d.neutralProtect
+    }
 }
 
 enum StyleSource: Hashable {
@@ -172,7 +199,9 @@ final class StyleAdjustmentStore {
     }
 
     func adjustments(for style: FilmStyle) -> StyleAdjustments {
-        map[style.id] ?? style.defaults
+        guard var a = map[style.id] else { return style.defaults }
+        if a.bloom < 0 { a.bloom = style.defaults.bloom }   // 旧版本保存的参数没有柔光
+        return a
     }
 
     func set(_ a: StyleAdjustments, for id: String) {

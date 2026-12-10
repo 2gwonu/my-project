@@ -144,6 +144,22 @@ inline float peakLuma(coreimage::sampler video, float2 p) {
     return sqrt(dot(c, luma709()));
 }
 
+// 传感器到顶的程度（0…1）：三个通道都接近白点才算真正过曝（灯、太阳、过曝的窗）。
+// 只有一个通道到顶的鲜艳颜色（红色霓虹）不算：它的亮度还在记录范围内。
+inline float clipAmount(float3 rgb, float clipLevel) {
+    float mn = min(rgb.r, min(rgb.g, rgb.b));
+    return smoothstep(0.80f * clipLevel, 0.98f * clipLevel, mn);
+}
+
+// 过曝像素的真实亮度传感器没记下来。散射的光和真实亮度成正比，所以散射时按估计把能量补回来：
+// 大片过曝（窗外天空）估计还高约 2 档（×4）；孤立的小光源（路灯、灯泡，本来就比大片区域亮得多）估计高约 4 档（×16）。
+// frac = 周围（长边 1.2% 范围）过曝面积的比例，由 zsClipMask 模糊得到。
+inline float scatterBoost(float3 rgb, float frac, float clipLevel) {
+    float t = clipAmount(max(rgb, float3(0.0f)), clipLevel);
+    float over = 4.0f + 12.0f * (1.0f - clamp(frac / 0.6f, 0.0f, 1.0f));
+    return 1.0f + (over - 1.0f) * t;
+}
+
 } // namespace zs
 
 extern "C" {
@@ -198,19 +214,36 @@ float4 zsSceneGrade(sampler src, float3 gains, float exposureGain, float2 center
     return float4(rgb * v, px.a);
 }
 
-// 光晕第一步：平滑阈值（在 log2 亮度上做 smoothstep）提取真正的高光，只输出亮度。
-float4 zsHalationMask(sample_t s, float lo, float hi) {
-    float Y = dot(s.rgb, zs::lumaP3());
-    float t = smoothstep(lo, hi, log2(max(Y, 1e-6f)));
-    float v = Y * t;
-    v = v / (1.0f + v * 0.15f);   // 太阳这类极亮点做软限幅，避免光晕过量
-    return float4(v, v, v, 1.0f);
+// ---- 胶片光学：柔光（漫射）+ 光晕（片基反射），见 ImagePipeline.applyFilmOptics ----
+// 第一步：过曝程度，写进 r 通道（之后模糊成“周围过曝面积比例”）
+float4 zsClipMask(sample_t s, float clipLevel) {
+    float t = zs::clipAmount(max(s.rgb, float3(0.0f)), clipLevel);
+    return float4(t, t, t, 1.0f);
 }
 
-// 光晕第二步：三级模糊加权叠加、红橙色染色，只做加法，绝不会在普通边缘产生黑边或白边。
-float4 zsHalationAdd(sample_t base, sample_t b1, sample_t b2, sample_t b3, float3 tint, float amount) {
-    float h = 0.5f * b1.r + 0.3f * b2.r + 0.2f * b3.r;
-    return float4(base.rgb + tint * (h * amount), base.a);
+// 第二步：散射源 = 场景线性颜色 × 补回的能量（只用来做散射，图像本身不改）
+float4 zsScatterSource(sample_t s, sample_t frac, float clipLevel) {
+    float3 rgb = max(s.rgb, float3(0.0f));
+    return float4(rgb * zs::scatterBoost(rgb, frac.r, clipLevel), 1.0f);
+}
+
+// 第三步：按散射源的多级模糊合成。全部在场景线性光里、套胶片曲线 / LUT 之前做（和真实胶片一样：先散射、后显影）。
+// · 柔光：一小部分光被散射到大范围（长边 1%、3%、8% 三级）。能量守恒：均匀区域完全不变，
+//   亮处分出去的光落到周围——灯和窗边有柔和的光晕、暗部靠近亮处稍微发亮，没有亮度门槛，所以没有硬边。
+//   过曝像素按“真实亮度”扣掉散射出去的部分再折回记录值，所以光源中心不会被扣暗。
+// · 光晕：穿过乳剂的光被片基背面反射回来，从背后再曝光最底层的感红层（少量到感绿层），范围更小（0.3%–3%）。
+//   只在“周围比自己亮”的地方加（真实胶片里亮处那一层本来就曝光满了），所以亮处中心不会变粉、不会整体偏红；
+//   分通道：红多、绿少、蓝没有，自然是红橙色，而且蓝色的光源几乎没有红晕（和真实胶片一样）。
+float4 zsFilmScatter(sample_t base, sample_t frac, sample_t b1, sample_t b2, sample_t b3, sample_t b4,
+                     float clipLevel, float bloom, float3 halation) {
+    float3 rgb = base.rgb;
+    float boost = zs::scatterBoost(max(rgb, float3(0.0f)), frac.r, clipLevel);
+    float3 S = max(rgb, float3(0.0f)) * boost;
+    float3 bl = 0.40f * b2.rgb + 0.35f * b3.rgb + 0.25f * b4.rgb;
+    float3 h  = 0.25f * b1.rgb + 0.45f * b2.rgb + 0.30f * b3.rgb;
+    float3 o = rgb * (1.0f - bloom) + bl * (bloom / boost);
+    o += halation * max(h - S, float3(0.0f)) / boost;
+    return float4(max(o, float3(0.0f)), base.a);
 }
 
 // 全局色调：亮度走 log 空间 S 曲线，色度按比例保持（色相不变），

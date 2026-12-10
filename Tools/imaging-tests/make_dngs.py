@@ -259,16 +259,52 @@ def fabric(name):
 def snow(name):
     s = Scene(name, 'D65', 50, 1 / 1000, 1.78, '雪地')
     s.fill(0, 0, W, H // 3, 'blue sky', light=1.6, region='sky', kind='color')
-    s.fill(0, H // 3, W, H, 'snow', region='snow', kind='white_wall')
+    s.fill(0, H // 3, W, H, 'snow')
     s.fill(300, 500, 420, 900, 'foliage', region='tree', kind='color')
+    s.regions.insert(1, dict(name='snow', kind='white_wall', material='snow', rect=[600, 520, 1450, 1050], light=1.0,
+                             srgb_lin_d65=MAT['illuminants']['D65']['materials']['snow']['srgb_lin_d65']))
     return s
 
 
 def night(name):
     s = Scene(name, 'K3500', 6400, 1 / 15, 1.78, '夜景')
-    s.fill(0, 0, W, H, 'neutral 3.5 (1.05 D)', light=0.6, region='street', kind='neutral')
+    s.fill(0, 0, W, H, 'neutral 3.5 (1.05 D)', light=0.6)
     s.fill(600, 300, 1000, 900, 'light skin', light=0.8, region='person', kind='color')
     s.fill(1300, 100, 1360, 160, 'white wall', light=200.0)              # 路灯
+    # 街道的测量区域避开人和路灯（以前的区域盖住了整张图，把人的肤色也算进了“街道偏色”）
+    m = MAT['illuminants']['K3500']['materials']['neutral 3.5 (1.05 D)']
+    s.regions.insert(0, dict(name='street', kind='neutral', material='neutral 3.5 (1.05 D)', rect=[100, 960, 1450, 1100],
+                             light=0.6, srgb_lin_d65=[v * 0.6 for v in m['srgb_lin_d65']]))
+    return s
+
+
+def glow_night(name):
+    # 柔光 / 光晕：夜里的路灯（点、小、中三种大小，远远过曝）、暖色窗户（没过曝）、红色招牌、人
+    s = Scene(name, 'K3500', 3200, 1 / 30, 1.78, '夜景光源（看柔光和光晕）')
+    s.fill(0, 0, W, H, 'neutral 3.5 (1.05 D)', light=0.25)
+    s.fill(0, 700, W, H, 'neutral 5 (.70 D)', light=0.3)
+    for x, y, r in [(220, 220, 4), (460, 260, 8), (760, 200, 22)]:
+        s.fill(x - r, y - r, x + r, y + r, 'white wall', light=400.0)
+    s.fill(1000, 360, 1300, 620, 'cream cabinet', light=2.0)
+    s.fill(1140, 360, 1156, 620, 'black fabric', light=0.3)
+    for i in range(4):
+        s.fill(160 + i * 90, 520, 176 + i * 90, 640, 'red', light=12.0)
+    s.fill(160, 520, 446, 536, 'red', light=12.0)
+    s.fill(700, 480, 820, 600, 'light skin', light=1.2)
+    s.fill(660, 600, 860, 900, 'white 9.5 (.05 D)', light=0.5)
+    return s
+
+
+def glow_window(name):
+    # 逆光窗户：大片过曝的窗、窗框、窗前的人、桌上的白纸（亮但没过曝）
+    s = Scene(name, 'D65', 100, 1 / 250, 1.78, '逆光窗户（看柔光和光晕）')
+    s.fill(0, 0, W, H, 'neutral 5 (.70 D)', light=0.5)
+    s.fill(450, 150, 1300, 800, 'white wall', light=20.0)
+    s.fill(865, 150, 885, 800, 'black fabric', light=0.5)
+    s.fill(450, 465, 1300, 485, 'black fabric', light=0.5)
+    s.fill(1020, 520, 1220, 720, 'dark skin', light=0.6)
+    s.fill(960, 720, 1280, H, 'black fabric', light=0.8)
+    s.fill(100, 850, 420, 1000, 'white 9.5 (.05 D)', light=1.0)
     return s
 
 
@@ -290,6 +326,8 @@ if __name__ == '__main__':
     jobs.append((fabric('black_fabric'), 0.0, 'average'))
     jobs.append((snow('snow'), 0.0, 'average'))
     jobs.append((night('night'), -1.0, 'average'))
+    jobs.append((glow_night('glow_night'), -1.5, 'grey'))
+    jobs.append((glow_window('glow_window'), 0.0, 'grey'))
     truth = []
     for s, ev, meter in jobs:
         truth.append(s.render(out, ev, meter))
