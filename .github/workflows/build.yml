@@ -114,6 +114,13 @@ jobs:
           .venv/bin/python Tools/imaging-tests/analyze.py "$RUNNER_TEMP/zs-dngs" "$RUNNER_TEMP/zs-out" || true
           cp test.log "$RUNNER_TEMP/zs-out/" 2>/dev/null || true
           test -f "$RUNNER_TEMP/zs-out/report.md" && cat "$RUNNER_TEMP/zs-out/report.md" >> "$GITHUB_STEP_SUMMARY" || true
+          # 报告和拼图也打进日志（下载产物不方便时，从日志里也能取回）
+          echo "=====REPORT-BEGIN====="; cat "$RUNNER_TEMP/zs-out/report.md" 2>/dev/null || true; echo "=====REPORT-END====="
+          for f in "$RUNNER_TEMP"/zs-out/sheet_*.jpg; do
+            [ -f "$f" ] || continue
+            echo "=====B64-BEGIN $(basename "$f")====="; base64 -i "$f" | fold -w 2000; echo "=====B64-END====="
+          done
+          grep -E "error:|Test Case|Executed|XCTAssert|failed" test.log | head -60 || true
 
       - name: 成像测试：上传报告和全部成片
         if: always()

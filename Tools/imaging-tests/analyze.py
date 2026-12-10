@@ -334,7 +334,7 @@ def sheet(files, labels, path, cols=5, w=384):
         x, y = (i % cols) * w, (i // cols) * h
         can.paste(t, (x, y + 22))
         d.text((x + 4, y + 2), lab, fill='black', font=font)
-    can.save(os.path.join(OUT, path))
+    can.save(os.path.join(OUT, path), quality=82)
 
 
 sheet([out_for('chart_D65', s)['file'] for s in style_names], style_names, 'sheet_styles_chart.jpg')

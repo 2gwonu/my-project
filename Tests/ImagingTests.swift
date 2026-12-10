@@ -45,6 +45,7 @@ final class ImagingTests: XCTestCase {
                               temperature: a.temperature)
     }
 
+    @MainActor
     func testDevelopReferenceScenes() throws {
         let (inDir, outDir) = try dirs()
         let truthData = try Data(contentsOf: inDir.appendingPathComponent("truth.json"))
