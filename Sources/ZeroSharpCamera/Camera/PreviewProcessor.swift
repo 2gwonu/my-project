@@ -27,6 +27,8 @@ struct PreviewState {
     var zebra = false
     /// 峰值对焦（手动对焦时）
     var peaking = false
+    /// 当前镜头最近一张 DNG 的颜色矩阵：取景框和成片用同样的“快过曝”判断（见 SensorHeadroom）
+    var sensorColor: DNGColorInfo? = nil
 }
 
 /// 视频线程与显示线程之间交换“最新一帧”的信箱
@@ -295,6 +297,8 @@ final class PreviewProcessor {
                                     wbGains: smoothedWB)
         // 很暗处颜色淡出：和成片同一规则（按这一帧的 ISO）
         if let iso = frameISO ?? lastFrameISO { frame.darkChromaFade = LowLight.fade(iso: iso); lastFrameISO = iso }
+        // 和成片同样按传感器通道判断“快过曝”（色温用系统自动白平衡测得的值）
+        frame.sensorMatrix = st.sensorColor.flatMap { SensorHeadroom.matrix(info: $0, temperature: kelvin ?? 5500) }
         // 取景画面只是一份“处理配方”，真正的 GPU 渲染只在显示时做一次
         let out = pipeline.process(scene: scene, look: st.look, frame: frame)
         var shown = out.image

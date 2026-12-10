@@ -18,6 +18,10 @@ enum SensorHeadroom {
     /// 读不到 DNG 色彩矩阵（或不是 DNG）时返回 nil，处理链按以前的方式判断
     static func matrix(dng: Data, temperature: Float) -> simd_float3x3? {
         guard let info = DNGColorInfo(data: dng) else { return nil }
+        return matrix(info: info, temperature: temperature)
+    }
+
+    static func matrix(info: DNGColorInfo, temperature: Float) -> simd_float3x3? {
         let T = Double(max(1667, min(25000, temperature)))
         let cm = info.colorMatrix(at: T)
         let (x, y) = planckXY(T)
@@ -70,11 +74,18 @@ enum SensorHeadroom {
 }
 
 /// DNG 里和颜色有关的几个标签（只读第一个 IFD：ColorMatrix1/2、CalibrationIlluminant1/2）
-struct DNGColorInfo {
-    let cm1: simd_double3x3
-    let cm2: simd_double3x3?
+struct DNGColorInfo: Codable, Equatable {
+    /// 按行存的 3×3（可以存进设置，取景框用最近一张同镜头 DNG 的矩阵）
+    let m1: [Double]
+    let m2: [Double]?
     let temp1: Double
     let temp2: Double?
+
+    var cm1: simd_double3x3 { Self.mat(m1) }
+    var cm2: simd_double3x3? { m2.map(Self.mat) }
+    private static func mat(_ v: [Double]) -> simd_double3x3 {
+        simd_double3x3(rows: [SIMD3(v[0], v[1], v[2]), SIMD3(v[3], v[4], v[5]), SIMD3(v[6], v[7], v[8])])
+    }
 
     /// EXIF 光源代码 → 色温（DNG 规范用的值）
     private static let illuminantTemp: [Int: Double] = [
@@ -99,7 +110,7 @@ struct DNGColorInfo {
             return Int(v)
         }
         guard let ifd = u32(4), let count = u16(ifd), count < 1000 else { return nil }
-        var mats: [Int: simd_double3x3] = [:]
+        var mats: [Int: [Double]] = [:]
         var ill: [Int: Int] = [:]
         for i in 0..<count {
             let e = ifd + 2 + 12 * i
@@ -111,16 +122,26 @@ struct DNGColorInfo {
                     let sn = Double(Int32(bitPattern: UInt32(num))), sd = Double(Int32(bitPattern: UInt32(den)))
                     v.append(sd == 0 ? 0 : sn / sd)
                 }
-                mats[tag] = simd_double3x3(rows: [SIMD3(v[0], v[1], v[2]), SIMD3(v[3], v[4], v[5]), SIMD3(v[6], v[7], v[8])])
+                mats[tag] = v
             } else if tag == 50778 || tag == 50779, let v = u16(e + 8) {
                 ill[tag] = v
             }
         }
-        guard let m1 = mats[50721] else { return nil }
-        cm1 = m1
-        cm2 = mats[50722]
+        guard let a = mats[50721] else { return nil }
+        m1 = a
+        m2 = mats[50722]
         temp1 = Self.illuminantTemp[ill[50778] ?? 21] ?? 6504
-        temp2 = cm2 == nil ? nil : (Self.illuminantTemp[ill[50779] ?? 21] ?? 6504)
+        temp2 = m2 == nil ? nil : (Self.illuminantTemp[ill[50779] ?? 21] ?? 6504)
+    }
+
+    /// 每颗镜头最近一张 DNG 的颜色矩阵（取景框用；镜头的矩阵是固定的，随拍摄更新只是为了跟上系统更新）
+    static func stored(lens key: String) -> DNGColorInfo? {
+        guard let d = UserDefaults.standard.data(forKey: "sensorColor." + key) else { return nil }
+        return try? JSONDecoder().decode(DNGColorInfo.self, from: d)
+    }
+
+    static func store(_ info: DNGColorInfo, lens key: String) {
+        if let d = try? JSONEncoder().encode(info) { UserDefaults.standard.set(d, forKey: "sensorColor." + key) }
     }
 
     /// 按色温倒数在两个标定光源之间插值（DNG 规范 6.2）

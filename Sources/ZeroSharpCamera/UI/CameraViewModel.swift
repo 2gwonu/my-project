@@ -642,7 +642,8 @@ final class CameraViewModel: ObservableObject {
             paused: previewPaused,
             measureHighlights: settings.highlightProtect && settings.autoBrightness,
             zebra: settings.zebra,
-            peaking: manualFocusOn && settings.focusPeaking
+            peaking: manualFocusOn && settings.focusPeaking,
+            sensorColor: DNGColorInfo.stored(lens: currentLens.calibrationKey)
         )
         camera.preview.update(state)
     }
@@ -1007,6 +1008,14 @@ final class CameraViewModel: ObservableObject {
             let ctx = raw.context
             developQueue.async {
                 do {
+                    // 记下这颗镜头的颜色矩阵，取景框用同样的“快过曝”判断（第一次拍之前取景框按旧方式判断）
+                    if let info = DNGColorInfo(data: raw.dng) {
+                        let key = ctx.lens.calibrationKey
+                        if DNGColorInfo.stored(lens: key) != info {
+                            DNGColorInfo.store(info, lens: key)
+                            Task { @MainActor [weak self] in self?.pushPreviewState() }
+                        }
+                    }
                     let res = try developer.develop(dng: raw.dng, look: ctx.look, biasEV: ctx.biasEV,
                                                     crop: ctx.crop, settings: ctx.settings)
                     guard let encoded = res.encoded else { throw DevelopError.encodeFailed }

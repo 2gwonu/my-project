@@ -341,11 +341,13 @@ final class ImagePipeline {
         ) ?? img
     }
 
-    /// 原生胶片算法里“快到顶时往白色走”从哪里开始（占传感器到顶值的比例；0.5 = 离到顶 1 档开始）。
-    /// 现在的默认值没有改；成像测试会临时改成别的值出对照图，给你看了以后由你决定。
-    static var clipFadeStart: Float = 0.5
-    /// “快到顶”是否按传感器通道判断（SensorHeadroom）。现在默认关（= 以前的效果）；成像测试临时打开出对照图，你看过再定。
-    static var useSensorHeadroom = false
+    /// 原生胶片算法里“快到顶时往白色走”从哪里开始（占传感器到顶值的比例）。
+    /// 0.8 ≈ 离到顶 1/3 档（以前 0.5 = 1 档）。依据：公开的 iPhone 15 Pro Max 样片传感器真正到顶 3.9%，
+    /// 离到顶 1 档以内有 28.5%，旧值把大片没过曝的天空推成纯白（19%）；0.8 + 按传感器判断后纯白 1.3%。
+    /// 2026-12-10 你看过对比图（docs/compare-highlight-fix.jpg）后选定。
+    static var clipFadeStart: Float = 0.8
+    /// “快到顶”按传感器通道判断（SensorHeadroom）：饱和的红色不再被当成过曝变粉。同上，2026-12-10 选定。
+    static var useSensorHeadroom = true
 
     /// 长边超过这个像素数的图，光学效果的缩小图逐步实际渲染（见 applyFilmOptics）
     static let opticsExplicitAbove: CGFloat = 2048
