@@ -7,11 +7,17 @@ import Foundation
 /// 人眼不会这样：视觉研究里的“亮度锚定”（Gilchrist 等，1999）——视野里最亮的一大块表面被看成白色，
 /// 其他东西按它来比。所以站在白色房间里，眼睛看到的墙是白的。
 ///
-/// 做法：在测光小图（约 192 像素长边）里找“白色表面”，四个条件都要满足：
-///  1. 亮：没到顶，并且在“画面最亮处（第 99 百分位）往下 1 档”以内；
-///  2. 接近中性：按亮度归一后的 Oklab 色度 < 0.025（白和浅灰；日落的橙色云、草地的绿色不算）；
-///  3. 平整：5×5 邻域里明暗起伏 < 0.15 档（墙、柜门、纸是平的；石头、草地、树叶有纹理不算）；
-///  4. 成片：先去掉零碎的点（3×3 开运算），只算面积 ≥ 画面 1% 的连通块（草地里零星的亮点不算）。
+/// 做法：在测光小图（约 192 像素长边）里找“白色表面”：
+///  1. 接近中性：按亮度归一后的 Oklab 色度 < 0.025（白和浅灰；日落的橙色云、草地的绿色不算）；
+///  2. 平整：5×5 邻域里明暗起伏 < 0.15 档（墙、柜门、纸是平的；石头、草地、树叶有纹理不算）；
+///  3. 成片：先去掉零碎的点（3×3 开运算），只算面积 ≥ 画面 1% 的连通块（草地里零星的亮点不算）；
+///     （只看没到顶、并且不比画面最亮处暗 3 档以上的像素）
+///  4. 亮：在这些“中性、平整、成片”的表面里，以它们自己最亮的一批（第 90 百分位）为参照，往下 1 档以内的算白色表面；
+///     参照本身要接近整幅画面的最亮处（第 99 百分位）：差 1 档以内完全算，差 2 档以上不算，中间平滑过渡。
+///  2026-12-11 改第 4 条：以前直接以整幅画面的第 99 百分位为参照、往下 1 档。你反馈“同一个地方有时亮有时暗”：
+///  用你厨房的原片模拟稍微挪一下构图（裁掉 15%、随机平移 12 次），柜门反光、灯这类小亮点进出画面会让参照忽高忽低，
+///  白色面积在 2%–15% 之间跳，提亮量差 1.07 档；改后白色面积 26%–29%，差 0.10 档。
+///  FiveK 312 张和修图师平均的误差 0.479 → 0.479 档（不变差）。
 /// 这些白色表面合计占画面 3% 起开始生效、15% 完全生效；
 /// 并且它们的实际亮度要像“被室内灯或日光照亮的白色表面”（1 cd/m² 起生效、5 cd/m² 完全生效，400–1500 cd/m² 以上逐渐不做，
 /// 那是户外强光，原来的按绝对亮度定中灰已经处理了）——几乎全黑的屋子里不触发，暗处保持暗。
@@ -30,6 +36,12 @@ enum WhiteAnchor {
     static let gridLong = 192
     static let chromaMax: Float = 0.025
     static let bandStops: Float = 1.0
+    /// 只看不比画面最亮处暗 3 档以上的像素（太暗的表面不可能被看成白色，也省计算）
+    static let candidateFloorStops: Float = 3.0
+    /// 白色表面的参照：中性、平整、成片区域亮度的第 90 百分位
+    static let referenceQuantile: Float = 0.9
+    /// 参照离画面最亮处多远还算“最亮的表面”：1 档以内完全算，2 档以上不算
+    static let topNear: Float = 1.0, topFar: Float = 2.0
     static let textureMax: Float = 0.15
     static let minBlob: Float = 0.01
     static let area0: Float = 0.03, area1: Float = 0.15
@@ -44,6 +56,8 @@ enum WhiteAnchor {
         var fraction: Float
         /// 白色表面的亮度（输入数据的刻度，中位数）
         var level: Float
+        /// 这批表面是不是画面里最亮的表面（0…1，见第 4 条）
+        var topWeight: Float = 1
     }
 
     /// - Parameters:
@@ -89,7 +103,7 @@ enum WhiteAnchor {
         let unclipped = (0..<n).filter { !clipped[$0] }.map { lum[$0] }.sorted()
         guard unclipped.count >= 20 else { return nil }
         let top = unclipped[min(unclipped.count - 1, Int((0.99 * Float(unclipped.count - 1)).rounded()))]
-        let lower = top * exp2f(-bandStops)
+        let lower = top * exp2f(-candidateFloorStops)
 
         // 2. 局部明暗起伏（5×5，边缘按最近像素延伸）
         let r = 2
@@ -98,7 +112,7 @@ enum WhiteAnchor {
             for x in 0..<w {
                 let i = y * w + x
                 let v = lum[i]
-                guard !clipped[i], v >= lower, v <= top else { continue }
+                guard !clipped[i], v >= lower else { continue }
                 // 色度（按亮度归一后看颜色）
                 let c = rgb[i] / v * 0.5
                 let lab = PreviewColorModel.oklab(ColorMath.p3ToSRGB(c))
@@ -154,8 +168,7 @@ enum WhiteAnchor {
         let opened = dilate(erode(cand))
         // 4. 连通块（8 邻接），只留面积 ≥ 1% 的
         var labelOf = [Int32](repeating: -1, count: n)
-        var keepLevels = [Float]()
-        var keepCount = 0
+        var bigMembers = [Int]()
         let minSize = Int((minBlob * Float(n)).rounded(.up))
         var stack = [Int]()
         for start in 0..<n where opened[start] && labelOf[start] < 0 {
@@ -177,15 +190,17 @@ enum WhiteAnchor {
                     }
                 }
             }
-            if members.count >= minSize {
-                keepCount += members.count
-                for p in members { keepLevels.append(lum[p]) }
-            }
+            if members.count >= minSize { bigMembers += members }
         }
-        guard keepCount >= 20 else { return Result(fraction: Float(keepCount) / Float(n), level: top) }
-        keepLevels.sort()
+        guard bigMembers.count >= 20 else { return Result(fraction: 0, level: top, topWeight: 0) }
+        // 5. 以这些表面自己最亮的一批为参照，往下 1 档以内的算白色表面
+        let bigLevels = bigMembers.map { lum[$0] }.sorted()
+        let ref = bigLevels[min(bigLevels.count - 1, Int((referenceQuantile * Float(bigLevels.count - 1)).rounded()))]
+        let keepLevels = bigLevels.filter { $0 >= ref * exp2f(-bandStops) }
+        guard keepLevels.count >= 20 else { return Result(fraction: 0, level: top, topWeight: 0) }
         let level = keepLevels[keepLevels.count / 2]
-        return Result(fraction: Float(keepCount) / Float(n), level: level)
+        let topWeight = ColorMath.smoothstep(-topFar, -topNear, log2f(max(ref, 1e-9) / max(top, 1e-9)))
+        return Result(fraction: Float(keepLevels.count) / Float(n), level: level, topWeight: topWeight)
     }
 
     /// 白色锚定后的曝光（只往亮的方向改）。
@@ -207,7 +222,7 @@ enum WhiteAnchor {
         let lit = ColorMath.smoothstep(log2f(cd0), log2f(cd1), l) * (1 - outdoor)
         // 户外强光：只有白色占画面一大半（雪地、白沙滩）才提亮；零散的白云、白墙不动
         let snow = outdoor * ColorMath.smoothstep(brightArea0, brightArea1, result.fraction)
-        let weight = max(area * lit, snow)
+        let weight = max(area * lit, snow) * result.topWeight
         guard weight > 0.001 else { return ev }
         // 让白色表面落在约 200/255 的曝光
         let target = ColorMath.srgbToLinear(targetEncoded)
