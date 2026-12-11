@@ -1,4 +1,5 @@
 import CoreImage
+import QuartzCore
 import Foundation
 import ImageIO
 
@@ -59,6 +60,22 @@ struct DevelopResult {
     let wbGains: SIMD3<Float>
     /// 实际用到的 RAW 白平衡（色温 K, 色调）；nil = 用的是 DNG 的拍摄时白平衡
     let wbNeutral: SIMD2<Float>?
+    /// 这次冲洗各步骤的耗时和关键参数（设置页显示，排查“有时很慢 / 很暗”用）
+    var report: DevelopReport = DevelopReport()
+}
+
+/// 一次冲洗的耗时（毫秒）和关键参数
+struct DevelopReport {
+    var statsMS = 0        // 草稿小图：自动亮度、自动白平衡
+    var renderMS = 0       // 全尺寸 RAW 解码 + 处理链 + 渲染
+    var extraMS = 0        // 取景校准统计 + 缩略图
+    var encodeMS = 0       // 编码 JPEG / HEIC
+    var headroom = false   // 是否多解码了一份少曝的数据（画面有快到顶的亮处）
+    var iso: Float?
+    var shutter: Float?    // 秒
+    var ev100: Float?
+    var autoEV: Float = 0  // 冲洗时的提亮量（档）
+    var chromaSigma: Float = 0
 }
 
 enum DevelopError: LocalizedError {
@@ -131,6 +148,16 @@ final class RAWDeveloper {
         let originalBaseline = raw.baselineExposure
         let shotEV100 = Self.ev100(dng: dng)
         let shotISO = Self.iso(dng: dng)
+        var report = DevelopReport()
+        report.iso = shotISO
+        report.ev100 = shotEV100
+        report.shutter = Self.exposureTime(dng: dng)
+        var tMark = CACurrentMediaTime()
+        func lap() -> Int {
+            let now = CACurrentMediaTime()
+            defer { tMark = now }
+            return Int(((now - tMark) * 1000).rounded())
+        }
         Self.configure(raw, settings: settings)
         RAWDecoderInfo.record(raw)
         if scale < 0.999 {
@@ -199,6 +226,8 @@ final class RAWDeveloper {
             raw.neutralTemperature = n.x
             raw.neutralTint = n.y
         }
+        report.statsMS = lap()
+        report.autoEV = autoEV
 
         raw.exposure = 0
         guard var decoded = raw.outputImage else { throw DevelopError.cannotOpenRAW }
@@ -223,6 +252,7 @@ final class RAWDeveloper {
                 throw DevelopError.cannotOpenRAW
             }
             decoded = merged
+            report.headroom = true
         }
         if settings.mirror { decoded = decoded.oriented(.upMirrored) }
         let scene = Self.centerCrop(decoded, factor: crop)
@@ -233,6 +263,7 @@ final class RAWDeveloper {
                                     wbGains: wbGains)
         frame.chromaNRSigma = LowLight.chromaSigma(iso: shotISO, longSide: max(scene.extent.width, scene.extent.height))
         frame.darkChromaFade = LowLight.fade(iso: shotISO)
+        report.chromaSigma = frame.chromaNRSigma
         // 解码器最终用的色温 → 换算回传感器通道的矩阵（判断“真的快过曝”用，见 SensorHeadroom）
         frame.sensorMatrix = SensorHeadroom.matrix(dng: dng, temperature: raw.neutralTemperature)
         frame.sensorCap = true
@@ -244,6 +275,7 @@ final class RAWDeveloper {
                                              colorSpace: settings.outputGamut.colorSpace) else {
             throw DevelopError.renderFailed
         }
+        report.renderMS = lap()
 
         var stats: ImageStats?
         // 校准统计：和取景框完全相同的做法（缩小的场景数据 → 同一条处理链，不加颗粒、不抖动 → 240 像素）
@@ -263,6 +295,7 @@ final class RAWDeveloper {
                                           from: CGRect(x: 0, y: 0, width: thumbSource.width, height: thumbSource.height),
                                           format: .RGBA8, colorSpace: ColorSpaces.sRGB)
 
+        report.extraMS = lap()
         var encoded: Data?
         if encode {
             var sourceProps: [String: Any]?
@@ -276,8 +309,9 @@ final class RAWDeveloper {
             encoded = data
         }
 
+        report.encodeMS = lap()
         return DevelopResult(encoded: encoded, uti: settings.fileFormat.uti, image: cg, thumbnail: thumb, stats: stats,
-                             wbGains: wbGains, wbNeutral: neutral)
+                             wbGains: wbGains, wbNeutral: neutral, report: report)
     }
 
     // MARK: - RAW 白平衡求解
@@ -295,6 +329,16 @@ final class RAWDeveloper {
     }
 
     /// DNG 的拍摄 ISO（Exif）
+    /// DNG 的快门时间（秒）
+    static func exposureTime(dng: Data) -> Float? {
+        guard let src = CGImageSourceCreateWithData(dng as CFData, nil),
+              let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [String: Any],
+              let exif = props[kCGImagePropertyExifDictionary as String] as? [String: Any],
+              let t = (exif[kCGImagePropertyExifExposureTime as String] as? NSNumber)?.floatValue, t > 0
+        else { return nil }
+        return t
+    }
+
     static func iso(dng: Data) -> Float? {
         guard let src = CGImageSourceCreateWithData(dng as CFData, nil),
               let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [String: Any],

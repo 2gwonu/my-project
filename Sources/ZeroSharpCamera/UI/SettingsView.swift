@@ -178,6 +178,18 @@ struct SettingsView: View {
                     }
                 }
 
+                if let rows = model.lastDevelopInfo {
+                    Section {
+                        ForEach(rows.indices, id: \.self) { i in
+                            LabeledContent(rows[i].0, value: rows[i].1)
+                        }
+                    } header: {
+                        Text("上一张照片冲洗耗时")
+                    } footer: {
+                        Text("从拍到照片存进相册。觉得某张很慢或很暗，拍完马上打开这里截图发给 Claude。")
+                    }
+                }
+
                 Section("关于") {
                     NavigationLink("画质说明与已知限制") { NotesView() }
                     NavigationLink("致谢") { CreditsView() }
