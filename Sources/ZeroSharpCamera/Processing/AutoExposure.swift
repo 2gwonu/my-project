@@ -41,6 +41,11 @@ enum AutoExposure {
     static let keyA: Float = -0.5
     static let keyB: Float = 0.14
     static let keyRange: ClosedRange<Float> = -2.4...1.5
+    /// 亮处保护关时的偏移（2026-12-11 用 FiveK 312 张重新标定）：关掉保护后去掉了胶片测光的往暗折中，
+    /// 没有窗户、灯的普通照片也比修图师平均亮 0.6 档（你实拍也说“整张比眼睛看到的亮”）。
+    /// 选 a、b 让这类照片回到和“开”一样亮（中位相差 −0.02 档），有大片亮处的照片仍比“开”亮约 0.7 档。
+    static let keyAOff: Float = -0.9
+    static let keyBOff: Float = 0.10
     /// 暗场景里高光已截断时，仍按“到顶值”保护高光的比例和生效的绝对亮度范围（档），见 compute
     static var darkClipMix: Float = 1.0
     static let darkClipRange: ClosedRange<Float> = 0...3
@@ -134,7 +139,8 @@ enum AutoExposure {
         var darkClipProtect: Float?
         if let ev100 = frameEV100, ev100.isFinite {
             let absolute = log2f(max(median / whiteLevel, 1e-6)) + ev100
-            keyOffset = min(max(keyA + keyB * absolute, keyRange.lowerBound), keyRange.upperBound)
+            let (ka, kb) = protectBrightAreas ? (keyA, keyB) : (keyAOff, keyBOff)
+            keyOffset = min(max(ka + kb * absolute, keyRange.lowerBound), keyRange.upperBound)
             darkClipProtect = darkClipMix * (1 - ColorMath.smoothstep(darkClipRange.lowerBound, darkClipRange.upperBound, absolute))
         } else {
             let sceneMedian = median * exp2f(-min(captureOffset, 0))
