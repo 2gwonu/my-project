@@ -73,7 +73,8 @@ struct ReadoutBar: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("取消点测光")
             } else if highlightBias < -0.05 {
-                Label(String(format: "保高光 %.1f", highlightBias), systemImage: "sun.max")
+                // 只有胶片宽容度预留时写“胶片余量”；亮处保护又额外压暗时写“保亮处”（橙色）
+                Label(String(format: guardActive ? "保亮处 %.1f" : "胶片余量 %.1f", highlightBias), systemImage: "sun.max")
                     .labelStyle(.titleAndIcon)
                     .foregroundStyle(guardActive ? Color.orange : Color.white.opacity(0.62))
             }
