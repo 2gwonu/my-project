@@ -1057,12 +1057,13 @@ final class CameraViewModel: ObservableObject {
 
     /// 冲洗报告 → 设置页的几行文字
     nonisolated static func describe(_ r: DevelopReport, waitMS: Int, saveMS: Int) -> [(String, String)] {
-        let total = waitMS + r.statsMS + r.renderMS + r.extraMS + r.encodeMS + saveMS
+        let total = waitMS + r.statsMS + r.decodeMS + r.renderMS + r.extraMS + r.encodeMS + saveMS
         var rows: [(String, String)] = [
             ("合计", "\(total) 毫秒"),
             ("排队等前一张", "\(waitMS) 毫秒"),
             ("自动亮度 / 白平衡（小图）", "\(r.statsMS) 毫秒"),
-            ("RAW 解码 + 处理 + 渲染", "\(r.renderMS) 毫秒" + (r.headroom ? "（含少曝解码）" : "")),
+            ("RAW 解码", "\(r.decodeMS) 毫秒" + (r.headroom ? "（两份）" : "")),
+            ("处理 + 渲染", "\(r.renderMS) 毫秒"),
             ("统计 + 缩略图", "\(r.extraMS) 毫秒"),
             ("编码", "\(r.encodeMS) 毫秒"),
             ("存入相册", "\(saveMS) 毫秒"),

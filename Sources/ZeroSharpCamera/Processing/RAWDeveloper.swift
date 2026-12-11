@@ -67,7 +67,8 @@ struct DevelopResult {
 /// 一次冲洗的耗时（毫秒）和关键参数
 struct DevelopReport {
     var statsMS = 0        // 草稿小图：自动亮度、自动白平衡
-    var renderMS = 0       // 全尺寸 RAW 解码 + 处理链 + 渲染
+    var decodeMS = 0       // 全尺寸 RAW 解码（有少曝解码时是两份）
+    var renderMS = 0       // 处理链 + 渲染成 8 位成片
     var extraMS = 0        // 取景校准统计 + 缩略图
     var encodeMS = 0       // 编码 JPEG / HEIC
     var headroom = false   // 是否多解码了一份少曝的数据（画面有快到顶的亮处）
@@ -254,6 +255,11 @@ final class RAWDeveloper {
             decoded = merged
             report.headroom = true
         }
+        // RAW 解码只真正算一次：先把解码（和少曝合并）的结果算出来放进内存（半浮点，1200 万像素约 100 MB，冲完就释放）。
+        // Core Image 是“用到时才算”，而且这里不缓存中间结果：胶片光学（柔光 / 光晕）要读原图三次，
+        // 以前每读一次都重新解码 RAW（有少曝解码时每次解两份），一张最多解码 6 次，你实测“解码 + 处理”要 7 秒。
+        decoded = materialize(decoded)
+        report.decodeMS = lap()
         if settings.mirror { decoded = decoded.oriented(.upMirrored) }
         let scene = Self.centerCrop(decoded, factor: crop)
 
@@ -290,7 +296,8 @@ final class RAWDeveloper {
             stats = ImageStats.compute(rgba8: px.bytes, width: px.width, height: px.height)
         }
 
-        let thumbSource = Readback.downscaled(finalImage, maxSide: 360)
+        // 缩略图从已经渲染好的成片缩小（以前从处理链重新算一遍全尺寸成片再缩小，你实测“统计 + 缩略图”2.7 秒）
+        let thumbSource = Readback.downscaled(CIImage(cgImage: cg), maxSide: 360)
         let thumb = context.createCGImage(thumbSource.image,
                                           from: CGRect(x: 0, y: 0, width: thumbSource.width, height: thumbSource.height),
                                           format: .RGBA8, colorSpace: ColorSpaces.sRGB)
@@ -329,6 +336,24 @@ final class RAWDeveloper {
     }
 
     /// DNG 的拍摄 ISO（Exif）
+    /// 把图像实际算出来放进内存（半浮点、线性 Display P3，保留超过 1 和负的数值），之后只读这块内存
+    private func materialize(_ im: CIImage) -> CIImage {
+        let r = im.extent
+        guard !r.isInfinite, !r.isEmpty else { return im }
+        let w = max(1, Int(r.width.rounded(.up))), h = max(1, Int(r.height.rounded(.up)))
+        let rowBytes = w * 8
+        var data = Data(count: rowBytes * h)
+        data.withUnsafeMutableBytes { p in
+            guard let base = p.baseAddress else { return }
+            context.render(im, toBitmap: base, rowBytes: rowBytes,
+                           bounds: CGRect(x: r.minX, y: r.minY, width: CGFloat(w), height: CGFloat(h)),
+                           format: .RGBAh, colorSpace: ColorSpaces.linearP3)
+        }
+        return CIImage(bitmapData: data, bytesPerRow: rowBytes, size: CGSize(width: w, height: h),
+                       format: .RGBAh, colorSpace: ColorSpaces.linearP3)
+            .transformed(by: CGAffineTransform(translationX: r.minX, y: r.minY))
+    }
+
     /// DNG 的快门时间（秒）
     static func exposureTime(dng: Data) -> Float? {
         guard let src = CGImageSourceCreateWithData(dng as CFData, nil),
