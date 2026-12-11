@@ -1315,7 +1315,49 @@
    "label": "浅肤色色相离偏好中心（46.5°）多少度·原片",
    "tol": 2.0,
    "value": 3.2
+  },
+  "banding[Early iPhone]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "渐变色带（局部平均偏离平滑曲线，8 位码值 RMS）·Early iPhone",
+   "tol": 0.1,
+   "value": 0.2964
+  },
+  "false_color_near_white[Early iPhone]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "过曝附近假色（彩度）·Early iPhone",
+   "tol": 1.0,
+   "value": 0.0
+  },
+  "hue_drift_lab[Early iPhone]": {
+   "direction": "lower",
+   "gate": false,
+   "label": "等色相渐变 CIELAB 色相最大漂移（°，参考）·Early iPhone",
+   "tol": 2.0,
+   "value": 9.461
+  },
+  "hue_drift_oklab[Early iPhone]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "等色相渐变 Oklab 色相最大漂移（°）·Early iPhone",
+   "tol": 2.0,
+   "value": 8.5727
+  },
+  "ramp_reversal[Early iPhone]": {
+   "direction": "lower",
+   "gate": true,
+   "label": "灰阶渐变亮度回落（8 位级）·Early iPhone",
+   "tol": 0.3,
+   "value": 0.1806
+  },
+  "skin_hue_offset[Early iPhone]": {
+   "direction": "lower",
+   "gate": false,
+   "label": "浅肤色色相离偏好中心（46.5°）多少度·Early iPhone",
+   "tol": 2.0,
+   "value": 0.2
   }
  },
- "说明": "客观指标基准：来自提交 cc394a8 的 CI（高光修复：快到解码器上限处用少曝 2 档解码 + 按传感器通道封顶 / 判断“快到顶”）。相对上一个基准（097af68）接受的 5 项变化及原因：① 原片真实样片到顶像素 0.03%→0.86%：偏蓝的白云以前被解码器截暗（B 截在 1.0），现在按真实亮度进入曲线肩部，个别像素到 255；② Ektachrome 100VS / Kodachrome 64 过曝附近假色 +1.6：红色在快到顶前保留颜色（红车不再变粉），代价是最后 1/3 档残留少量彩度；③ Astia 100F 黄、Ektachrome 100VS 蓝 色相漂移 +2.2–2.4°：颜色更晚走向白色，LUT 自己在很亮的饱和色上的色相变化露出来（彩度 < 20 的最后 1 档），不改 LUT 本身。更新方法见 compare.py 开头。 之后加入（dacd939）：暗室拍屏幕两种拍摄曝光的亮度差，改之前 19.4 / 16.5 L*，现在 1.8 / 3.9 L*。"
+ "说明": "客观指标基准：来自提交 cc394a8 的 CI（高光修复：快到解码器上限处用少曝 2 档解码 + 按传感器通道封顶 / 判断“快到顶”）。相对上一个基准（097af68）接受的 5 项变化及原因：① 原片真实样片到顶像素 0.03%→0.86%：偏蓝的白云以前被解码器截暗（B 截在 1.0），现在按真实亮度进入曲线肩部，个别像素到 255；② Ektachrome 100VS / Kodachrome 64 过曝附近假色 +1.6：红色在快到顶前保留颜色（红车不再变粉），代价是最后 1/3 档残留少量彩度；③ Astia 100F 黄、Ektachrome 100VS 蓝 色相漂移 +2.2–2.4°：颜色更晚走向白色，LUT 自己在很亮的饱和色上的色相变化露出来（彩度 < 20 的最后 1 档），不改 LUT 本身。更新方法见 compare.py 开头。 之后加入（dacd939）：暗室拍屏幕两种拍摄曝光的亮度差，改之前 19.4 / 16.5 L*，现在 1.8 / 3.9 L*。\n2026-12-11：恢复“老 iPhone 质感”（Early iPhone），从运行 48681783210 加入它的 6 项指标作为基准。"
 }
