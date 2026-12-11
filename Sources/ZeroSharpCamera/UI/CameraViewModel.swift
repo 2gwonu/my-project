@@ -225,7 +225,12 @@ final class CameraViewModel: ObservableObject {
             .removeDuplicates()
             .sink { cam.setMirrorFront($0) }
             .store(in: &cancellables)
-        // 高光优先测光：需要自动亮度把成片亮度补回来，所以两个都打开才生效
+        // 胶片宽容度预留：需要自动亮度把成片亮度补回来
+        settings.$autoBrightness
+            .removeDuplicates()
+            .sink { cam.setCaptureReserve($0) }
+            .store(in: &cancellables)
+        // 亮处保护：需要自动亮度把成片亮度补回来，所以两个都打开才生效
         settings.$highlightProtect
             .combineLatest(settings.$autoBrightness)
             .map { $0 && $1 }
@@ -634,6 +639,7 @@ final class CameraViewModel: ObservableObject {
             biasEV: pipelineBias,
             crop: crop,
             autoBrightness: autoBrightnessActive,
+            protectBrightAreas: settings.highlightProtect && settings.autoBrightness,
             wbStrength: Float(settings.wbStrength),
             wbFixed: wbFixed,
             grainEnabled: settings.previewGrain,

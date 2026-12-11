@@ -19,7 +19,8 @@ final class AppSettings: ObservableObject {
         static let proRAW48 = "proRAW48"
         static let wbStrength = "wbStrength"
         static let showGrid = "showGrid"
-        static let highlightProtect = "highlightProtect"
+        // 旧键 "highlightProtect"（默认开）不再读取：改成新键、默认关，见 README“亮处保护”
+        static let highlightProtect = "brightAreaProtect"
         static let zebra = "zebra"
         static let showLevel = "showLevel"
         static let averageMB = "averagePhotoMB"
@@ -51,7 +52,7 @@ final class AppSettings: ObservableObject {
     @Published var wbStrength: Double { didSet { d.set(wbStrength, forKey: K.wbStrength) } }
     /// 取景框三分法网格线
     @Published var showGrid: Bool { didSet { d.set(showGrid, forKey: K.showGrid) } }
-    /// 高光优先测光（拍摄时自动防过曝）
+    /// 亮处保护：拍摄时少曝保住亮处 + 冲洗时为亮处把整张压暗（默认关：整张按中间调来，亮处更容易变白）
     @Published var highlightProtect: Bool { didSet { d.set(highlightProtect, forKey: K.highlightProtect) } }
     /// 取景框斑马纹（过曝警告）
     @Published var zebra: Bool { didSet { d.set(zebra, forKey: K.zebra) } }
@@ -141,7 +142,7 @@ final class AppSettings: ObservableObject {
             K.proRAW48: false,
             K.wbStrength: 0.7,
             K.showGrid: false,
-            K.highlightProtect: true,
+            K.highlightProtect: false,
             K.zebra: false,
             K.showLevel: true,
             K.averageMB: 0.0,
@@ -191,6 +192,7 @@ final class AppSettings: ObservableObject {
                            autoBrightness: autoBrightness,
                            wbStrength: Float(wbStrength),
                            useRAW9: useRAW9,
+                           protectBrightAreas: highlightProtect,
                            aspect: aspect)
     }
 }

@@ -8,6 +8,8 @@ struct PreviewState {
     var biasEV: Float = 0
     var crop: CGFloat = 1
     var autoBrightness = true
+    /// 亮处保护（和成片同一开关）
+    var protectBrightAreas = false
     var wbStrength: Float = 0.7
     /// 固定的白平衡校正（锁定 / 预设 / 手动时）；nil = 自动计算
     var wbFixed: SIMD3<Float>? = nil
@@ -258,7 +260,8 @@ final class PreviewProcessor {
                 if let ev = AutoExposure.compute(rgba: samples.values, width: samples.width, height: samples.height,
                                                  whiteLevel: ToneCurve.previewWhiteLevel,
                                                  contrast: ToneCurve.contrastExponent(st.look.contrast),
-                                                 frameEV100: frameEV100, captureOffset: offset, iso: frameISO) {
+                                                 frameEV100: frameEV100, captureOffset: offset, iso: frameISO,
+                                                 protectBrightAreas: st.protectBrightAreas) {
                     let sceneEV = ev + frameLogE
                     smoothedSceneEV = hasEV ? smoothedSceneEV + 0.4 * (sceneEV - smoothedSceneEV) : sceneEV
                 }

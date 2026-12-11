@@ -61,10 +61,13 @@ enum AutoExposure {
     ///   - captureOffset: 拍摄时故意少曝的量（EV，≤ 0）；只在不知道 EV100 时用来判断暗场景
     ///   - iso: 拍摄 ISO；等效 ISO（含冲洗提亮）超过 LowLight.isoCeiling 时不再提亮（暗处保持暗，见 LowLight）
     ///   - normalEV: 曝光正常时这条处理链的提亮量（RAW 用 LowLight.rawNormalEV，取景视频为 0）
+    ///   - protectBrightAreas: 亮处保护（设置里的开关，默认关）。关 = 只按中间调测光：
+    ///     不为窗户、灯、天空、屏幕这些亮处把整张照片压暗（这些地方会更容易变成一片白）。
+    ///     开 = 下面“胶片测光”和“高光”两节的全部做法（专业修图师的习惯，见 README）。
     /// - Returns: 全局曝光（EV），nil 表示样本不足
     static func compute(rgba: [Float], width: Int, height: Int, whiteLevel: Float, contrast: Float,
                         frameEV100: Float? = nil, captureOffset: Float = 0, iso: Float? = nil,
-                        normalEV: Float = 0) -> Float? {
+                        normalEV: Float = 0, protectBrightAreas: Bool = true) -> Float? {
         let n = rgba.count / 4
         guard n >= 16 else { return nil }
         let useCenter = width > 0 && height > 0 && width * height == n
@@ -175,7 +178,10 @@ enum AutoExposure {
         }
 
         var ev: Float
-        if isClipped {
+        if !protectBrightAreas {
+            // 亮处保护关：以中间调为准，不往暗的方向折中；没有亮处时照旧最多亮 0.3 档
+            ev = isClipped ? evMid : min(max(evHi, evMid), evMid + maxAboveMid)
+        } else if isClipped {
             // 已有到顶的地方：以中间调为准；只有大面积“还没到顶的亮区”才允许压暗
             ev = finish(min(max(evHi, evMid - largeHighlightStops * largeBright), evMid))
             // 暗场景（夜景、暗室里拍屏幕）例外：到顶的像素按到顶值算进去，和没截断时同一个公式照样保护高光。
@@ -192,7 +198,8 @@ enum AutoExposure {
             ev = finish(openHighlight(evHi: evHi, largeBright: largeBright))
         }
         // 白色锚定：大片白色表面（白墙、白柜门）拍成白的，不是灰的（见 WhiteAnchor）
-        ev = WhiteAnchor.lifted(ev: ev, evHi: evHi,
+        // （亮处保护关时，白墙提亮也不再为了亮处让步，只受“最多提亮 1.5 档”限制）
+        ev = WhiteAnchor.lifted(ev: ev, evHi: protectBrightAreas ? evHi : 8,
                                 result: WhiteAnchor.find(rgba: rgba, width: width, height: height, whiteLevel: whiteLevel),
                                 whiteLevel: whiteLevel, contrast: contrast,
                                 frameEV100: frameEV100, normalEV: normalEV)

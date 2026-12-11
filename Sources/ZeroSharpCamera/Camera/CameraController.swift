@@ -62,6 +62,8 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     /// 高光优先测光（只在 sessionQueue 访问）
     private let highlightGuard = HighlightGuard()
     private var highlightProtect = false
+    /// 自动亮度打开（只在 sessionQueue 访问）：拍摄时少曝的量成片会补回来，宽容度预留才有意义
+    private var captureReserve = false
     /// 点按测光中（高光保护暂停）
     private var spotActive = false
     /// 胶片宽容度预留（EV，≥ 0）：负片 / 黑白负片风格拍摄时额外少曝光这么多，冲洗时自动亮度补回
@@ -165,7 +167,16 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         if abs(extraBias(iso: iso) - appliedExtra) > 0.01 { applyTotalBias() }
     }
 
-    /// 负片 / 黑白负片风格的宽容度预留。和高光保护一样只在“高光优先测光 + 自动亮度”都打开时生效。
+    /// 自动亮度打开（成片会把拍摄时少曝的量补回来）。胶片宽容度预留只看这一项，不看亮处保护。
+    func setCaptureReserve(_ on: Bool) {
+        sessionQueue.async { [self] in
+            guard captureReserve != on else { return }
+            captureReserve = on
+            applyTotalBias()
+        }
+    }
+
+    /// 负片 / 黑白负片风格的宽容度预留。只在自动亮度打开时生效（和亮处保护无关）。
     func setFilmHeadroom(_ ev: Float) {
         sessionQueue.async { [self] in
             guard abs(filmHeadroom - ev) > 0.001 else { return }
@@ -184,9 +195,9 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     /// 额外曝光补偿（≤ 0）= 高光保护 + 宽容度预留，按 ISO 限幅：
     /// 光线好时（ISO < 400）合计最多少曝光 2 档（低 ISO 下补回 2 档的噪点很少），越暗允许得越少，避免暗部噪点太多。
     private func extraBias(iso: Float) -> Float {
-        guard highlightProtect, !spotActive, !manualExposureActive else { return 0 }
+        guard captureReserve, !spotActive, !manualExposureActive else { return 0 }
         let floor: Float = iso >= 3200 ? -0.3 : (iso >= 1600 ? -0.5 : (iso >= 800 ? -1.0 : (iso >= 400 ? -1.5 : -2.0)))
-        let guardBias = highlightGuard.bias
+        let guardBias = highlightProtect ? highlightGuard.bias : 0
         return min(max(guardBias - filmHeadroom, min(floor, guardBias)), 0)
     }
 
