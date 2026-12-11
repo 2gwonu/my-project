@@ -66,7 +66,7 @@ enum AutoExposure {
     ///   - captureOffset: 拍摄时故意少曝的量（EV，≤ 0）；只在不知道 EV100 时用来判断暗场景
     ///   - iso: 拍摄 ISO；等效 ISO（含冲洗提亮）超过 LowLight.isoCeiling 时不再提亮（暗处保持暗，见 LowLight）
     ///   - normalEV: 曝光正常时这条处理链的提亮量（RAW 用 LowLight.rawNormalEV，取景视频为 0）
-    ///   - protectBrightAreas: 亮处保护（设置里的开关，默认关）。关 = 只按中间调测光：
+    ///   - protectBrightAreas: 亮处保护（设置里的开关，默认开）。关 = 只按中间调测光：
     ///     不为窗户、灯、天空、屏幕这些亮处把整张照片压暗（这些地方会更容易变成一片白）。
     ///     开 = 下面“胶片测光”和“高光”两节的全部做法（专业修图师的习惯，见 README）。
     /// - Returns: 全局曝光（EV），nil 表示样本不足

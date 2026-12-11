@@ -19,8 +19,9 @@ final class AppSettings: ObservableObject {
         static let proRAW48 = "proRAW48"
         static let wbStrength = "wbStrength"
         static let showGrid = "showGrid"
-        // 旧键 "highlightProtect"（默认开）不再读取：改成新键、默认关，见 README“亮处保护”
-        static let highlightProtect = "brightAreaProtect"
+        // 2026-12-11 试过默认关（键 "brightAreaProtect"），你实拍两次说“整张比眼睛亮”，改回默认开；
+        // 换新键，让之前的试验状态不留下来，见 README“亮处保护”
+        static let highlightProtect = "brightAreaProtectOn"
         static let zebra = "zebra"
         static let showLevel = "showLevel"
         static let averageMB = "averagePhotoMB"
@@ -52,7 +53,7 @@ final class AppSettings: ObservableObject {
     @Published var wbStrength: Double { didSet { d.set(wbStrength, forKey: K.wbStrength) } }
     /// 取景框三分法网格线
     @Published var showGrid: Bool { didSet { d.set(showGrid, forKey: K.showGrid) } }
-    /// 亮处保护：拍摄时少曝保住亮处 + 冲洗时为亮处把整张压暗（默认关：整张按中间调来，亮处更容易变白）
+    /// 亮处保护：拍摄时少曝保住亮处 + 冲洗时为亮处把整张压暗（默认开；关 = 整张按中间调来，亮处更容易变白）
     @Published var highlightProtect: Bool { didSet { d.set(highlightProtect, forKey: K.highlightProtect) } }
     /// 取景框斑马纹（过曝警告）
     @Published var zebra: Bool { didSet { d.set(zebra, forKey: K.zebra) } }
@@ -142,7 +143,7 @@ final class AppSettings: ObservableObject {
             K.proRAW48: false,
             K.wbStrength: 0.7,
             K.showGrid: false,
-            K.highlightProtect: false,
+            K.highlightProtect: true,
             K.zebra: false,
             K.showLevel: true,
             K.averageMB: 0.0,

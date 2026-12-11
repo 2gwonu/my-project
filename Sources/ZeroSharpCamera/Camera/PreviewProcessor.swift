@@ -9,7 +9,7 @@ struct PreviewState {
     var crop: CGFloat = 1
     var autoBrightness = true
     /// 亮处保护（和成片同一开关）
-    var protectBrightAreas = false
+    var protectBrightAreas = true
     var wbStrength: Float = 0.7
     /// 固定的白平衡校正（锁定 / 预设 / 手动时）；nil = 自动计算
     var wbFixed: SIMD3<Float>? = nil

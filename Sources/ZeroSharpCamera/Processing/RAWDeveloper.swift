@@ -20,8 +20,8 @@ struct ProcessingSettings {
     var useRAW9 = false
     /// 拍摄时故意少曝的量（EV，≤ 0：高光保护 + 宽容度预留）；自动亮度判断“暗场景”时先加回来
     var captureOffset: Float = 0
-    /// 亮处保护（自动亮度为窗户、灯、天空等亮处把整张照片压暗）。默认关，见 AutoExposure.compute
-    var protectBrightAreas = false
+    /// 亮处保护（自动亮度为窗户、灯、天空等亮处把整张照片压暗）。默认开，见 AutoExposure.compute
+    var protectBrightAreas = true
     /// 画幅（成片最后一步从中心裁切；自动亮度、白平衡、取景校准统计仍按整幅 4:3，和取景框一致）
     var aspect: FrameAspect = .r4x3
     /// 左右镜像（前置摄像头打开“镜像”时，和取景框一致）。只翻转成片，DNG 原片保持真实方向
