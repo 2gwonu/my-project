@@ -509,10 +509,16 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     }
 
     private func finishAttach(_ device: AVCaptureDevice) {
-        // 关闭防抖：避免取景画面被裁切。只在不是 .off 时才设（会话运行中改连接属性会让相机再重新配置一次）
-        if let c = videoOutput.connection(with: .video), c.isVideoStabilizationSupported,
-           c.preferredVideoStabilizationMode != .off {
-            c.preferredVideoStabilizationMode = .off
+        // 取景防抖：用 iOS 17 起的“取景优化”防抖（.previewOptimized，苹果为拍照取景设计：延迟低、裁切少）。
+        // 以前关掉了（怕取景比照片裁得多），结果取景框跟着手抖，长焦尤其明显，看起来像“防抖没生效”。
+        // 拍照本身不受这个设置影响：照片用的是拍照输出，主摄和长焦的光学防抖由系统在曝光时自动使用（超广角没有光学防抖）。
+        // 代价：取景画面四边会比照片少一点点。这颗镜头的格式不支持时保持关闭，并在界面提示。
+        // 只在需要改时才设（会话运行中改连接属性会让相机再重新配置一次）
+        if let c = videoOutput.connection(with: .video), c.isVideoStabilizationSupported {
+            let want: AVCaptureVideoStabilizationMode =
+                device.activeFormat.isVideoStabilizationModeSupported(.previewOptimized) ? .previewOptimized : .off
+            if c.preferredVideoStabilizationMode != want { c.preferredVideoStabilizationMode = want }
+            if want == .off { onNotice?("这颗镜头的取景画面不支持防抖（拍照的光学防抖不受影响）") }
         }
         // 旋转协调器：拍摄时读取“水平拍摄角度”，写入照片方向（Apple 的 AVCam 示例也在非主线程创建）
         rotationCoordinator = AVCaptureDevice.RotationCoordinator(device: device, previewLayer: nil)
@@ -893,7 +899,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             let current = CMTimeGetSeconds(device.exposureDuration)
             let range = shutterRange(device)
             let t = min(max(manualShutter ?? (current.isFinite && current > 0 ? current : 1.0 / 60), range.lowerBound),
-                        manualShutter == nil ? min(range.upperBound, 1.0 / 15) : range.upperBound)
+                        manualShutter == nil ? min(range.upperBound, Self.slowestAutoShutter(device)) : range.upperBound)
             applyFrameLimits(device, exposure: t)
             device.setExposureModeCustom(duration: Self.exposureDuration(t, device),
                                          iso: iso, completionHandler: nil)
@@ -921,7 +927,8 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     /// 设备必须已经 lockForConfiguration。
     private func applyFrameLimits(_ device: AVCaptureDevice, exposure: Double) {
         let fps: Int32 = pressureLevel == .critical ? 15 : (pressureLevel == .serious ? 20 : 30)
-        let base = fps < 30 ? 1.0 / Double(fps) : 1.0 / 15
+        let slowest = Self.slowestAutoShutter(device)
+        let base = fps < 30 ? 1.0 / Double(fps) : slowest
         if exposure > base {
             var d = CMTime(seconds: min(exposure, shutterRange(device).upperBound), preferredTimescale: 1_000_000_000)
             // 不能超过格式支持的最长帧间隔（超出 AVFoundation 会抛异常）
@@ -932,8 +939,8 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             Self.setMaxFrameDuration(device, d)
         } else if fps < 30 {
             Self.setMaxFrameDuration(device, CMTime(value: 1, timescale: fps))
-        } else if device.activeFormat.videoSupportedFrameRateRanges.contains(where: { $0.minFrameRate <= 15 }) {
-            Self.setMaxFrameDuration(device, CMTime(value: 1, timescale: 15))
+        } else if device.activeFormat.videoSupportedFrameRateRanges.contains(where: { $0.minFrameRate <= 1 / base + 0.01 }) {
+            Self.setMaxFrameDuration(device, CMTime(value: 1, timescale: Int32((1 / base).rounded())))
         } else {
             device.activeVideoMaxFrameDuration = .invalid
         }
@@ -996,11 +1003,11 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             guard abs(iso - device.iso) > device.iso * 0.03 else { return }
             device.setExposureModeCustom(duration: AVCaptureDevice.currentExposureDuration, iso: iso, completionHandler: nil)
         } else {
-            // ISO 优先：调快门（自动快门最慢 1/15 秒，和自动曝光一样，手持不容易糊）
+            // ISO 优先：调快门（自动快门最慢 1/15 秒、长焦 1/30 秒，和自动曝光一样，手持不容易糊）
             let range = shutterRange(device)
             let cur = CMTimeGetSeconds(device.exposureDuration)
             guard cur.isFinite, cur > 0 else { return }
-            let t = min(max(cur * factor, range.lowerBound), min(range.upperBound, 1.0 / 15))
+            let t = min(max(cur * factor, range.lowerBound), min(range.upperBound, Self.slowestAutoShutter(device)))
             guard abs(t - cur) > cur * 0.03 else { return }
             device.setExposureModeCustom(duration: Self.exposureDuration(t, device),
                                          iso: AVCaptureDevice.currentISO, completionHandler: nil)
@@ -1107,11 +1114,22 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         })
     }
 
-    /// 暗处最低 15fps（快门最慢 1/15 秒）。默认情况下系统在很暗时会把帧率降得更低，
-    /// 取景卡顿、对焦和测光要等更多帧才能完成；手持拍照慢于 1/15 秒也容易糊。设备必须已经 lockForConfiguration。
+    /// 自动曝光时快门最慢多少秒（手持不糊）。
+    /// 依据：35mm 摄影的“安全快门 ≈ 1 / 等效焦距”经验法则，再算上光学防抖。
+    /// - 主摄（24mm，有光学防抖）、超广角（13mm，没有光学防抖）：1/15 秒，在经验法则（1/24、1/13 秒）附近或更安全；
+    /// - 长焦（iPhone 15 Pro 为 77mm）：经验法则要 1/77 秒。光学防抖能补几档苹果没有公布，按保守的 1.5 档算约 1/30 秒。
+    ///   以前长焦也是 1/15 秒：你拍的长焦原片快门 1/15–1/16 秒，比这个安全值慢 1 档。
+    /// 光线不够时由 ISO 补（噪点多一点，但不会糊）；手动快门不受这个限制。
+    static func slowestAutoShutter(_ device: AVCaptureDevice) -> Double {
+        device.deviceType == .builtInTelephotoCamera ? 1.0 / 30 : 1.0 / 15
+    }
+
+    /// 暗处最低帧率 = 1 / 最慢自动快门（15fps，长焦 30fps）。默认情况下系统在很暗时会把帧率降得更低，
+    /// 取景卡顿、对焦和测光要等更多帧才能完成；手持拍照太慢也容易糊。设备必须已经 lockForConfiguration。
     private static func capSlowestFrameRate(_ device: AVCaptureDevice) {
-        guard device.activeFormat.videoSupportedFrameRateRanges.contains(where: { $0.minFrameRate <= 15 }) else { return }
-        device.activeVideoMaxFrameDuration = CMTime(value: 1, timescale: 15)
+        let fps = (1 / slowestAutoShutter(device)).rounded()
+        guard device.activeFormat.videoSupportedFrameRateRanges.contains(where: { $0.minFrameRate <= fps + 0.01 }) else { return }
+        device.activeVideoMaxFrameDuration = CMTime(value: 1, timescale: Int32(fps))
     }
 
     /// 发热时降低取景帧率（serious → 20fps，critical → 15fps），恢复后回到 30fps。拍照画质不受影响。
