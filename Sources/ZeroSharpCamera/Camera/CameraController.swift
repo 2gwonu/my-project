@@ -512,13 +512,18 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         // 取景防抖：用 iOS 17 起的“取景优化”防抖（.previewOptimized，苹果为拍照取景设计：延迟低、裁切少）。
         // 以前关掉了（怕取景比照片裁得多），结果取景框跟着手抖，长焦尤其明显，看起来像“防抖没生效”。
         // 拍照本身不受这个设置影响：照片用的是拍照输出，主摄和长焦的光学防抖由系统在曝光时自动使用（超广角没有光学防抖）。
-        // 代价：取景画面四边会比照片少一点点。这颗镜头的格式不支持时保持关闭，并在界面提示。
+        // 代价：取景画面四边会比照片少一点。
+        // 选格式时已经优先选支持取景防抖的格式（见 rankedFormats）；这个格式不支持“取景优化”时退一步用标准防抖
+        // （视频录制用的那种，更稳，但取景会晚一两帧、裁得多一点）；两种都不支持才关闭，并在界面提示。
         // 只在需要改时才设（会话运行中改连接属性会让相机再重新配置一次）
-        if let c = videoOutput.connection(with: .video), c.isVideoStabilizationSupported {
-            let want: AVCaptureVideoStabilizationMode =
-                device.activeFormat.isVideoStabilizationModeSupported(.previewOptimized) ? .previewOptimized : .off
-            if c.preferredVideoStabilizationMode != want { c.preferredVideoStabilizationMode = want }
-            if want == .off { onNotice?("这颗镜头的取景画面不支持防抖（拍照的光学防抖不受影响）") }
+        if let c = videoOutput.connection(with: .video) {
+            let want = Self.previewStabilization(for: device.activeFormat)
+            if c.isVideoStabilizationSupported, c.preferredVideoStabilizationMode != want {
+                c.preferredVideoStabilizationMode = want
+            }
+            if want == .off || !c.isVideoStabilizationSupported {
+                onNotice?("这颗镜头的取景画面没有防抖（拍照的光学防抖不受影响）")
+            }
         }
         // 旋转协调器：拍摄时读取“水平拍摄角度”，写入照片方向（Apple 的 AVCam 示例也在非主线程创建）
         rotationCoordinator = AVCaptureDevice.RotationCoordinator(device: device, previewLayer: nil)
@@ -661,6 +666,13 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         return true
     }
 
+    /// 取景防抖：优先“取景优化”（苹果为拍照取景设计，延迟低、裁切少），其次标准防抖，都不支持才关闭
+    static func previewStabilization(for format: AVCaptureDevice.Format) -> AVCaptureVideoStabilizationMode {
+        if format.isVideoStabilizationModeSupported(.previewOptimized) { return .previewOptimized }
+        if format.isVideoStabilizationModeSupported(.standard) { return .standard }
+        return .off
+    }
+
     private static func rankedFormats(for device: AVCaptureDevice, want48: Bool) -> [AVCaptureDevice.Format] {
         let full = kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
         let video = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
@@ -687,6 +699,13 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             score -= abs(Double(d.width) - 1920) / 200
             if sub == full { score += 2 }
             if f.isGlobalToneMappingSupported { score += 3 }
+            // 支持取景防抖的格式优先（不影响拍照画质：照片尺寸、RAW 由上面的条件决定）。
+            // 以前选格式不看防抖，选中的格式不支持“取景优化”防抖，取景框一直没有防抖。
+            switch previewStabilization(for: f) {
+            case .previewOptimized: score += 40
+            case .standard: score += 20
+            default: break
+            }
             scored.append((f, score))
         }
         return scored.sorted { $0.score > $1.score }.map { $0.format }
