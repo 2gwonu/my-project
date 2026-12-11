@@ -90,6 +90,8 @@ final class RAWDeveloper {
     static var headroomEV: Float = 2
     /// 正常解码的最大通道在这个范围内从“正常解码”平滑换成“少曝解码 × 2^headroomEV”
     static let headroomBlend = SIMD2<Float>(0.80, 0.95)
+    /// 草稿小图最亮的通道低于这个值时不多解码（小图约 768 像素，长宽缩小约 5 倍，小亮点会被平均掉，所以比 0.80 留了余量）
+    static let headroomSkipBelow: Float = 0.6
 
     /// 对 CIRAWFilter 做“几乎零处理”设置。每一项都先检查是否支持。
     static func configure(_ raw: CIRAWFilter, settings: ProcessingSettings) {
@@ -142,6 +144,7 @@ final class RAWDeveloper {
         let autoWB = settings.wbFixed == nil && settings.wbNeutral == nil && settings.wbStrength > 0.001
         // 草稿解码（小图）：自动亮度、自动白平衡、取景校准统计都用它，不再为统计额外渲染一遍全尺寸成片
         var statsSource: CIImage?
+        var draftPeak: Float?        // 草稿小图里最亮的通道值（决定要不要多解码一份少曝的数据）
         if let small = CIRAWFilter(imageData: dng, identifierHint: "com.adobe.raw-image") {
             Self.configure(small, settings: settings)
             let native = small.nativeSize
@@ -183,6 +186,11 @@ final class RAWDeveloper {
                     if let again = draftSamples(small, crop: crop) { source = again }
                 }
                 statsSource = Self.ciImage(source)
+                var peak: Float = 0
+                for i in stride(from: 0, to: source.values.count, by: 4) {
+                    peak = max(peak, source.values[i], source.values[i + 1], source.values[i + 2])
+                }
+                draftPeak = peak
                 // 镜像的成片：统计小图也镜像，和取景帧逐格对得上（按颜色校准要逐格配对）
                 if settings.mirror { statsSource = statsSource?.oriented(.upMirrored) }
             }
@@ -197,7 +205,9 @@ final class RAWDeveloper {
         // 快到解码器上限的地方换成少曝解码的数据（见 headroomEV）
         let headroom = max(Self.headroomEV, 0)
         // 着色器加载失败时（界面已有红色提示）处理链本身就是简化模式，这里也不合并
-        if headroom > 0.001, let k = KernelLibrary.kernels {
+        // 整张都离解码器上限很远（草稿小图最亮处 < 0.6，留了余量：小图会把很小的亮点平均掉）就不用多解码，省一次全尺寸解码
+        let needHeadroom = (draftPeak ?? 1) >= Self.headroomSkipBelow
+        if headroom > 0.001, needHeadroom, let k = KernelLibrary.kernels {
             guard let hr = CIRAWFilter(imageData: dng, identifierHint: "com.adobe.raw-image") else {
                 throw DevelopError.cannotOpenRAW
             }
