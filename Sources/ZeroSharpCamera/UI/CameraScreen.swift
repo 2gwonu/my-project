@@ -560,7 +560,7 @@ struct CameraScreen: View {
             return
         }
         guard model.canShoot else { return }
-        if settings.selfTimer == 0 { UIImpactFeedbackGenerator(style: .medium).impactOccurred() }
+        // 按快门不震动：Taptic 震动正好落在曝光期间（室内 1/15–1/30 秒），会把照片震糊。系统相机按快门也不震。
         model.shutterPressed()
     }
 

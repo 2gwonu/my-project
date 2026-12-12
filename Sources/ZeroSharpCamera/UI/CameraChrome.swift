@@ -92,6 +92,27 @@ struct ReadoutBar: View {
     }
 }
 
+// MARK: - 手抖测量（拍照前“稳了再拍”）
+
+/// 最近一次陀螺仪读数：手机转动的角速度（弧度/秒，系统已扣除零漂）。
+/// 拍照时按它判断“现在曝光会不会糊”，见 CameraViewModel.waitUntilSteady。
+@MainActor
+enum ShakeMeter {
+    private(set) static var rate: Double = 0
+    private(set) static var stamp: CFTimeInterval = 0
+    /// 拍照前后这段时间里不发任何震动（Taptic 震动本身会把正在曝光的照片震糊）
+    static var quietUntil: CFTimeInterval = 0
+    static var quiet: Bool { CACurrentMediaTime() < quietUntil }
+
+    static func record(_ r: CMRotationRate) {
+        rate = (r.x * r.x + r.y * r.y + r.z * r.z).squareRoot()
+        stamp = CACurrentMediaTime()
+    }
+
+    /// 读数是否新鲜（陀螺仪停了、或者风格抽屉打开时不更新）
+    static var fresh: Bool { CACurrentMediaTime() - stamp < 0.1 }
+}
+
 // MARK: - 手机姿态：图标随手机旋转 + 水平仪
 
 /// 界面固定竖屏；手机横过来时，图标和文字转过来保持正向（专业相机的做法）。
@@ -107,11 +128,16 @@ final class MotionMonitor: ObservableObject {
 
     func start() {
         guard manager.isDeviceMotionAvailable, !manager.isDeviceMotionActive else { return }
-        manager.deviceMotionUpdateInterval = 1.0 / 30.0
+        // 60 次/秒：拍照前判断手抖要跟得上（按快门的那一下只持续约 0.1 秒）
+        manager.deviceMotionUpdateInterval = 1.0 / 60.0
         manager.startDeviceMotionUpdates(to: .main) { [weak self] motion, _ in
-            guard let g = motion?.gravity else { return }
+            guard let motion else { return }
+            let g = motion.gravity
             // 回调在主队列上
-            MainActor.assumeIsolated { self?.handle(gx: g.x, gy: g.y, gz: g.z) }
+            MainActor.assumeIsolated {
+                ShakeMeter.record(motion.rotationRate)
+                self?.handle(gx: g.x, gy: g.y, gz: g.z)
+            }
         }
     }
 
@@ -151,7 +177,7 @@ final class LevelModel: ObservableObject {
         let r = theta - s
         let show = !flat && abs(r) < 12
         let level = show && abs(r) < 0.8
-        if level && !isLevel { haptic.impactOccurred() }
+        if level && !isLevel && !ShakeMeter.quiet { haptic.impactOccurred() }
         horizonAngle = -theta
         residual = r
         snapped = s

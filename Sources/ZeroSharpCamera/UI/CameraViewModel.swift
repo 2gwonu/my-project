@@ -948,7 +948,14 @@ final class CameraViewModel: ObservableObject {
         guard canShoot else { return }
         let seconds = settings.selfTimer
         guard seconds > 0 else {
-            shutter()
+            guard !waitingSteady else { return }       // 等手稳的这一小会儿里再按，不重复拍
+            waitingSteady = true
+            ShakeMeter.quietUntil = CACurrentMediaTime() + 0.8
+            Task { @MainActor [weak self] in
+                await self?.waitUntilSteady()
+                self?.waitingSteady = false
+                self?.shutter()
+            }
             return
         }
         countdown = seconds
@@ -968,10 +975,36 @@ final class CameraViewModel: ObservableObject {
             }
             guard !Task.isCancelled else { return }
             self.countdown = 0
-            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            // 定时自拍就是为了不碰手机：时间到时不再震动（震动会把照片震糊）
+            ShakeMeter.quietUntil = CACurrentMediaTime() + 0.8
             self.shutter()
         }
     }
+
+    /// 稳了再拍：按快门时手指会把手机按得一晃（约 0.1 秒）。陀螺仪显示现在曝光会糊时，最多等 0.35 秒，稳下来立刻拍；
+    /// 等不到也照样拍。“会糊”按晃动造成的模糊超过 1.5 个像素算：
+    ///   模糊（像素）= 角速度 × 快门时间 × 焦距（像素）÷ 光学防抖的减抖倍数
+    /// 焦距（像素）= 4032 × 等效焦距 ÷ 36 mm（iPhone 15 Pro：超广角 13 mm、主摄 24 mm、2x 48 mm、3x 长焦 77 mm）。
+    /// 光学防抖按 4 倍（2 档）算，比苹果宣称的保守；超广角没有光学防抖，按 1 倍。
+    func waitUntilSteady() async {
+        let mm: Double, ois: Double
+        switch currentLens {
+        case .ultraWide: mm = 13; ois = 1
+        case .wide: mm = 24; ois = 4
+        case .wide2x: mm = 48; ois = 4
+        case .tele: mm = 77; ois = 4
+        case .front: return
+        }
+        let t = manualShutter ?? liveShutter
+        let focalPx = 4032 * mm / 36
+        let limit = 1.5 * ois / (focalPx * max(t, 1.0 / 8000))
+        let start = CACurrentMediaTime()
+        while ShakeMeter.fresh, ShakeMeter.rate > limit, CACurrentMediaTime() - start < 0.35 {
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+    }
+
+    private var waitingSteady = false
 
     func cancelSelfTimer() {
         timerTask?.cancel()

@@ -1150,8 +1150,14 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     /// - 长焦（iPhone 15 Pro 为 77mm）：经验法则要 1/77 秒。光学防抖能补几档苹果没有公布，按保守的 1.5 档算约 1/30 秒。
     ///   以前长焦也是 1/15 秒：你拍的长焦原片快门 1/15–1/16 秒，比这个安全值慢 1 档。
     /// 光线不够时由 ISO 补（噪点多一点，但不会糊）；手动快门不受这个限制。
+    /// 自动曝光允许的最慢快门（秒）。按“安全快门”1 / 等效焦距，像素级清晰再快一倍，光学防抖按 2 档算：
+    /// 主摄 24 mm → 1/48 × 4 ≈ 1/12，取 1/15；3x 长焦 77 mm → 1/154 × 4 ≈ 1/38，取 1/30；
+    /// 超广角 13 mm 没有光学防抖 → 1/26，取 1/30（以前是 1/15，暗处手一抖就糊）。
     static func slowestAutoShutter(_ device: AVCaptureDevice) -> Double {
-        device.deviceType == .builtInTelephotoCamera ? 1.0 / 30 : 1.0 / 15
+        switch device.deviceType {
+        case .builtInTelephotoCamera, .builtInUltraWideCamera: return 1.0 / 30
+        default: return 1.0 / 15
+        }
     }
 
     /// 暗处最低帧率 = 1 / 最慢自动快门（15fps，长焦 30fps）。默认情况下系统在很暗时会把帧率降得更低，
