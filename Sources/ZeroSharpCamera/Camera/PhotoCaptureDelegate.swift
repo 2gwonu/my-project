@@ -21,6 +21,7 @@ struct CaptureContext {
     let location: CLLocation?
     /// 色卡校准模式下拍的（只学颜色，不动亮度曲线和暗处曝光表）
     var chartCalibration: Bool = false
+    var manualMetering: Bool = false
 }
 
 struct CapturedRAW {

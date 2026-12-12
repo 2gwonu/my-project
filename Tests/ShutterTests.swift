@@ -4,6 +4,18 @@ import XCTest
 
 final class ShutterTests: XCTestCase {
     @MainActor
+    func testSettingsBlocksHardwareShutter() async {
+        let model = CameraViewModel(canWritePhotos: { true })
+        model.phase = .ready
+        model.previewPaused = true
+        XCTAssertFalse(model.canShoot)
+        model.shutterPressed()
+        XCTAssertEqual(model.processingCount, 0)
+        model.previewPaused = false
+        XCTAssertTrue(model.canShoot)
+    }
+
+    @MainActor
     func testDeniedWriteStopsCapture() async {
         let model = CameraViewModel(canWritePhotos: { false })
         model.phase = .ready

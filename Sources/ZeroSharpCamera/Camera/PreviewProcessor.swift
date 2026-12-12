@@ -300,7 +300,7 @@ final class PreviewProcessor {
                                     whiteLevel: ToneCurve.previewWhiteLevel,
                                     outputGamut: .sRGB,
                                     grainEnabled: st.grainEnabled,
-                                    seed: Float(frameIndex % 65_536),
+                                    seed: 37, // 静止画面不让颗粒和抖动每帧闪动，成片仍逐张随机
                                     dither: true,
                                     calibration: st.calibration,
                                     wbGains: smoothedWB)

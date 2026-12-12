@@ -3,6 +3,48 @@ import XCTest
 @testable import ZeroSharpCamera
 
 final class RenderingTests: XCTestCase {
+    func testFilmOpticsOnLampAndFlatField() throws {
+        let k = try XCTUnwrap(KernelLibrary.kernels)
+        let pipe = ImagePipeline()
+        let context = GPU.makeContext()
+        let field = solid(SIMD3(repeating: 0.02))
+        let lamp = solid(SIMD3(repeating: 1))
+            .cropped(to: CGRect(x: 124, y: 124, width: 8, height: 8)).composited(over: field)
+        func render(_ src: CIImage, _ bloom: Float, _ halo: Float) throws -> [Float] {
+            let out = pipe.applyFilmOptics(src, kernels: k, clipLevel: 1,
+                                           bloom: bloom, halation: halo, extent: extent)
+            return try XCTUnwrap(Readback.rgbaFloat(out, maxSide: 256, context: context)).values
+        }
+        let center = (128 * 256 + 128) * 4
+        let edge = center + 4 * 4
+        let flat = try render(field, 1, 1)
+        XCTAssertTrue(flat.allSatisfy { $0.isFinite })
+        XCTAssertEqual(flat[center], 0.02, accuracy: 0.0002)
+        let soft = try render(lamp, 0.5, 0)
+        let warm = try render(lamp, 0, 0.5)
+        let both = try render(lamp, 0.5, 0.5)
+        XCTAssertGreaterThanOrEqual(both[center], 0.999)
+        XCTAssertGreaterThan(soft[edge], 0.02)
+        XCTAssertEqual(soft[edge], soft[edge+2], accuracy: 0.001)
+        XCTAssertGreaterThan(warm[edge], warm[edge+1])
+        XCTAssertGreaterThan(warm[edge+1], warm[edge+2])
+        XCTAssertEqual(warm[edge+2], 0.02, accuracy: 0.0002)
+        XCTAssertGreaterThan(warm[edge], warm[edge + 32])
+        XCTAssertEqual(both[edge], soft[edge] + warm[edge] - 0.02, accuracy: 0.002)
+    }
+
+    func testHalationDoesNotOutlineEqualLuminanceColors() throws {
+        let k = try XCTUnwrap(KernelLibrary.kernels)
+        let base = solid(SIMD3(repeating: 0.18))
+        let red = solid(SIMD3(0.18 / 0.2289746, 0, 0))
+        let out = try XCTUnwrap(k.filmScatter.apply(extent: extent, arguments: [
+            base, base, base, red, Float(1), Float(0), CIVector(x: 0.14, y: 0.035, z: 0)
+        ]))
+        let p = try XCTUnwrap(Readback.rgbaFloat(out, maxSide: 256, context: GPU.makeContext())).values
+        XCTAssertEqual(p[0], 0.18, accuracy: 0.0005)
+        XCTAssertEqual(p[1], p[0], accuracy: 0.0005)
+    }
+
     func testHighlightShoulder() {
         let curve = ToneCurve(contrast: 1.25, white: 4)
         XCTAssertEqual(curve.display(0.18), 0.18, accuracy: 0.00001)

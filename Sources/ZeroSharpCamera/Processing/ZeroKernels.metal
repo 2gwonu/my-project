@@ -256,7 +256,7 @@ inline float valueNoise(float2 p, uint seed) {
 // 晶格永远不会对齐；哈希周期 2^32，100% 放大也看不到重复图案。
 // cell 是“颗粒尺寸”（像素）。尺寸小于 1 像素的层按面积平均效应衰减，
 // 这样同一张图在不同分辨率下观感一致（相当于把高分辨率颗粒缩小后的样子）。
-inline float grainNoise(float2 p, float cell, uint seed) {
+inline float grainNoise(float2 p, float cell, uint seed, float light) {
     float s0 = cell, s1 = cell * 1.85f, s2 = cell * 3.6f;
     float a0 = min(s0, 1.0f), a1 = min(s1, 1.0f), a2 = min(s2, 1.0f);
 
@@ -268,11 +268,14 @@ inline float grainNoise(float2 p, float cell, uint seed) {
     float2 r2 = float2(0.28f * p.x - 0.96f * p.y, 0.96f * p.x + 0.28f * p.y);
     float2 q2 = r2 / max(s2, 1.0f) + float2(3.71f, 61.37f);
 
-    float n = 0.63f * a0 * valueNoise(q0, seed)
-            + 0.29f * a1 * valueNoise(q1, seed + 7919u)
-            + 0.12f * a2 * valueNoise(q2, seed + 104729u);
-    // 归一化到单位标准差：0.452 = 单层标准差，0.7038 = sqrt(0.63² + 0.29² + 0.12²)
-    return n / (0.452f * 0.7038f);
+    // 负片暗部的有效感光颗粒少，团簇占比稍高。亮部更细密。
+    // 只改各频段的权重，不对坐标作逐像素缩放，避免亮度边缘颗粒撕裂。
+    float balance = smoothstep(0.12f, 0.84f, light);
+    float3 weights = mix(float3(0.57f, 0.34f, 0.14f), float3(0.69f, 0.24f, 0.08f), balance);
+    float3 layers = float3(a0 * valueNoise(q0, seed),
+                           a1 * valueNoise(q1, seed + 7919u),
+                           a2 * valueNoise(q2, seed + 104729u));
+    return dot(weights, layers) / (0.452f * length(weights));
 }
 
 // 峰值对焦用：取一个像素的近似感知亮度（开方）。暗处和亮处同样清晰的边缘得到差不多的响应。
@@ -293,7 +296,8 @@ inline float clipAmount(float3 rgb, float clipLevel) {
 // frac = 周围（长边 1.2% 范围）过曝面积的比例，由 zsClipMask 模糊得到。
 inline float scatterBoost(float3 rgb, float frac, float clipLevel) {
     float t = clipAmount(max(rgb, float3(0.0f)), clipLevel);
-    float over = 4.0f + 12.0f * (1.0f - clamp(frac / 0.6f, 0.0f, 1.0f));
+    // 平直窗边的覆盖率约 1/2，按大片高光处理；小光源仍保留补偿。
+    float over = 16.0f - 12.0f * smoothstep(0.0f, 0.5f, frac);
     return 1.0f + (over - 1.0f) * t;
 }
 
@@ -408,12 +412,21 @@ float4 zsFilmScatter(sample_t base, sample_t frac, sample_t bl, sample_t h,
     float3 rgb = base.rgb;
     float boost = zs::scatterBoost(max(rgb, float3(0.0f)), frac.r, clipLevel);
     float3 S = max(rgb, float3(0.0f)) * boost;
-    float3 o = rgb * (1.0f - bloom) + bl.rgb * (bloom / boost);
-    o += halation * max(h.rgb - S, float3(0.0f)) / boost;
-    return float4(max(o, float3(0.0f)), base.a);
+    // 已经剪白的灯芯有剩余光量，不能因为散射反而变成暗点。
+    float3 scattered = bl.rgb / boost - max(rgb, float3(0.0f));
+    float clipped = zs::clipAmount(max(rgb, float3(0.0f)), clipLevel);
+    float3 o = rgb + bloom * (scattered - clipped * min(scattered, float3(0.0f)));
+    // 只有周围的光比该处更亮才有可见的二次曝光。用亮度差约束逐通道差，
+    // 避免等亮红绿交界处、白墙细纹和暗处噪声也被描上红边。
+    float3 luma = zs::lumaP3();
+    float incident = dot(h.rgb, luma);
+    float excess = incident - dot(S, luma);
+    float visibility = smoothstep(0.0f, 0.40f * incident + 0.002f, excess);
+    o += halation * max(h.rgb - S, float3(0.0f)) * (visibility / boost);
+    return float4(o, base.a);
 }
 
-// 几级模糊按权重相加（柔光：1%、3%、8% 三级 = 0.40 / 0.35 / 0.25；光晕：0.3%、1%、3% = 0.25 / 0.45 / 0.30）。
+// 散射层的三级权重由 ImagePipeline 传入。
 // 在缩小的图上做，再放大回原尺寸（这些都是很柔的大范围光，缩小不损失细节）。
 // RAW 成片：正常解码（lo，苹果解码器把每个通道截在 1.0）和少曝解码（hi × scale，不截）合并。
 // 正常解码的最大通道在 a…b 之间平滑换成少曝解码；以下完全是正常解码，以上完全是少曝解码。见 RAWDeveloper.headroomEV。
@@ -525,7 +538,7 @@ float4 zsGrain(sampler src, float amount, float cell, float seed, float2 origin,
     float Y = max(dot(px.rgb, zs::lumaP3()), 0.0f);
     float L = clamp(pow(Y, 1.0f / 2.2f), 0.0f, 1.0f);
     float w = pow(clamp(4.0f * L * (1.0f - L), 0.0f, 1.0f), 0.8f);
-    float n = zs::grainNoise(dest.coord() - origin, cell, uint(seed));
+    float n = zs::grainNoise(dest.coord() - origin, cell, uint(seed), L);
     // 正负颗粒等幅，避免指数增益抬高中灰；限制极端峰值，减少高光亮点。
     float f = 1.0f + 0.5f * tanh(n * amount * 0.305f * w);
     return float4(px.rgb * f, px.a);

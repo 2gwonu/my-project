@@ -318,6 +318,9 @@ final class LUTStore {
     private var luts: [String: CubeLUT] = [:]
     private var baked: [String: BakedLUT] = [:]
     private var bakedOrder: [String] = []
+    // 64³ 的 RGBA Float 表每份 4 MiB；拖动强度时不能只按份数限制。
+    private let byteBudget = 96 * 1024 * 1024
+    private var bakedBytes = 0
 
     func set(_ lut: CubeLUT, for id: String) {
         lock.lock(); defer { lock.unlock() }
@@ -328,7 +331,9 @@ final class LUTStore {
         lock.lock(); defer { lock.unlock() }
         luts[id] = nil
         let prefix = id + "|"
-        baked = baked.filter { !$0.key.hasPrefix(prefix) }
+        for key in bakedOrder where key.hasPrefix(prefix) {
+            bakedBytes -= baked.removeValue(forKey: key)?.data.count ?? 0
+        }
         bakedOrder.removeAll { $0.hasPrefix(prefix) }
     }
 
@@ -348,6 +353,10 @@ final class LUTStore {
 
         lock.lock()
         if let hit = baked[key] {
+            if bakedOrder.last != key {
+                bakedOrder.removeAll { $0 == key }
+                bakedOrder.append(key)
+            }
             lock.unlock()
             return hit
         }
@@ -368,13 +377,17 @@ final class LUTStore {
                                    allowProtection: allow)
         }
         lock.lock()
+        defer { lock.unlock() }
+        // 预热和取景可能同时烘焙同一份，不能重复记账或把已删除的 LUT 放回缓存。
+        if let hit = baked[key] { return hit }
+        guard luts[style.id] != nil else { return nil }
         baked[key] = result
+        bakedBytes += result.data.count
         bakedOrder.append(key)
-        while bakedOrder.count > 60 {
+        while bakedOrder.count > 60 || bakedBytes > byteBudget {
             let old = bakedOrder.removeFirst()
-            baked[old] = nil
+            bakedBytes -= baked.removeValue(forKey: old)?.data.count ?? 0
         }
-        lock.unlock()
         return result
     }
 }

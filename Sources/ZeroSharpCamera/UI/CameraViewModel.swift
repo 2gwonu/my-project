@@ -94,6 +94,16 @@ final class CameraViewModel: ObservableObject {
     private var viewfinderSample: (image: CIImage, frame: FrameParameters)?
     private var referenceSample: StyleReference.Sources?
     private var sampleRenderScheduled = false
+    // 每份定格小图和它的测光参数成对更换。只复用同一份定格图上参数未变的结果。
+    private struct SampleKey: Equatable {
+        let styleID: String
+        let adjustments: StyleAdjustments
+        let native: Bool
+        let skin: Bool
+    }
+    private weak var renderedSource: CIImage?
+    private var renderedKeys: [String: SampleKey] = [:]
+    private var sampleGeneration = 0
     private lazy var sampleContext = GPU.makeContext()
     @Published var lastThumbnail: UIImage?
     @Published var processingCount = 0
@@ -670,7 +680,9 @@ final class CameraViewModel: ObservableObject {
         if open {
             refreshStyleSamples(newSnapshot: true)
         } else {
+            sampleGeneration &+= 1
             thumbnailsWanted = false
+            viewfinderSample = nil
         }
     }
 
@@ -722,22 +734,42 @@ final class CameraViewModel: ObservableObject {
         case .reference: source = referenceSample.map { (image: $0.small, frame: $0.frame) }
         }
         guard let source else { return }
-        var jobs: [ThumbnailRenderer.Job] = styles.map { style in
-            ThumbnailRenderer.Job(key: style.id, source: source.image, frame: source.frame,
-                                  look: look(for: style, adjustments: adjustmentStore.adjustments(for: style)))
+        let sameSource = renderedSource === source.image
+        var keys: [String: SampleKey] = [:]
+        var jobs: [ThumbnailRenderer.Job] = []
+        var reused: [String: CGImage] = [:]
+        func enqueue(_ key: String, _ style: FilmStyle, _ a: StyleAdjustments,
+                     _ image: CIImage, _ frame: FrameParameters, _ previous: CGImage?) {
+            let signature = SampleKey(styleID: style.id, adjustments: a, native: settings.nativeFilm,
+                                      skin: settings.skinDeYellow)
+            keys[key] = signature
+            if sameSource, renderedKeys[key] == signature, let previous {
+                reused[key] = previous
+            } else {
+                jobs.append(ThumbnailRenderer.Job(key: key, source: image, frame: frame,
+                                                  look: look(for: style, adjustments: a)))
+            }
+        }
+        for style in styles {
+            enqueue(style.id, style, adjustmentStore.adjustments(for: style),
+                    source.image, source.frame, styleThumbnails[style.id])
         }
         if mode == .reference, let ref = referenceSample {
             var withGrain = ref.frame
             withGrain.grainEnabled = true
-            jobs.append(ThumbnailRenderer.Job(key: "big:selected", source: ref.large, frame: withGrain,
-                                              look: look(for: selectedStyle, adjustments: adjustments)))
-            jobs.append(ThumbnailRenderer.Job(key: "big:original", source: ref.large, frame: ref.frame,
-                                              look: look(for: .original, adjustments: FilmStyleDefaults.original)))
+            enqueue("big:selected", selectedStyle, adjustments, ref.large, withGrain, referenceLarge)
+            enqueue("big:original", .original, FilmStyleDefaults.original, ref.large, ref.frame, referenceOriginalLarge)
         }
-        thumbnailRenderer.render(jobs) { result in
+        sampleGeneration &+= 1
+        let generation = sampleGeneration
+        guard !jobs.isEmpty else { return }
+        thumbnailRenderer.render(jobs) { [weak self, keys, reused, image = source.image] result in
             Task { @MainActor [weak self] in
-                guard let self, self.sampleMode == mode else { return }
-                var thumbs = result
+                guard let self, self.drawerOpen, self.sampleMode == mode,
+                      self.sampleGeneration == generation else { return }
+                self.renderedSource = image
+                self.renderedKeys = keys
+                var thumbs = reused.merging(result) { _, fresh in fresh }
                 let selected = thumbs.removeValue(forKey: "big:selected")
                 let original = thumbs.removeValue(forKey: "big:original")
                 self.styleThumbnails = thumbs
@@ -947,7 +979,7 @@ final class CameraViewModel: ObservableObject {
     @Published private var sceneActive = true
 
     var canShoot: Bool {
-        sceneActive && !viewerOpen && phase == .ready && !lensSwitching && shutterReady &&
+        sceneActive && !viewerOpen && !previewPaused && phase == .ready && !lensSwitching && shutterReady &&
         interruption == nil && CapturePolicy.hasCapacity(pending: processingCount,
             highResolution: rawPixels >= 40_000_000 || settings.proRAW48)
     }
@@ -1051,12 +1083,12 @@ final class CameraViewModel: ObservableObject {
             biasEV: pipelineBias,
             lens: currentLens,
             crop: crop,
-            previewStats: camera.preview.currentStats,
+            previewStats: (chartMode || settings.previewCalibration) ? camera.preview.currentStats : nil,
             exposureKey: camera.preview.currentExposureKey,
             settings: processing,
             isMonochrome: style.isMonochrome || style.category == .blackWhite,
             location: settings.saveLocation ? location.currentLocation : nil,
-            chartCalibration: chartMode
+            chartCalibration: chartMode, manualMetering: spotMetering || manualExposureActive
         )
         processingCount += 1
         camera.capture(context: context)
@@ -1083,7 +1115,7 @@ final class CameraViewModel: ObservableObject {
                         }
                     }
                     let res = try developer.develop(dng: raw.dng, look: ctx.look, biasEV: ctx.biasEV,
-                                                    crop: ctx.crop, settings: ctx.settings)
+                                                    crop: ctx.crop, settings: ctx.settings, collectStats: ctx.previewStats != nil)
                     guard let encoded = res.encoded else { throw DevelopError.encodeFailed }
                     let thumb = res.thumbnail
                     let stats = res.stats
@@ -1092,6 +1124,7 @@ final class CameraViewModel: ObservableObject {
                     let totalBytes = encoded.count + (ctx.settings.saveDNG ? raw.dng.count : 0)
                     Task { @MainActor [weak self] in self?.settings.recordPhotoSize(bytes: totalBytes) }
                     let report = res.report
+                    let stabilization = raw.lensStabilization
                     let saveStart = CACurrentMediaTime()
                     PhotoLibraryService.save(encoded: encoded, uti: res.uti,
                                              dng: ctx.settings.saveDNG ? raw.dng : nil,
@@ -1099,7 +1132,7 @@ final class CameraViewModel: ObservableObject {
                         let saveMS = Int(((CACurrentMediaTime() - saveStart) * 1000).rounded())
                         Task { @MainActor [weak self] in
                             self?.lastDevelopInfo = Self.describe(report, waitMS: waitMS, saveMS: saveMS,
-                                                                  lensStabilization: raw.lensStabilization)
+                                                                  lensStabilization: stabilization)
                         }
                         Task { @MainActor [weak self] in
                             self?.finishCapture(saveResult: saveResult, thumbnail: thumb, stats: stats, wbGains: wb,
@@ -1205,8 +1238,7 @@ final class CameraViewModel: ObservableObject {
             // 不进校准曲线（否则会把正常光线下的取景也带暗）
             var exposureMismatch = false
             // 点按测光的照片不参与（那时取景框和成片的亮度都由相机测光决定，不是这里要修的问题）
-            let spotMetered = !context.settings.autoBrightness && settings.autoBrightness
-            if !spotMetered, let key = context.exposureKey,
+            if !context.manualMetering, let key = context.exposureKey,
                let delta = CalibrationStore.exposureDelta(preview: preview, final: final) {
                 exposureMismatch = calibrationStore.updateExposure(lensKey: lensKey, exposureKey: key, delta: delta)
             }
@@ -1252,7 +1284,7 @@ final class CameraViewModel: ObservableObject {
     }
 
     /// 快速预览（小尺寸）
-    func previewRedevelop(dng: Data, record: CaptureRecord?, style: FilmStyle, adjustments a: StyleAdjustments,
+    func previewRedevelop(source: RAWDeveloper.PreviewSource, record: CaptureRecord?, style: FilmStyle, adjustments a: StyleAdjustments,
                           completion: @escaping @MainActor (CGImage?) -> Void) {
         let look = self.look(for: style, adjustments: a)
         let settings = redevelopSettings(record)
@@ -1261,9 +1293,8 @@ final class CameraViewModel: ObservableObject {
         let bias = record?.biasEV ?? 0
         let developer = self.developer
         developQueue.async {
-            let res = try? developer.develop(dng: dng, look: look, biasEV: bias, crop: crop,
-                                             settings: settings, scale: 0.35, encode: false)
-            let image = res?.image
+            let image = try? developer.preview(source: source, look: look, biasEV: bias,
+                                               crop: crop, settings: settings)
             Task { @MainActor in completion(image) }
         }
     }
@@ -1282,7 +1313,7 @@ final class CameraViewModel: ObservableObject {
         developQueue.async {
             do {
                 let res = try developer.develop(dng: dng, look: look, biasEV: bias, crop: crop,
-                                                settings: settings)
+                                                settings: settings, collectStats: false)
                 guard let encoded = res.encoded else { throw DevelopError.encodeFailed }
                 let thumb = res.thumbnail
                 PhotoLibraryService.save(encoded: encoded, uti: res.uti, dng: nil) { saveResult in

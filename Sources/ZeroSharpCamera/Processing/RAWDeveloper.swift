@@ -3,7 +3,7 @@ import QuartzCore
 import Foundation
 import ImageIO
 
-struct ProcessingSettings {
+struct ProcessingSettings: Equatable {
     var fileFormat: OutputFileFormat = .jpeg
     var quality: Float = 0.94
     var saveDNG = false
@@ -22,7 +22,7 @@ struct ProcessingSettings {
     var captureOffset: Float = 0
     /// 亮处保护（自动亮度为窗户、灯、天空等亮处把整张照片压暗）。默认开，见 AutoExposure.compute
     var protectBrightAreas = true
-    /// 画幅（成片最后一步从中心裁切；自动亮度、白平衡、取景校准统计仍按整幅 4:3，和取景框一致）
+    /// 画幅（成片最后一步从中心裁切；自动亮度、白平衡、取景校准统计使用选定画幅，和取景框一致）
     var aspect: FrameAspect = .r4x3
     /// 左右镜像（前置摄像头打开“镜像”时，和取景框一致）。只翻转成片，DNG 原片保持真实方向
     var mirror = false
@@ -140,16 +140,63 @@ final class RAWDeveloper {
         // 注意：boostShadowAmount 保持系统默认，不同系统版本对它的“中性值”定义不明确，贸然设为 0 可能压黑暗部。
     }
 
+    /// 每次打开重新冲洗只保留当前 DNG 的一份小图。缓存只在 developQueue 访问，
+    /// 关闭页面就随会话释放。导出始终从原始数据全尺寸冲洗。
+    final class PreviewSource {
+        let dng: Data
+        fileprivate var cached: (settings: ProcessingSettings, contrast: Float, crop: CGFloat,
+                                 bias: Float, scene: CIImage, frame: FrameParameters)?
+        init(dng: Data) { self.dng = dng }
+    }
+
+    func preview(source: PreviewSource, look: LookParameters, biasEV: Float,
+                 crop: CGFloat, settings: ProcessingSettings) throws -> CGImage {
+        // 对比度影响自动曝光；柔光、光晕、颗粒和 LUT 只影响后面的渲染。
+        if let c = source.cached, c.settings == settings, c.crop == crop,
+           c.contrast == look.contrast, c.bias == biasEV {
+            return try render(c.scene, look: look, frame: c.frame, aspect: settings.aspect)
+        }
+        source.cached = nil
+        let result = try develop(dng: source.dng, look: look, biasEV: biasEV, crop: crop,
+                                 settings: settings, scale: 0.35, encode: false) { scene, frame in
+            source.cached = (settings, look.contrast, crop, biasEV, scene, frame)
+        }
+        return result.image
+    }
+
+    private func render(_ scene: CIImage, look: LookParameters, frame: FrameParameters,
+                        aspect: FrameAspect) throws -> CGImage {
+        let final = aspect.crop(pipeline.process(scene: scene, look: look, frame: frame).image)
+        guard let cg = context.createCGImage(final, from: final.extent, format: .RGBA8,
+                                              colorSpace: frame.outputGamut.colorSpace) else {
+            throw DevelopError.renderFailed
+        }
+        return cg
+    }
+
     /// - Parameters:
     ///   - scale: 1 = 全尺寸；小于 1 用于“重新冲洗”的快速预览
     ///   - encode: 是否编码 JPEG/HEIC
     func develop(dng: Data, look: LookParameters, biasEV: Float, crop: CGFloat,
-                 settings: ProcessingSettings, scale: Float = 1, encode: Bool = true) throws -> DevelopResult {
+                 settings: ProcessingSettings, scale: Float = 1, encode: Bool = true,
+                 collectStats: Bool = true,
+                 prepared: ((CIImage, FrameParameters) -> Void)? = nil) throws -> DevelopResult {
         guard let raw = CIRAWFilter(imageData: dng, identifierHint: "com.adobe.raw-image") else {
             throw DevelopError.cannotOpenRAW
         }
         let originalBaseline = raw.baselineExposure
-        let shotEV100 = Self.ev100(dng: dng)
+        // 预览长边最多 1536，避免 48MP 的预览也走全尺寸光学渲染路径。
+        let nativeLong = Float(max(raw.nativeSize.width, raw.nativeSize.height))
+        let scale = prepared == nil ? scale : min(scale, 1536 * Float(max(crop, 1)) / max(nativeLong, 1))
+        let needsStats = encode && collectStats
+        let sourceProps = CGImageSourceCreateWithData(dng as CFData, nil).flatMap {
+            CGImageSourceCopyPropertiesAtIndex($0, 0, nil) as? [String: Any]
+        }
+        let exif = sourceProps?[kCGImagePropertyExifDictionary as String] as? [String: Any]
+        let iso = (exif?[kCGImagePropertyExifISOSpeedRatings as String] as? [NSNumber])?.first?.floatValue ?? 0
+        let t = (exif?[kCGImagePropertyExifExposureTime as String] as? NSNumber)?.floatValue ?? 0
+        let n = (exif?[kCGImagePropertyExifFNumber as String] as? NSNumber)?.floatValue ?? 0
+        let shotEV100 = AutoExposure.ev100(iso: iso, exposureTime: t, fNumber: n)
         // 判断场景实际有多亮（中灰偏移、白墙门槛）用的 EV100 要加上 DNG 的 BaselineExposure：
         // 苹果每颗镜头的 RAW 数据刻度不同（同一面墙、同一时间：超广角 +1.0、主摄 +0.03、长焦 +1.4 档），
         // 不加时长焦把场景算暗约 1.5 档，被当成“更暗的房间”冲暗；加上后三颗镜头算出的墙亮度相差约 0.3 档。
@@ -158,12 +205,12 @@ final class RAWDeveloper {
         // 正常曝光也要多提亮这么多。不加时暗处长焦比主摄早 1.5 档被限住、冲得更暗。
         // 按苹果自己的标定（ISO 是按加了 BaselineExposure 的成片定的），同样的拍摄 ISO 允许同样的成片亮度。
         // 代价：长焦像素小，同样亮度下噪点比主摄多（这本来就是长焦的物理限制）。
-        let shotISO = Self.iso(dng: dng)
+        let shotISO: Float? = iso > 0 && iso.isFinite ? iso : nil
         let meterISO = shotISO.map { $0 / exp2f(originalBaseline) }
         var report = DevelopReport()
         report.iso = shotISO
         report.ev100 = shotEV100
-        report.shutter = Self.exposureTime(dng: dng)
+        report.shutter = t > 0 && t.isFinite ? t : nil
         var tMark = CACurrentMediaTime()
         func lap() -> Int {
             let now = CACurrentMediaTime()
@@ -225,7 +272,7 @@ final class RAWDeveloper {
                     small.neutralTint = n.y
                     if let again = draftSamples(small, crop: crop, aspect: settings.aspect) { source = again }
                 }
-                statsSource = Self.ciImage(source)
+                if needsStats { statsSource = Self.ciImage(source) }
                 var peak: Float = 0
                 for i in stride(from: 0, to: source.values.count, by: 4) {
                     peak = max(peak, source.values[i], source.values[i + 1], source.values[i + 2])
@@ -285,14 +332,8 @@ final class RAWDeveloper {
         // 解码器最终用的色温 → 换算回传感器通道的矩阵（判断“真的快过曝”用，见 SensorHeadroom）
         frame.sensorMatrix = SensorHeadroom.matrix(dng: dng, temperature: raw.neutralTemperature)
         frame.sensorCap = true
-        let out = pipeline.process(scene: scene, look: look, frame: frame)
-        let finalImage = settings.aspect.crop(out.image)
-        let extent = finalImage.extent
-
-        guard let cg = context.createCGImage(finalImage, from: extent, format: .RGBA8,
-                                             colorSpace: settings.outputGamut.colorSpace) else {
-            throw DevelopError.renderFailed
-        }
+        let cg = try render(scene, look: look, frame: frame, aspect: settings.aspect)
+        prepared?(scene, frame)
         report.renderMS = lap()
 
         var stats: ImageStats?
@@ -309,18 +350,17 @@ final class RAWDeveloper {
         }
 
         // 缩略图从已经渲染好的成片缩小（以前从处理链重新算一遍全尺寸成片再缩小，你实测“统计 + 缩略图”2.7 秒）
-        let thumbSource = Readback.downscaled(CIImage(cgImage: cg), maxSide: 360)
-        let thumb = context.createCGImage(thumbSource.image,
-                                          from: CGRect(x: 0, y: 0, width: thumbSource.width, height: thumbSource.height),
-                                          format: .RGBA8, colorSpace: ColorSpaces.sRGB)
+        var thumb: CGImage?
+        if encode {
+            let small = Readback.downscaled(CIImage(cgImage: cg), maxSide: 360)
+            thumb = context.createCGImage(small.image,
+                from: CGRect(x: 0, y: 0, width: small.width, height: small.height),
+                format: .RGBA8, colorSpace: ColorSpaces.sRGB)
+        }
 
         report.extraMS = lap()
         var encoded: Data?
         if encode {
-            var sourceProps: [String: Any]?
-            if let src = CGImageSourceCreateWithData(dng as CFData, nil) {
-                sourceProps = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [String: Any]
-            }
             guard let data = PhotoEncoder.encode(cg, format: settings.fileFormat, quality: settings.quality,
                                                  gamut: settings.outputGamut, sourceProperties: sourceProps) else {
                 throw DevelopError.encodeFailed
@@ -335,19 +375,6 @@ final class RAWDeveloper {
 
     // MARK: - RAW 白平衡求解
 
-    /// DNG 的拍摄参数（Exif 的 ISO、快门、光圈）→ EV100；自动亮度用它判断场景本来有多亮
-    static func ev100(dng: Data) -> Float? {
-        guard let src = CGImageSourceCreateWithData(dng as CFData, nil),
-              let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [String: Any],
-              let exif = props[kCGImagePropertyExifDictionary as String] as? [String: Any],
-              let t = (exif[kCGImagePropertyExifExposureTime as String] as? NSNumber)?.floatValue,
-              let n = (exif[kCGImagePropertyExifFNumber as String] as? NSNumber)?.floatValue,
-              let iso = (exif[kCGImagePropertyExifISOSpeedRatings as String] as? [NSNumber])?.first?.floatValue
-        else { return nil }
-        return AutoExposure.ev100(iso: iso, exposureTime: t, fNumber: n)
-    }
-
-    /// DNG 的拍摄 ISO（Exif）
     /// 把图像实际算出来放进内存（半浮点、线性 Display P3，保留超过 1 和负的数值），之后只读这块内存
     private func materialize(_ im: CIImage) -> CIImage {
         let r = im.extent
@@ -364,26 +391,6 @@ final class RAWDeveloper {
         return CIImage(bitmapData: data, bytesPerRow: rowBytes, size: CGSize(width: w, height: h),
                        format: .RGBAh, colorSpace: ColorSpaces.linearP3)
             .transformed(by: CGAffineTransform(translationX: r.minX, y: r.minY))
-    }
-
-    /// DNG 的快门时间（秒）
-    static func exposureTime(dng: Data) -> Float? {
-        guard let src = CGImageSourceCreateWithData(dng as CFData, nil),
-              let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [String: Any],
-              let exif = props[kCGImagePropertyExifDictionary as String] as? [String: Any],
-              let t = (exif[kCGImagePropertyExifExposureTime as String] as? NSNumber)?.floatValue, t > 0
-        else { return nil }
-        return t
-    }
-
-    static func iso(dng: Data) -> Float? {
-        guard let src = CGImageSourceCreateWithData(dng as CFData, nil),
-              let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [String: Any],
-              let exif = props[kCGImagePropertyExifDictionary as String] as? [String: Any],
-              let iso = (exif[kCGImagePropertyExifISOSpeedRatings as String] as? [NSNumber])?.first?.floatValue,
-              iso > 0
-        else { return nil }
-        return iso
     }
 
     private func draftSamples(_ filter: CIRAWFilter, crop: CGFloat, aspect: FrameAspect) -> (values: [Float], width: Int, height: Int)? {

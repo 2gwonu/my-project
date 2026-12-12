@@ -237,7 +237,7 @@ struct RedevelopView: View {
     let assetID: String
     @Environment(\.dismiss) private var dismiss
 
-    @State private var dng: Data?
+    @State private var source: RAWDeveloper.PreviewSource?
     @State private var loadError: String?
     @State private var styleID: String = FilmStyle.originalID
     @State private var adjustments = FilmStyleDefaults.original
@@ -260,7 +260,7 @@ struct RedevelopView: View {
                     }
                     if let loadError {
                         Text(loadError).foregroundStyle(.secondary).padding()
-                    } else if dng == nil || rendering {
+                    } else if source == nil || rendering {
                         ProgressView().tint(.white)
                     }
                 }
@@ -294,15 +294,21 @@ struct RedevelopView: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(exporting ? "导出中…" : "导出新照片") { export() }
-                        .disabled(dng == nil || exporting)
+                        .disabled(source == nil || exporting)
                 }
             }
         }
         .onAppear(perform: load)
-        .onChange(of: adjustments) { _, _ in renderPreview() }
+        .onChange(of: PreviewChoice(style: styleID, adjustments: adjustments)) { _, _ in renderPreview() }
+    }
+
+    private struct PreviewChoice: Equatable {
+        let style: String
+        let adjustments: StyleAdjustments
     }
 
     private func load() {
+        guard source == nil else { return }
         styleID = model.selectedStyleID
         adjustments = model.adjustments
         // DNG 可能和照片合并保存（附加资源），也可能单独存成了另一张照片
@@ -311,7 +317,7 @@ struct RedevelopView: View {
             Task { @MainActor in
                 switch result {
                 case .success(let data):
-                    dng = data
+                    source = RAWDeveloper.PreviewSource(dng: data)
                     renderPreview()
                 case .failure(let error):
                     loadError = error.localizedDescription
@@ -323,31 +329,32 @@ struct RedevelopView: View {
     private func choose(_ s: FilmStyle) {
         styleID = s.id
         adjustments = s.defaults
-        renderPreview()
     }
 
     private func renderPreview() {
-        guard let dng else { return }
+        guard let source else { return }
         if rendering {
             pendingRender = true
             return
         }
         rendering = true
-        model.previewRedevelop(dng: dng, record: model.record(for: assetID), style: style,
+        model.previewRedevelop(source: source, record: model.record(for: assetID), style: style,
                                adjustments: adjustments) { image in
-            if let image { previewImage = image }
             rendering = false
             if pendingRender {
                 pendingRender = false
                 renderPreview()
+            } else {
+                previewImage = image
+                loadError = image == nil ? "预览冲洗失败，请重试或换一个风格" : nil
             }
         }
     }
 
     private func export() {
-        guard let dng else { return }
+        guard let source else { return }
         exporting = true
-        model.exportRedevelop(dng: dng, record: model.record(for: assetID), style: style,
+        model.exportRedevelop(dng: source.dng, record: model.record(for: assetID), style: style,
                               adjustments: adjustments) { ok in
             exporting = false
             if ok { dismiss() }

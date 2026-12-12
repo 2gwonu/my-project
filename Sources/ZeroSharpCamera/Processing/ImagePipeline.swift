@@ -235,6 +235,7 @@ final class ImagePipeline {
                 cube.setValue(ColorSpaces.sRGB, forKey: "inputColorSpace")
                 cubeValue = cal
             }
+            defer { cube.setValue(nil, forKey: kCIInputImageKey) }
             cube.setValue(img, forKey: kCIInputImageKey)
             if let o = cube.outputImage { img = o.cropped(to: extent) }
         } else if let cal = frame.calibration, !cal.isIdentity, let curves {
@@ -244,6 +245,7 @@ final class ImagePipeline {
                 curves.setValue(ColorSpaces.sRGB, forKey: "inputColorSpace")
                 curvesValue = cal
             }
+            defer { curves.setValue(nil, forKey: kCIInputImageKey) }
             curves.setValue(img, forKey: kCIInputImageKey)
             if let o = curves.outputImage { img = o.cropped(to: extent) }
         }
@@ -286,11 +288,23 @@ final class ImagePipeline {
     /// Core Image 会把几级模糊和合成拼成一个很大的 GPU 程序，实测在模拟器里编译失败（出图大块变黑），也慢得多。
     static let opticsWorkLong: CGFloat = 1024
 
-    private func applyFilmOptics(_ img: CIImage, kernels k: ZSKernels, clipLevel: Float,
+    func applyFilmOptics(_ img: CIImage, kernels k: ZSKernels, clipLevel: Float,
                                  bloom: Float, halation: Float, extent: CGRect) -> CIImage {
         let clip = max(clipLevel, 1e-4)
         let longSide = max(extent.width, extent.height)
         guard longSide >= 2 else { return img }
+        let useBloom = bloom > 0.001
+        let useHalo = halation > 0.001
+        guard useBloom || useHalo else { return img }
+        // CIImage 已包含渲染所需的输入。复用滤镜时不让它持有上一帧的 RAW 数据。
+        defer {
+            preBlur.inputImage = nil
+            blurMask.inputImage = nil
+            blur1.inputImage = nil
+            blur2.inputImage = nil
+            blur3.inputImage = nil
+            blur4.inputImage = nil
+        }
         // 缩小：先按缩小倍数做一点模糊（防止细小的亮点在缩小时漏掉或闪烁，能量守恒），再线性采样。
         let s = min(1, Self.opticsWorkLong / longSide)
         let toSmall = CGAffineTransform(translationX: -extent.minX, y: -extent.minY).concatenating(CGAffineTransform(scaleX: s, y: s))
@@ -305,7 +319,7 @@ final class ImagePipeline {
             explicit ? materialize(im.cropped(to: smallExtent)) : im.cropped(to: smallExtent)
         }
         func shrink(_ im: CIImage) -> CIImage {
-            guard s < 0.999 else { return im.transformed(by: toSmall) }
+            guard s < 1 else { return im.transformed(by: toSmall) }
             preBlur.inputImage = im.clampedToExtent()
             preBlur.radius = Float(0.5 / s)
             let blurred = preBlur.outputImage ?? im.clampedToExtent()
@@ -326,24 +340,36 @@ final class ImagePipeline {
         // 2. 散射源（原图上按过曝程度补回能量）→ 缩小 → 四级模糊
         guard let source = k.scatterSource.apply(extent: extent, arguments: [img, frac, clip]) else { return img }
         let clamped = fix(shrink(source)).clampedToExtent()
-        let blurs = [blur1, blur2, blur3, blur4]
-        let radii: [Float] = [0.003, 0.010, 0.030, 0.080]
-        var b: [CIImage] = []
-        for (f, r) in zip(blurs, radii) {
-            f.inputImage = clamped
-            f.radius = r * L
-            guard let o = f.outputImage?.cropped(to: smallExtent) else { return img }
-            b.append(o)
+        // 只有同时启用时才需要四个半径。两层共用的模糊图在同一次渲染中复用。
+        func blur(_ filter: CIFilter & CIGaussianBlur, _ radius: Float) -> CIImage? {
+            filter.inputImage = clamped
+            filter.radius = radius * L
+            return filter.outputImage?.cropped(to: smallExtent)
         }
-        // 3. 小图上按权重合成柔光层和光晕层，放大回原尺寸
-        guard let blSmall = k.mix3.apply(extent: smallExtent, arguments: [b[1], b[2], b[3], CIVector(x: 0.40, y: 0.35, z: 0.25)]),
-              let hSmall = k.mix3.apply(extent: smallExtent, arguments: [b[0], b[1], b[2], CIVector(x: 0.25, y: 0.45, z: 0.30)])
-        else { return img }
-        let h = Self.halationMax * min(max(halation, 0), 1)
+        guard let near = blur(blur2, 0.010), let mid = blur(blur3, 0.030) else { return img }
+        var diffuse: CIImage?
+        var reflected: CIImage?
+        if useBloom {
+            guard let far = blur(blur4, 0.080),
+                  let mix = k.mix3.apply(extent: smallExtent, arguments: [
+                    near, mid, far, CIVector(x: 0.50, y: 0.34, z: 0.16)
+                  ]) else { return img }
+            diffuse = grow(fix(mix))
+        }
+        if useHalo {
+            guard let tight = blur(blur1, 0.003),
+                  let mix = k.mix3.apply(extent: smallExtent, arguments: [
+                    tight, near, mid, CIVector(x: 0.48, y: 0.38, z: 0.14)
+                  ]) else { return img }
+            reflected = grow(fix(mix))
+        }
+        // 关闭的输入系数为零，直接复用另一张图，不额外渲染或分配一层。
+        guard let active = diffuse ?? reflected else { return img }
+        let h = Self.halationMax * (useHalo ? min(halation, 1) : 0)
         return k.filmScatter.apply(
             extent: extent,
-            arguments: [img, frac, grow(fix(blSmall)), grow(fix(hSmall)), clip,
-                        Self.bloomMax * min(max(bloom, 0), 1),
+            arguments: [img, frac, diffuse ?? active, reflected ?? active, clip,
+                        useBloom ? Self.bloomMax * min(bloom, 1) : Float(0),
                         CIVector(x: CGFloat(h.x), y: CGFloat(h.y), z: CGFloat(h.z))]
         ) ?? img
     }
@@ -393,6 +419,7 @@ final class ImagePipeline {
 
         if lut.hasCustomDomain {
             let span = lut.domainMax - lut.domainMin
+            defer { domainFilter.inputImage = nil }
             domainFilter.inputImage = encoded
             domainFilter.rVector = CIVector(x: CGFloat(1 / span.x), y: 0, z: 0, w: 0)
             domainFilter.gVector = CIVector(x: 0, y: CGFloat(1 / span.y), z: 0, w: 0)
@@ -410,6 +437,7 @@ final class ImagePipeline {
             cube.cubeData = lut.data      // 32 位浮点数据，原文件精度
             cubeKey = lut.key
         }
+        defer { cube.inputImage = nil }
         cube.inputImage = encoded
         guard let out = cube.outputImage,
               let linear = out.matchedToWorkingSpace(from: ColorSpaces.sRGB) else { return img }
@@ -431,6 +459,7 @@ final class ImagePipeline {
             cube.cubeData = lut.data
             cubeKey = lut.key
         }
+        defer { cube.inputImage = nil }
         cube.inputImage = encoded
         guard let out = cube.outputImage,
               let linear = out.matchedToWorkingSpace(from: ColorSpaces.sRGB) else { return img }
