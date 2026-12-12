@@ -126,12 +126,18 @@ inline bool inUnitCube(float3 c) {
 }
 
 // src：减淡前的颜色（定色相）；out：减淡后的颜色（定明度、彩度）。srgb = true 时两者都是线性 sRGB，否则线性 P3。
-inline float3 keepOklabHue(float3 src, float3 out, bool srgb) {
+// strength：0 = 不改（out 原样），1 = 色相完全换回 src 的；中间按色相角插值。
+inline float3 keepOklabHue(float3 src, float3 out, bool srgb, float strength) {
+    if (strength <= 0.0f) return out;
     float3 a = srgb ? oklabFromSRGB(src) : oklabFromP3(src);
     float3 b = srgb ? oklabFromSRGB(out) : oklabFromP3(out);
     float ca = length(a.yz), cb = length(b.yz);
     if (ca < 1e-5f || cb < 1e-6f || b.x <= 0.0f || b.x >= 1.0f) return out;
-    float2 u = a.yz / ca;
+    float ha = atan2(a.z, a.y), hb = atan2(b.z, b.y);
+    float dh = ha - hb;
+    dh -= 6.2831853f * floor((dh + 3.1415927f) / 6.2831853f);   // 折到 [-π, π)
+    float h = hb + min(strength, 1.0f) * dh;
+    float2 u = float2(cos(h), sin(h));
     float3 r = srgb ? sRGBFromOklab(float3(b.x, u * cb)) : p3FromOklab(float3(b.x, u * cb));
     if (inUnitCube(r)) return r;
     // 转回原色相后碰到色域边界：同一明度、同一色相，二分找能放下的最大彩度
@@ -359,8 +365,12 @@ float4 zsMix3(sample_t a, sample_t b, sample_t c, float3 w) {
 
 // 全局色调：亮度走 log 空间 S 曲线，色度按比例保持（色相不变），
 // 饱和度调整带“自适应收敛”（越饱和的颜色加得越少），高光渐进走向白色，最后做平滑色域映射。
+// keepHue > 0.5：减淡时保持 Oklab 色相。但传感器快到顶时（最后 1 档，和原生胶片算法同一个起点 fadeStart），
+// 有一个通道已经被截住，解码出来的颜色本身就偏了（合成测试：蓝色离到顶 1 档时解码器输出已偏 −5°，0.5 档时偏 −28°），
+// 这时把色相“换回”只会把错的色相保住，所以按离到顶的距离逐渐不换，回到原来的减淡方式。
 float4 zsTone(sample_t s, float c, float S, float G, float capKnee,
-              float saturation, float gamutKnee, float pathToWhite, float keepHue) {
+              float saturation, float gamutKnee, float pathToWhite, float keepHue,
+              float clipLevel, float fadeStart, float3 a0, float3 a1, float3 a2) {
     float3 rgb = s.rgb;
     float Y = dot(rgb, zs::lumaP3());
     if (Y <= 1e-7f) return float4(0.0f, 0.0f, 0.0f, s.a);
@@ -376,7 +386,9 @@ float4 zsTone(sample_t s, float c, float S, float G, float capKnee,
     float3 o = zs::compressChroma(Yo, d, gamutKnee);
     // 只有真的减淡 / 改了饱和度的像素才校正色相（见 zs::keepOklabHue）
     if (keepHue > 0.5f && distance(o, Yo + d0) > 1e-6f) {
-        o = zs::keepOklabHue(rgb, o, false);
+        float m = zs::sensorMax(max(rgb, float3(0.0f)), a0, a1, a2);
+        float trust = 1.0f - smoothstep(fadeStart * clipLevel, clipLevel, m);
+        o = zs::keepOklabHue(rgb, o, false, trust);
     }
     return float4(o, s.a);
 }
@@ -434,11 +446,11 @@ float4 zsGamutCompress(sample_t s, float toSRGB, float knee, float keepHue) {
     if (toSRGB > 0.5f) {
         float3 l = zs::p3ToSRGB(s.rgb);
         float3 o = zs::gamutCompress(l, zs::luma709(), knee);
-        if (keepHue > 0.5f && distance(o, l) > 1e-6f) o = zs::keepOklabHue(l, o, true);
+        if (keepHue > 0.5f && distance(o, l) > 1e-6f) o = zs::keepOklabHue(l, o, true, 1.0f);
         return float4(zs::sRGBToP3(o), s.a);
     }
     float3 o = zs::gamutCompress(s.rgb, zs::lumaP3(), knee);
-    if (keepHue > 0.5f && distance(o, s.rgb) > 1e-6f) o = zs::keepOklabHue(s.rgb, o, false);
+    if (keepHue > 0.5f && distance(o, s.rgb) > 1e-6f) o = zs::keepOklabHue(s.rgb, o, false, 1.0f);
     return float4(o, s.a);
 }
 

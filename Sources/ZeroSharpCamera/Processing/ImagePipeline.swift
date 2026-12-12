@@ -183,12 +183,12 @@ final class ImagePipeline {
                                  sensor: Self.useSensorHeadroom ? frame.sensorMatrix : nil)
         } else {
             // 3. 全局色调
-            img = k.tone.apply(
-                extent: extent,
-                arguments: [img, curve.c, curve.S, curve.G, ToneCurve.capKnee, sat, Float(0.80), Float(0.35),
-                            // 只给原片：套 LUT 的风格保持原来的输入，观感不变
-                            (Self.keepPerceptualHue && look.lut == nil) ? Float(1) : Float(0)]
-            ) ?? img
+            var toneArgs: [Any] = [img, curve.c, curve.S, curve.G, ToneCurve.capKnee, sat, Float(0.80), Float(0.35),
+                                   // 只给原片：套 LUT 的风格保持原来的输入，观感不变
+                                   (Self.keepPerceptualHue && look.lut == nil) ? Float(1) : Float(0),
+                                   max(frame.whiteLevel * gain, 1e-4), Self.clipFadeStart]
+            toneArgs += Self.sensorRows(Self.useSensorHeadroom ? frame.sensorMatrix : nil) as [Any]
+            img = k.tone.apply(extent: extent, arguments: toneArgs) ?? img
 
             // 4. LUT
             if let lut = look.lut {
