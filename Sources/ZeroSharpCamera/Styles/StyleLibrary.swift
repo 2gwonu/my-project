@@ -130,13 +130,12 @@ enum StyleLibrary {
         defer { if accessing { url.stopAccessingSecurityScopedResource() } }
 
         guard url.pathExtension.lowercased() == "cube" else { throw CubeLUTError.notCubeFile }
-        let data = try Data(contentsOf: url)
-        let lut = try CubeLUTParser.parse(data: data)
 
         let uuid = UUID().uuidString
         let fileName = uuid + ".cube"
         let dest = importedDirectory.appendingPathComponent(fileName)
-        try data.write(to: dest, options: .atomic)
+        let lut = try CubeLUTParser.parse(url: url)
+        try FileManager.default.copyItem(at: url, to: dest)
 
         let name = url.deletingPathExtension().lastPathComponent
         var records = loadRecords()

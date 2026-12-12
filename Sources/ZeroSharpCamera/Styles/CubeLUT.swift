@@ -51,21 +51,28 @@ enum CubeLUTParser {
     /// 33³ 网格上三线性插值与该平滑曲面的误差远小于 8 位输出的 1/255。
     static let minSmoothSize = 33
 
+    private static let limit = 300_000_000
+    private static let chunk = 256 * 1024
+
     static func parse(url: URL) throws -> CubeLUT {
-        let data = try Data(contentsOf: url)
-        return try parse(data: data)
+        let file = try FileHandle(forReadingFrom: url)
+        defer { try? file.close() }
+        guard try file.seekToEnd() < UInt64(limit) else { throw CubeLUTError.tooLarge }
+        try file.seek(toOffset: 0)
+        return try parseChunks { try file.read(upToCount: chunk) ?? Data() }
     }
 
     static func parse(data: Data) throws -> CubeLUT {
-        guard !data.isEmpty else { throw CubeLUTError.empty }
-        guard data.count < 300_000_000 else { throw CubeLUTError.tooLarge }
-
-        var bytes = [CChar](repeating: 0, count: data.count + 1)
-        data.withUnsafeBytes { raw in
-            for i in 0..<raw.count { bytes[i] = CChar(bitPattern: raw[i]) }
+        guard data.count < limit else { throw CubeLUTError.tooLarge }
+        var offset = data.startIndex
+        return try parseChunks {
+            let end = min(offset + chunk, data.endIndex)
+            defer { offset = end }
+            return data[offset..<end]
         }
-        let total = data.count
+    }
 
+    private static func parseChunks(read: () throws -> Data) throws -> CubeLUT {
         var size = 0
         var has1D = false
         var title: String?
@@ -74,95 +81,146 @@ enum CubeLUTParser {
         var values: [Float] = []
         var line = 1
 
-        try bytes.withUnsafeMutableBufferPointer { buf in
-            guard let base = buf.baseAddress else { throw CubeLUTError.empty }
-            var i = 0
+        var rows = 0
+        var maxChroma: Float = 0
+        var axis: [Int] = []
+        var width = 0
 
-            func skipToLineEnd() {
-                while i < total && base[i] != 10 && base[i] != 13 { i += 1 }
-            }
-
-            while i < total {
-                let c = base[i]
-                if c == 10 { line += 1; i += 1; continue }               // \n
-                if c == 13 || c == 32 || c == 9 { i += 1; continue }     // \r 空格 tab
-                if c == 35 { skipToLineEnd(); continue }                  // # 注释
-                // UTF-8 BOM
-                if UInt8(bitPattern: c) == 0xEF { i += 1; continue }
-                if UInt8(bitPattern: c) == 0xBB || UInt8(bitPattern: c) == 0xBF { i += 1; continue }
-
-                let isNumberStart = (c >= 48 && c <= 57) || c == 45 || c == 43 || c == 46
-                if isNumberStart {
-                    if size > 0 && values.isEmpty {
-                        values.reserveCapacity(size * size * size * 3)
+        // 只保留降采样插值会访问的格点，每轴最多 128 个。仍检查所有行。
+        func configure(_ n: Int) throws {
+            guard (2...256).contains(n) else { throw CubeLUTError.unsupportedSize(n) }
+            guard rows == 0 else { throw CubeLUTError.badNumber(line: line) }
+            size = n
+            axis = Array(0..<n)
+            width = n
+            if n > maxNativeSize {
+                axis = Array(repeating: -1, count: n)
+                let scale = Float(n - 1) / Float(maxNativeSize - 1)
+                width = 0
+                for i in 0..<maxNativeSize {
+                    let k = min(Int(Float(i) * scale), n - 2)
+                    for j in k...k+1 where axis[j] == -1 {
+                        axis[j] = width
+                        width += 1
                     }
-                    for _ in 0..<3 {
-                        while i < total && (base[i] == 32 || base[i] == 9) { i += 1 }
-                        if i >= total || base[i] == 10 || base[i] == 13 { throw CubeLUTError.badNumber(line: line) }
-                        let start = base + i
-                        var end: UnsafeMutablePointer<CChar>? = nil
-                        let v = strtof(start, &end)
-                        guard let e = end, e > start else { throw CubeLUTError.badNumber(line: line) }
-                        guard v.isFinite else { throw CubeLUTError.badNumber(line: line) }
-                        values.append(v)
-                        i = e - base
-                    }
-                    skipToLineEnd()
-                    continue
-                }
-
-                // 关键字行
-                let lineStart = i
-                skipToLineEnd()
-                let text = String(decoding: UnsafeRawBufferPointer(start: base + lineStart, count: i - lineStart),
-                                  as: UTF8.self)
-                let parts = text.split(whereSeparator: { $0 == " " || $0 == "\t" })
-                guard let keyword = parts.first?.uppercased() else { continue }
-                let numbers = parts.dropFirst().compactMap { Float($0) }
-                switch keyword {
-                case "TITLE":
-                    let t = text.dropFirst(5).trimmingCharacters(in: .whitespaces)
-                    title = t.trimmingCharacters(in: CharacterSet(charactersIn: "\""))
-                case "LUT_3D_SIZE":
-                    guard let n = parts.dropFirst().first.flatMap({ Int($0) }) else { throw CubeLUTError.missingSize }
-                    size = n
-                case "LUT_1D_SIZE":
-                    has1D = true
-                case "DOMAIN_MIN":
-                    guard numbers.count >= 3 else { throw CubeLUTError.invalidDomain }
-                    dmin = SIMD3(numbers[0], numbers[1], numbers[2])
-                case "DOMAIN_MAX":
-                    guard numbers.count >= 3 else { throw CubeLUTError.invalidDomain }
-                    dmax = SIMD3(numbers[0], numbers[1], numbers[2])
-                case "LUT_3D_INPUT_RANGE":
-                    guard numbers.count >= 2 else { throw CubeLUTError.invalidDomain }
-                    dmin = SIMD3(repeating: numbers[0])
-                    dmax = SIMD3(repeating: numbers[1])
-                default:
-                    break   // 其他关键字（如 LUT_1D_INPUT_RANGE）忽略
                 }
             }
+            values.reserveCapacity(width * width * width * 3)
         }
 
+        func consume(_ bytes: inout [CChar]) throws {
+            let total = bytes.count
+            bytes.append(0) // strtof 需要终止符
+            defer { bytes.removeAll(keepingCapacity: true) }
+            try bytes.withUnsafeMutableBufferPointer { buf in
+                guard let base = buf.baseAddress else { throw CubeLUTError.empty }
+                var i = 0
+
+                func skipToLineEnd() {
+                    while i < total && base[i] != 10 && base[i] != 13 { i += 1 }
+                }
+
+                while i < total {
+                    let c = base[i]
+                    if c == 10 { line += 1; i += 1; continue }               // \n
+                    if c == 13 || c == 32 || c == 9 { i += 1; continue }     // \r 空格 tab
+                    if c == 35 { skipToLineEnd(); continue }                  // # 注释
+                    // UTF-8 BOM
+                    if UInt8(bitPattern: c) == 0xEF { i += 1; continue }
+                    if UInt8(bitPattern: c) == 0xBB || UInt8(bitPattern: c) == 0xBF { i += 1; continue }
+
+                    let isNumberStart = (c >= 48 && c <= 57) || c == 45 || c == 43 || c == 46
+                    if isNumberStart {
+                        guard size > 0 else { throw CubeLUTError.missingSize }
+                        guard rows < size * size * size else {
+                            throw CubeLUTError.countMismatch(expected: size * size * size, actual: rows + 1)
+                        }
+                        var rgb = SIMD3<Float>()
+                        for component in 0..<3 {
+                            while i < total && (base[i] == 32 || base[i] == 9) { i += 1 }
+                            if i >= total || base[i] == 10 || base[i] == 13 { throw CubeLUTError.badNumber(line: line) }
+                            let start = base + i
+                            var end: UnsafeMutablePointer<CChar>? = nil
+                            let v = strtof(start, &end)
+                            guard let e = end, e > start else { throw CubeLUTError.badNumber(line: line) }
+                            guard v.isFinite else { throw CubeLUTError.badNumber(line: line) }
+                            rgb[component] = v
+                            i = e - base
+                        }
+                        maxChroma = max(maxChroma, rgb.max() - rgb.min())
+                        if axis[rows % size] >= 0 && axis[(rows / size) % size] >= 0 && axis[rows / (size * size)] >= 0 {
+                            values.append(rgb.x)
+                            values.append(rgb.y)
+                            values.append(rgb.z)
+                        }
+                        rows += 1
+                        skipToLineEnd()
+                        continue
+                    }
+
+                    // 关键字行
+                    let lineStart = i
+                    skipToLineEnd()
+                    let text = String(decoding: UnsafeRawBufferPointer(start: base + lineStart, count: i - lineStart),
+                                      as: UTF8.self)
+                    let parts = text.split(whereSeparator: { $0 == " " || $0 == "\t" })
+                    guard let keyword = parts.first?.uppercased() else { continue }
+                    let numbers = parts.dropFirst().compactMap { Float($0) }
+                    switch keyword {
+                    case "TITLE":
+                        let t = text.dropFirst(5).trimmingCharacters(in: .whitespaces)
+                        title = t.trimmingCharacters(in: CharacterSet(charactersIn: "\""))
+                    case "LUT_3D_SIZE":
+                        guard let n = parts.dropFirst().first.flatMap({ Int($0) }) else { throw CubeLUTError.missingSize }
+                        try configure(n)
+                    case "LUT_1D_SIZE":
+                        has1D = true
+                    case "DOMAIN_MIN":
+                        guard numbers.count >= 3 else { throw CubeLUTError.invalidDomain }
+                        dmin = SIMD3(numbers[0], numbers[1], numbers[2])
+                    case "DOMAIN_MAX":
+                        guard numbers.count >= 3 else { throw CubeLUTError.invalidDomain }
+                        dmax = SIMD3(numbers[0], numbers[1], numbers[2])
+                    case "LUT_3D_INPUT_RANGE":
+                        guard numbers.count >= 2 else { throw CubeLUTError.invalidDomain }
+                        dmin = SIMD3(repeating: numbers[0])
+                        dmax = SIMD3(repeating: numbers[1])
+                    default:
+                        break   // 其他关键字（如 LUT_1D_INPUT_RANGE）忽略
+                    }
+                }
+            }
+
+        }
+
+        var bytes: [CChar] = []
+        var count = 0
+        while true {
+            let block = try read()
+            if block.isEmpty { break }
+            count += block.count
+            guard count < limit else { throw CubeLUTError.tooLarge }
+            for byte in block {
+                bytes.append(CChar(bitPattern: byte))
+                if bytes.count >= chunk && (byte == 10 || byte == 13) { try consume(&bytes) }
+                guard bytes.count < chunk * 4 else { throw CubeLUTError.tooLarge }
+            }
+        }
+        guard count > 0 else { throw CubeLUTError.empty }
+        if !bytes.isEmpty { try consume(&bytes) }
         if has1D { throw CubeLUTError.oneDimensional }
         guard size > 0 else { throw CubeLUTError.missingSize }
         guard (2...256).contains(size) else { throw CubeLUTError.unsupportedSize(size) }
         let expected = size * size * size
-        guard values.count == expected * 3 else {
-            throw CubeLUTError.countMismatch(expected: expected, actual: values.count / 3)
+        guard rows == expected else {
+            throw CubeLUTError.countMismatch(expected: expected, actual: rows)
         }
         guard dmax.x > dmin.x, dmax.y > dmin.y, dmax.z > dmin.z else { throw CubeLUTError.invalidDomain }
-
-        var maxChroma: Float = 0
-        for k in 0..<expected {
-            let r = values[3 * k], g = values[3 * k + 1], b = values[3 * k + 2]
-            maxChroma = max(maxChroma, max(r, max(g, b)) - min(r, min(g, b)))
-        }
 
         var lut = CubeLUT(title: title, size: size, domainMin: dmin, domainMax: dmax,
                           values: values, isMonochrome: maxChroma < 0.012, resampledFrom: nil)
         if size > maxNativeSize {
-            lut = resample(lut, to: maxNativeSize)
+            lut = resample(lut, to: maxNativeSize, axis: axis, width: width)
         } else if size < minSmoothSize {
             lut = upsampleSmooth(lut, to: minSmoothSize)
         }
@@ -286,12 +344,12 @@ enum CubeLUTParser {
     }
 
     /// 三线性降采样（仅用于超过 64 的 LUT）
-    static func resample(_ lut: CubeLUT, to n: Int) -> CubeLUT {
+    private static func resample(_ lut: CubeLUT, to n: Int, axis: [Int], width: Int) -> CubeLUT {
         let src = lut.size
         let s = Float(src - 1) / Float(n - 1)
         var out = [Float](repeating: 0, count: n * n * n * 3)
         func at(_ r: Int, _ g: Int, _ b: Int, _ c: Int) -> Float {
-            lut.values[3 * (r + src * (g + src * b)) + c]
+            lut.values[3 * (axis[r] + width * (axis[g] + width * axis[b])) + c]
         }
         for b in 0..<n {
             let fb = Float(b) * s

@@ -535,7 +535,7 @@ struct CameraScreen: View {
 
             Spacer()
 
-            ShutterButton(enabled: model.phase == .ready && !model.lensSwitching && model.interruption == nil,
+            ShutterButton(enabled: model.countdown > 0 || model.canShoot,
                           developing: model.processingCount > 0) {
                 takePhoto()
             }

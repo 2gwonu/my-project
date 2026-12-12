@@ -208,7 +208,10 @@ final class CameraViewModel: ObservableObject {
     private var toastTask: Task<Void, Never>?
     private var started = false
 
-    init() {
+    private let canWritePhotos: () -> Bool
+
+    init(canWritePhotos: @escaping () -> Bool = { PhotoLibraryService.canWrite }) {
+        self.canWritePhotos = canWritePhotos
         settings = AppSettings()
         let ctx = GPU.makeContext()
         previewContext = ctx
@@ -342,16 +345,18 @@ final class CameraViewModel: ObservableObject {
         phase = .preparing
         pushPreviewState()
         camera.start()
-        PhotoLibraryService.requestAuthorization { status in
-            if status != .authorized && status != .limited {
+        PhotoLibraryService.requestAuthorization { _ in
+            if !PhotoLibraryService.canWrite {
                 Task { @MainActor [weak self] in
-                    self?.showToast("没有相册读写权限：照片将无法保存，请在系统设置中允许。")
+                    self?.showToast("没有相册写入权限，请在系统设置中允许添加照片。")
                 }
             }
         }
     }
 
     func scenePhaseChanged(_ phase: ScenePhase) {
+        sceneActive = phase == .active
+        if !sceneActive { cancelSelfTimer() }
         guard started, self.phase == .ready || self.phase == .preparing else { return }
         switch phase {
         case .active: if !viewerOpen { camera.start() }
@@ -938,7 +943,21 @@ final class CameraViewModel: ObservableObject {
     // MARK: - 拍摄
 
     /// 快门现在能不能按
-    var canShoot: Bool { phase == .ready && !lensSwitching && shutterReady && interruption == nil }
+    @Published private var sceneActive = true
+
+    var canShoot: Bool {
+        sceneActive && !viewerOpen && phase == .ready && !lensSwitching && shutterReady &&
+        interruption == nil && CapturePolicy.hasCapacity(pending: processingCount,
+            highResolution: rawPixels >= 40_000_000 || settings.proRAW48)
+    }
+
+    private func checkPhotoAccess() -> Bool {
+        guard canWritePhotos() else {
+            showToast("无法保存照片，请在系统设置中允许添加照片。")
+            return false
+        }
+        return true
+    }
 
     /// 按快门（屏幕快门键、音量键）：有定时就开始倒计时，倒计时中再按一次 = 取消
     func shutterPressed() {
@@ -946,15 +965,15 @@ final class CameraViewModel: ObservableObject {
             cancelSelfTimer()
             return
         }
-        guard canShoot else { return }
+        guard canShoot, checkPhotoAccess() else { return }
         let seconds = settings.selfTimer
         guard seconds > 0 else {
-            guard !waitingSteady else { return }       // 等手稳的这一小会儿里再按，不重复拍
-            waitingSteady = true
+            guard steadyTask == nil else { return }       // 等手稳的这一小会儿里再按，不重复拍
             ShakeMeter.quietUntil = CACurrentMediaTime() + 0.8
-            Task { @MainActor [weak self] in
+            steadyTask = Task { @MainActor [weak self] in
                 await self?.waitUntilSteady()
-                self?.waitingSteady = false
+                guard !Task.isCancelled else { return }
+                self?.steadyTask = nil
                 self?.shutter()
             }
             return
@@ -1000,21 +1019,23 @@ final class CameraViewModel: ObservableObject {
         let focalPx = 4032 * mm / 36
         let limit = 1.5 * ois / (focalPx * max(t, 1.0 / 8000))
         let start = CACurrentMediaTime()
-        while ShakeMeter.fresh, ShakeMeter.rate > limit, CACurrentMediaTime() - start < 0.35 {
+        while !Task.isCancelled, ShakeMeter.fresh, ShakeMeter.rate > limit, CACurrentMediaTime() - start < 0.35 {
             try? await Task.sleep(nanoseconds: 10_000_000)
         }
     }
 
-    private var waitingSteady = false
+    private var steadyTask: Task<Void, Never>?
 
     func cancelSelfTimer() {
+        steadyTask?.cancel()
+        steadyTask = nil
         timerTask?.cancel()
         timerTask = nil
         countdown = 0
     }
 
     func shutter() {
-        guard canShoot else { return }
+        guard canShoot, checkPhotoAccess() else { return }
         let style = selectedStyle
         var processing = settings.processing
         processing.wbFixed = wbFixed
@@ -1137,13 +1158,15 @@ final class CameraViewModel: ObservableObject {
                                                             dngAssetID: saved.dngAssetID,
                                                             wbGains: [wbGains.x, wbGains.y, wbGains.z],
                                                             wbNeutral: wbNeutral.map { [$0.x, $0.y] },
-                                                            spotMetered: context.settings.autoBrightness ? nil : (settings.autoBrightness ? true : nil),
+                                                            autoBrightness: context.settings.autoBrightness,
                                                             captureOffset: context.settings.captureOffset,
                                                             aspect: context.settings.aspect.rawValue,
                                                             mirrored: context.settings.mirror ? true : nil))
             recentAssetIDs = records.ids
             if wantedDNG && saved.dngFailed {
                 showToast("照片已保存，但 DNG 原片没能保存：\(saved.pairError ?? "未知错误")")
+            } else if records.storageError != nil {
+                showToast("照片已存入相册，但拍摄参数未能写入本机。")
             } else if saved.dngSeparate {
                 showToast("DNG 无法和照片合并，已单独存为一张：\(saved.pairError ?? "")")
             }
@@ -1213,7 +1236,7 @@ final class CameraViewModel: ObservableObject {
         if let n = record?.wbNeutral, n.count == 2 {
             s.wbNeutral = SIMD2<Float>(n[0], n[1])
         }
-        if record?.spotMetered == true { s.autoBrightness = false }
+        if let record { s.autoBrightness = record.effectiveBrightness(fallback: s.autoBrightness) }
         s.captureOffset = record?.captureOffset ?? 0
         s.aspect = record?.aspect.flatMap(FrameAspect.init(rawValue:)) ?? .r4x3
         s.mirror = record?.mirrored ?? false
@@ -1245,6 +1268,7 @@ final class CameraViewModel: ObservableObject {
     /// 导出新的 JPEG/HEIC（不影响原图）
     func exportRedevelop(dng: Data, record: CaptureRecord?, style: FilmStyle, adjustments a: StyleAdjustments,
                          completion: @escaping @MainActor (Bool) -> Void) {
+        guard checkPhotoAccess() else { completion(false); return }
         let look = self.look(for: style, adjustments: a)
         let settings = redevelopSettings(record)
         let lens = LensKind(rawValue: record?.lens ?? "") ?? .wide
@@ -1269,7 +1293,8 @@ final class CameraViewModel: ObservableObject {
                                                                            date: Date()))
                             self.recentAssetIDs = self.records.ids
                             if let thumb { self.lastThumbnail = UIImage(cgImage: thumb) }
-                            self.showToast("已导出新照片（\(style.name)）")
+                            self.showToast(self.records.storageError == nil
+                                ? "已导出新照片（\(style.name)）" : "照片已导出，但拍摄记录保存失败。")
                             completion(true)
                         case .failure(let error):
                             self.showToast(error.localizedDescription)
