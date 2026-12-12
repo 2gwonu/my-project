@@ -543,7 +543,16 @@ float4 zsClipFade(sample_t o, sample_t scene, float clipLevel, float fadeStart, 
     float3 rgb = max(scene.rgb, float3(0.0f));
     float m = zs::sensorMax(rgb, a0, a1, a2);
     float w = smoothstep(fadeStart * clipLevel, clipLevel, m) * zs::whitePathWeight(rgb);
-    if (w <= 0.0f) return o;
+    // 强红光容易被 LUT 推到近白的粉色，即使传感器还没到顶。
+    // 只在输入红色占优且输出已进入高光时，沿等亮度方向轻收彩度。
+    float3 graded = o.rgb;
+    float y = dot(graded, zs::lumaP3());
+    if (y > 0.42f && rgb.r > 1e-6f) {
+        float redShare = (rgb.r - max(rgb.g, rgb.b)) / rgb.r;
+        float rolloff = smoothstep(0.28f, 0.65f, redShare) * smoothstep(0.42f, 0.68f, y);
+        graded = mix(graded, float3(y), 0.20f * emulsion * rolloff);
+    }
+    if (w <= 0.0f) return float4(graded, o.a);
     // 低彩度的云层延缓提白。高彩度时单通道先饱和，继续保色反而会放大
     // 解码偏色（尤其是青色），所以平滑转向更快的消色。固定色度时 k > -1，
     // 曲线单调、端点不变，关闭质感时恢复原始权重。
@@ -551,7 +560,7 @@ float4 zsClipFade(sample_t o, sample_t scene, float clipLevel, float fadeStart, 
     float chroma = (peak - min(rgb.r, min(rgb.g, rgb.b))) / max(peak, 1e-7f);
     float k = mix(1.25f, -0.45f, smoothstep(0.16f, 0.44f, chroma));
     w /= 1.0f + k * emulsion * (1.0f - w);
-    float3 g = pow(max(o.rgb, float3(0.0f)), float3(1.0f / 2.2f));
+    float3 g = pow(max(graded, float3(0.0f)), float3(1.0f / 2.2f));
     g = mix(g, float3(1.0f), w);
     return float4(pow(g, float3(2.2f)), o.a);
 }

@@ -1,4 +1,5 @@
 import CoreImage
+import simd
 import XCTest
 @testable import ZeroSharpCamera
 
@@ -112,6 +113,26 @@ final class RenderingTests: XCTestCase {
         // 高彩度青色和灰色有相同的传感器峰值，青色要更快消色。
         let cyan = try output(0.75, 0.65, redScale: 0.25)
         XCTAssertGreaterThan(cyan, legacy)
+    }
+
+    func testRedHighlightRolloffPreservesLuminance() throws {
+        let k = try XCTUnwrap(KernelLibrary.kernels)
+        let context = GPU.makeContext()
+        let red = solid(SIMD3(0.45, 0.04, 0.04))
+        func render(_ input: SIMD3<Float>) throws -> SIMD3<Float> {
+            let result = try XCTUnwrap(k.clipFade.apply(extent: extent, arguments: [
+                solid(input), red, Float(1), Float(0.5), CIVector(x: 1, y: 0, z: 0),
+                CIVector(x: 0, y: 1, z: 0), CIVector(x: 0, y: 0, z: 1), Float(0.65)]))
+            let p = try XCTUnwrap(Readback.rgbaFloat(result, maxSide: 256, context: context)).values
+            return SIMD3(p[0], p[1], p[2])
+        }
+        let pink = SIMD3<Float>(0.98, 0.65, 0.72)
+        let out = try render(pink)
+        let weights = SIMD3<Float>(0.2289746, 0.6917385, 0.0792869)
+        XCTAssertEqual(simd_dot(out, weights), simd_dot(pink, weights), accuracy: 0.002)
+        XCTAssertLessThan(out.x - out.y, 0.31)
+        let mid = SIMD3<Float>(0.42, 0.13, 0.15)
+        XCTAssertLessThan(simd_length(try render(mid) - mid), 0.002)
     }
 
     func testBrightEdgeRetainsColorWithoutRaisingLuminance() throws {
