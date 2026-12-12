@@ -617,7 +617,8 @@ final class CameraViewModel: ObservableObject {
                        exposureEV: a.exposure,
                        contrast: a.contrast,
                        saturation: a.saturation,
-                       temperature: a.temperature)
+                       temperature: a.temperature,
+                       skinDeYellow: settings.skinDeYellow ? 1 : 0)
     }
 
     private var lastFilmHeadroom: Float = -1

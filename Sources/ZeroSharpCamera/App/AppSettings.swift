@@ -33,6 +33,7 @@ final class AppSettings: ObservableObject {
         static let autoMacro = "autoMacro"
         static let mirrorFront = "mirrorFront"
         static let focusPeaking = "focusPeaking"
+        static let skinDeYellow = "skinDeYellow"
     }
 
     private let d = UserDefaults.standard
@@ -55,6 +56,8 @@ final class AppSettings: ObservableObject {
     @Published var showGrid: Bool { didSet { d.set(showGrid, forKey: K.showGrid) } }
     /// 亮处保护：拍摄时少曝保住亮处 + 冲洗时为亮处把整张压暗（默认开；关 = 整张按中间调来，亮处更容易变白）
     @Published var highlightProtect: Bool { didSet { d.set(highlightProtect, forKey: K.highlightProtect) } }
+    /// 原片肤色去黄（东亚观察者偏好不偏黄的肤色，见 README“肤色去黄”；默认开）
+    @Published var skinDeYellow: Bool { didSet { d.set(skinDeYellow, forKey: K.skinDeYellow) } }
     /// 取景框斑马纹（过曝警告）
     @Published var zebra: Bool { didSet { d.set(zebra, forKey: K.zebra) } }
     @Published var showLevel: Bool { didSet { d.set(showLevel, forKey: K.showLevel) } }
@@ -154,7 +157,8 @@ final class AppSettings: ObservableObject {
             K.saveLocation: false,
             K.autoMacro: true,
             K.mirrorFront: true,
-            K.focusPeaking: true
+            K.focusPeaking: true,
+            K.skinDeYellow: true
         ])
         fileFormat = OutputFileFormat(rawValue: d.string(forKey: K.fileFormat) ?? "") ?? .jpeg
         quality = d.double(forKey: K.quality)
@@ -181,6 +185,7 @@ final class AppSettings: ObservableObject {
         autoMacro = d.bool(forKey: K.autoMacro)
         mirrorFront = d.bool(forKey: K.mirrorFront)
         focusPeaking = d.bool(forKey: K.focusPeaking)
+        skinDeYellow = d.bool(forKey: K.skinDeYellow)
     }
 
     var processing: ProcessingSettings {

@@ -34,6 +34,7 @@ final class ImagingTests: XCTestCase {
 
     /// 和 CameraViewModel.look(for:adjustments:) 相同；颗粒默认关掉（测量颜色和噪点时颗粒会干扰），另有一组带颗粒的。
     /// optics: nil = 风格默认的柔光/光晕；0 = 关掉；其他值 = 柔光和光晕都设成这个值（演示用）
+    @MainActor
     private func look(_ style: FilmStyle, store: LUTStore, grain: Bool, optics: Float? = nil) -> LookParameters {
         let a = style.defaults
         return LookParameters(lut: store.baked(for: style, adjustments: a, useNative: true),
@@ -45,7 +46,8 @@ final class ImagingTests: XCTestCase {
                               exposureEV: a.exposure,
                               contrast: a.contrast,
                               saturation: a.saturation,
-                              temperature: a.temperature)
+                              temperature: a.temperature,
+                              skinDeYellow: AppSettings().skinDeYellow ? 1 : 0)
     }
 
     @MainActor

@@ -151,6 +151,54 @@ inline float3 keepOklabHue(float3 src, float3 out, bool srgb, float strength) {
     return clamp(r, 0.0f, 1.0f);
 }
 
+// ---------- 肤色去黄（东亚偏好，可在设置里关） ----------
+//
+// 依据（都是 CIELAB 色相角，D65）：
+// - Peng、Luo 等 2020（IS&T CIC28，手机屏幕，90 位观察者，其中 30 位中国人）：中国观察者偏好的肤色中心约 45.7°；
+// - 中国观察者偏好偏红、不偏黄的肤色：偏好最高在 40° 附近、最低在 50° 附近（Frontiers in Psychology 2022, 10.3389/fpsyg.2022.1044505）；
+// - Yano & Hashimoto 1997：日本观察者偏好的肤色比实际肤色略偏红、略艳。
+// 本 App 原片把肤色还原得很准（合成色卡 D65 浅肤色约 49.8°），正好在中国观察者最不喜欢的一端。
+// 做法：只把“比偏好中心更黄”的颜色往中心收（色相角差的 75%），50°–58° 平滑过渡到不改；明度、彩度都不动；
+// 比中心更红的颜色（暖光下的肤色约 40°）不动；接近灰色（彩度低）和很鲜艳的颜色（橙色）不动。
+// 这是按颜色的全局调整（同样颜色的木地板、沙滩也会略微去黄），不是找脸、不是局部处理。
+inline float3 p3ToXYZ(float3 c) {
+    return float3(dot(float3(0.4865709f, 0.2656677f, 0.1982173f), c),
+                  dot(float3(0.2289746f, 0.6917385f, 0.0792869f), c),
+                  dot(float3(0.0f,       0.0451134f, 1.0439444f), c));
+}
+
+inline float3 xyzToP3(float3 x) {
+    return float3(dot(float3( 2.4934973f, -0.9313838f, -0.4027109f), x),
+                  dot(float3(-0.8294893f,  1.7626642f,  0.0236248f), x),
+                  dot(float3( 0.0358459f, -0.0761724f,  0.9568845f), x));
+}
+
+inline float labF(float t) { return t > 0.008856452f ? cbrtSigned(t) : 7.787037f * t + 16.0f / 116.0f; }
+inline float labFInv(float u) { float c = u * u * u; return c > 0.008856452f ? c : (u - 16.0f / 116.0f) / 7.787037f; }
+
+inline float3 skinDeYellow(float3 rgb, float amount) {
+    if (amount <= 0.0f) return rgb;
+    float Y = dot(rgb, lumaP3());
+    if (Y <= 1e-7f) return rgb;
+    // 先把亮度归一到 1 再算 CIELAB：等比例缩放的颜色 CIELAB 色相不变，曝光多少都一样
+    float3 xyz = p3ToXYZ(rgb / Y) / float3(0.95047f, 1.0f, 1.08883f);
+    float fx = labF(xyz.x), fy = labF(xyz.y), fz = labF(xyz.z);
+    float a = 500.0f * (fx - fy), b = 200.0f * (fy - fz);
+    float C = length(float2(a, b));
+    float h = atan2(b, a) * 57.29578f;
+    if (h < 0.0f) h += 360.0f;
+    const float center = 45.7f;
+    float d = h - center;
+    if (d <= 0.0f || h >= 58.0f) return rgb;
+    // 归一到亮度 1 时的彩度：肤色约 30–60，接近灰色 < 10，饱和的橙色 > 100
+    float w = (1.0f - smoothstep(50.0f, 58.0f, h)) * smoothstep(5.0f, 15.0f, C) * (1.0f - smoothstep(70.0f, 100.0f, C));
+    float rot = -amount * 0.75f * d * w * 0.01745329f;
+    float cr = cos(rot), sr = sin(rot);
+    float a2 = a * cr - b * sr, b2 = a * sr + b * cr;
+    float3 xyz2 = float3(labFInv(fy + a2 / 500.0f), labFInv(fy), labFInv(fy - b2 / 200.0f)) * float3(0.95047f, 1.0f, 1.08883f);
+    return xyzToP3(xyz2) * Y;
+}
+
 // ---------- 色调曲线（对数空间 log-logistic S 曲线） ----------
 //
 // y = softCap( G · Y^c / (Y^c + S) )
@@ -368,10 +416,11 @@ float4 zsMix3(sample_t a, sample_t b, sample_t c, float3 w) {
 // keepHue > 0.5：减淡时保持 Oklab 色相。但传感器快到顶时（最后 1 档，和原生胶片算法同一个起点 fadeStart），
 // 有一个通道已经被截住，解码出来的颜色本身就偏了（合成测试：蓝色离到顶 1 档时解码器输出已偏 −5°，0.5 档时偏 −28°），
 // 这时把色相“换回”只会把错的色相保住，所以按离到顶的距离逐渐不换，回到原来的减淡方式。
+// skinAmount：肤色去黄的强度（0 = 关，1 = 默认，见 zs::skinDeYellow），最先做，后面的处理都以去黄后的颜色为准。
 float4 zsTone(sample_t s, float c, float S, float G, float capKnee,
               float saturation, float gamutKnee, float pathToWhite, float keepHue,
-              float clipLevel, float fadeStart, float3 a0, float3 a1, float3 a2) {
-    float3 rgb = s.rgb;
+              float clipLevel, float fadeStart, float3 a0, float3 a1, float3 a2, float skinAmount) {
+    float3 rgb = zs::skinDeYellow(s.rgb, skinAmount);
     float Y = dot(rgb, zs::lumaP3());
     if (Y <= 1e-7f) return float4(0.0f, 0.0f, 0.0f, s.a);
     float Yo = zs::toneCurve(Y, c, S, G, capKnee);

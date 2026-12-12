@@ -24,6 +24,7 @@ struct LookParameters {
     var contrast: Float = 0       // -1…1
     var saturation: Float = 0     // -1…1
     var temperature: Float = 0    // -1（冷）…1（暖）
+    var skinDeYellow: Float = 0   // 原片肤色去黄强度（0 = 关，1 = 默认；套 LUT 的风格不用）
 }
 
 /// 每一帧 / 每一张照片的参数
@@ -188,6 +189,7 @@ final class ImagePipeline {
                                    (Self.keepPerceptualHue && look.lut == nil) ? Float(1) : Float(0),
                                    max(frame.whiteLevel * gain, 1e-4), Self.clipFadeStart]
             toneArgs += Self.sensorRows(Self.useSensorHeadroom ? frame.sensorMatrix : nil) as [Any]
+            toneArgs.append(look.lut == nil ? look.skinDeYellow : Float(0))
             img = k.tone.apply(extent: extent, arguments: toneArgs) ?? img
 
             // 4. LUT
