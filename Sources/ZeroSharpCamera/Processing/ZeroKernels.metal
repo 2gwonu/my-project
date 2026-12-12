@@ -68,6 +68,83 @@ inline float3 gamutCompress(float3 rgb, float3 w, float knee) {
     return compressChroma(Y, rgb - Y, knee);
 }
 
+// ---------- 减淡颜色时保持“看起来的色相”（Oklab） ----------
+//
+// 上面的减淡（高光走向白、色域收缩、饱和度滑块）都是在线性 RGB 里沿“朝白点的直线”做的。
+// 这条直线在色度图上是直的，但人眼看到的等色相线是弯的：往颜色里加白光，看起来的色相会变
+// （Abney 效应；Hung & Berns 1995 的等色相实验数据）。所以亮蓝、亮橙在走向白色的最后一段会偏色。
+// Oklab（Ottosson 2020）的色相按 IPT（Ebner & Fairchild 1998，用 Hung & Berns 数据拟合）对齐，
+// 在 Oklab 里“只改彩度、不改色相角”就是沿人眼的等色相线走。
+// ACES 2.0 的输出变换（2024）也是同一原则：色调映射和色域映射时在色貌模型里保持色相不变。
+// 做法：减淡后的结果保留它的 Oklab 明度和彩度，色相角换回减淡前的；超出 [0,1] 时只在 Oklab 里收彩度。
+// 没做任何减淡的像素（中间调、饱和度不变）原样返回：等比例缩放的颜色 Oklab 色相本来就不变。
+
+inline float cbrtSigned(float x) { return x < 0.0f ? -pow(-x, 1.0f / 3.0f) : pow(x, 1.0f / 3.0f); }
+
+// 线性 Display P3 → Oklab（矩阵 = Ottosson 的 M1 × P3→sRGB）
+inline float3 oklabFromP3(float3 c) {
+    float l = cbrtSigned(dot(float3(0.4813798f, 0.4621184f, 0.0565018f), c));
+    float m = cbrtSigned(dot(float3(0.2288319f, 0.6532168f, 0.1179512f), c));
+    float s = cbrtSigned(dot(float3(0.0839457f, 0.2241653f, 0.6918890f), c));
+    return float3(0.2104542553f * l + 0.7936177850f * m - 0.0040720468f * s,
+                  1.9779984951f * l - 2.4285922050f * m + 0.4505937099f * s,
+                  0.0259040371f * l + 0.7827717662f * m - 0.8086757660f * s);
+}
+
+inline float3 p3FromOklab(float3 o) {
+    float l = o.x + 0.3963377774f * o.y + 0.2158037573f * o.z;
+    float m = o.x - 0.1055613458f * o.y - 0.0638541728f * o.z;
+    float s = o.x - 0.0894841775f * o.y - 1.2914855480f * o.z;
+    float3 lms = float3(l * l * l, m * m * m, s * s * s);
+    return float3(dot(float3( 3.1277692f, -2.2571360f,  0.1293668f), lms),
+                  dot(float3(-1.0910090f,  2.4133318f, -0.3223227f), lms),
+                  dot(float3(-0.0260109f, -0.5080413f,  1.5340521f), lms));
+}
+
+// 线性 sRGB ↔ Oklab（Ottosson 原式）
+inline float3 oklabFromSRGB(float3 c) {
+    float l = cbrtSigned(dot(float3(0.4122214708f, 0.5363325363f, 0.0514459929f), c));
+    float m = cbrtSigned(dot(float3(0.2119034982f, 0.6806995451f, 0.1073969566f), c));
+    float s = cbrtSigned(dot(float3(0.0883024619f, 0.2817188376f, 0.6299787005f), c));
+    return float3(0.2104542553f * l + 0.7936177850f * m - 0.0040720468f * s,
+                  1.9779984951f * l - 2.4285922050f * m + 0.4505937099f * s,
+                  0.0259040371f * l + 0.7827717662f * m - 0.8086757660f * s);
+}
+
+inline float3 sRGBFromOklab(float3 o) {
+    float l = o.x + 0.3963377774f * o.y + 0.2158037573f * o.z;
+    float m = o.x - 0.1055613458f * o.y - 0.0638541728f * o.z;
+    float s = o.x - 0.0894841775f * o.y - 1.2914855480f * o.z;
+    float3 lms = float3(l * l * l, m * m * m, s * s * s);
+    return float3(dot(float3( 4.0767416621f, -3.3077115913f,  0.2309699292f), lms),
+                  dot(float3(-1.2684380046f,  2.6097574011f, -0.3413193965f), lms),
+                  dot(float3(-0.0041960863f, -0.7034186147f,  1.7076147010f), lms));
+}
+
+inline bool inUnitCube(float3 c) {
+    return all(c >= float3(-1e-4f)) && all(c <= float3(1.0f + 1e-4f));
+}
+
+// src：减淡前的颜色（定色相）；out：减淡后的颜色（定明度、彩度）。srgb = true 时两者都是线性 sRGB，否则线性 P3。
+inline float3 keepOklabHue(float3 src, float3 out, bool srgb) {
+    float3 a = srgb ? oklabFromSRGB(src) : oklabFromP3(src);
+    float3 b = srgb ? oklabFromSRGB(out) : oklabFromP3(out);
+    float ca = length(a.yz), cb = length(b.yz);
+    if (ca < 1e-5f || cb < 1e-6f || b.x <= 0.0f || b.x >= 1.0f) return out;
+    float2 u = a.yz / ca;
+    float3 r = srgb ? sRGBFromOklab(float3(b.x, u * cb)) : p3FromOklab(float3(b.x, u * cb));
+    if (inUnitCube(r)) return r;
+    // 转回原色相后碰到色域边界：同一明度、同一色相，二分找能放下的最大彩度
+    float lo = 0.0f, hi = 1.0f;
+    for (int i = 0; i < 12; ++i) {
+        float mid = 0.5f * (lo + hi);
+        float3 t = srgb ? sRGBFromOklab(float3(b.x, u * (cb * mid))) : p3FromOklab(float3(b.x, u * (cb * mid)));
+        if (inUnitCube(t)) lo = mid; else hi = mid;
+    }
+    r = srgb ? sRGBFromOklab(float3(b.x, u * (cb * lo))) : p3FromOklab(float3(b.x, u * (cb * lo)));
+    return clamp(r, 0.0f, 1.0f);
+}
+
 // ---------- 色调曲线（对数空间 log-logistic S 曲线） ----------
 //
 // y = softCap( G · Y^c / (Y^c + S) )
@@ -283,20 +360,25 @@ float4 zsMix3(sample_t a, sample_t b, sample_t c, float3 w) {
 // 全局色调：亮度走 log 空间 S 曲线，色度按比例保持（色相不变），
 // 饱和度调整带“自适应收敛”（越饱和的颜色加得越少），高光渐进走向白色，最后做平滑色域映射。
 float4 zsTone(sample_t s, float c, float S, float G, float capKnee,
-              float saturation, float gamutKnee, float pathToWhite) {
+              float saturation, float gamutKnee, float pathToWhite, float keepHue) {
     float3 rgb = s.rgb;
     float Y = dot(rgb, zs::lumaP3());
     if (Y <= 1e-7f) return float4(0.0f, 0.0f, 0.0f, s.a);
     float Yo = zs::toneCurve(Y, c, S, G, capKnee);
-    float3 d = rgb * (Yo / Y) - Yo;
-    float x = zs::relativeChroma(Yo, d);
+    float3 d0 = rgb * (Yo / Y) - Yo;
+    float x = zs::relativeChroma(Yo, d0);
     float satEff = saturation;
     if (saturation > 1.0f) {
         satEff = 1.0f + (saturation - 1.0f) * (1.0f - smoothstep(0.0f, 1.0f, x));
     }
-    d *= satEff;
+    float3 d = d0 * satEff;
     d *= 1.0f - pathToWhite * smoothstep(0.55f, 1.0f, Yo);
-    return float4(zs::compressChroma(Yo, d, gamutKnee), s.a);
+    float3 o = zs::compressChroma(Yo, d, gamutKnee);
+    // 只有真的减淡 / 改了饱和度的像素才校正色相（见 zs::keepOklabHue）
+    if (keepHue > 0.5f && distance(o, Yo + d0) > 1e-6f) {
+        o = zs::keepOklabHue(rgb, o, false);
+    }
+    return float4(o, s.a);
 }
 
 // 原生版胶片风格的输入：场景线性（Display P3）→ 按“相对中灰的档数”对数编码到 0…1，交给原生版 LUT。
@@ -347,13 +429,17 @@ float4 zsClipFade(sample_t o, sample_t scene, float clipLevel, float fadeStart, 
 
 // 平滑色域映射到 sRGB（toSRGB > 0.5）或 Display P3 的 [0,1] 范围内。
 // 输入输出都是线性 Display P3（工作空间）。
-float4 zsGamutCompress(sample_t s, float toSRGB, float knee) {
+// keepHue > 0.5：收色域时保持 Oklab 色相（见 zs::keepOklabHue）；只有真的被收了的像素才校正。
+float4 zsGamutCompress(sample_t s, float toSRGB, float knee, float keepHue) {
     if (toSRGB > 0.5f) {
         float3 l = zs::p3ToSRGB(s.rgb);
-        l = zs::gamutCompress(l, zs::luma709(), knee);
-        return float4(zs::sRGBToP3(l), s.a);
+        float3 o = zs::gamutCompress(l, zs::luma709(), knee);
+        if (keepHue > 0.5f && distance(o, l) > 1e-6f) o = zs::keepOklabHue(l, o, true);
+        return float4(zs::sRGBToP3(o), s.a);
     }
-    return float4(zs::gamutCompress(s.rgb, zs::lumaP3(), knee), s.a);
+    float3 o = zs::gamutCompress(s.rgb, zs::lumaP3(), knee);
+    if (keepHue > 0.5f && distance(o, s.rgb) > 1e-6f) o = zs::keepOklabHue(s.rgb, o, false);
+    return float4(o, s.a);
 }
 
 // 胶片颗粒：多尺度、只有亮度（三个通道乘同一个系数，不产生彩色噪点），

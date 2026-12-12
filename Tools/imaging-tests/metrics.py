@@ -164,12 +164,13 @@ if 'hue_ramps' in truth:
     for o in [x for x in outs if x['scene'] == 'hue_ramps']:
         if o.get('monochrome'):
             continue
+        ctrl = o['styleID'].endswith('original.old')       # 改之前（对照）：同样按真值比较，只记录不判定
         name = '原片' if is_orig(o) else o['style']
-        d_ok, d_lab, fc, detail = hue_ramp_stats(load8(o['file']), regs, is_orig(o))
+        d_ok, d_lab, fc, detail = hue_ramp_stats(load8(o['file']), regs, is_orig(o) or ctrl)
         hue_detail[name] = detail
-        put(f'hue_drift_oklab[{name}]', d_ok, f'等色相渐变 Oklab 色相最大漂移（°）·{name}', 2.0)
+        put(f'hue_drift_oklab[{name}]', d_ok, f'等色相渐变 Oklab 色相最大漂移（°）·{name}', 2.0, gate=not ctrl)
         put(f'hue_drift_lab[{name}]', d_lab, f'等色相渐变 CIELAB 色相最大漂移（°，参考）·{name}', 2.0, gate=False)
-        put(f'false_color_near_white[{name}]', fc, f'过曝附近假色（彩度）·{name}', 1.0)
+        put(f'false_color_near_white[{name}]', fc, f'过曝附近假色（彩度）·{name}', 1.0, gate=not ctrl)
 
 # ------------------------------------------------ 4. 肤色（只记录）
 skin = {}
@@ -209,7 +210,8 @@ if 'sky_gradient' in truth:
         name = '原片' if is_orig(o) else o['style']
         img8 = load8(o['file'])
         b = max(banding(img8, regs['sky']['rect'], 'y'), banding(img8, regs['grey']['rect'], 'x'))
-        put(f'banding[{name}]', b, f'渐变色带（局部平均偏离平滑曲线，8 位码值 RMS）·{name}', 0.10)
+        put(f'banding[{name}]', b, f'渐变色带（局部平均偏离平滑曲线，8 位码值 RMS）·{name}', 0.10,
+            gate=not o['styleID'].endswith('original.old'))
 
 
 # ------------------------------------------------ 6. 噪点形态 + 7. 颗粒

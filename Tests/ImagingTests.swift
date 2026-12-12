@@ -111,6 +111,18 @@ final class ImagingTests: XCTestCase {
                 log.append(["scene": name, "style": "原片 改之前（对照）", "styleID": FilmStyle.original.id + ".old",
                             "file": outName, "monochrome": false])
             }
+            // 对照：等色相渐变和天空渐变用改之前的减淡方式（线性 RGB 里直接朝白点减淡，不保持 Oklab 色相）再冲一张
+            if name == "hue_ramps" || name == "sky_gradient", let original = styles.first(where: { $0.id == FilmStyle.original.id }) {
+                let old = ImagePipeline.keepPerceptualHue
+                ImagePipeline.keepPerceptualHue = false
+                defer { ImagePipeline.keepPerceptualHue = old }
+                let res = try developer.develop(dng: dng, look: look(original, store: store, grain: false), biasEV: 0, crop: 1,
+                                                settings: settings, encode: false)
+                let outName = "\(name)__original_old.png"
+                try writePNG(res.image, to: outDir.appendingPathComponent(outName))
+                log.append(["scene": name, "style": "原片 改之前（对照）", "styleID": FilmStyle.original.id + ".old",
+                            "file": outName, "monochrome": false])
+            }
             // 柔光 / 光晕：同一场景再出一张“关掉”的（做前后对比），原片再出一张“开到 35%”的演示
             if glowScenes.contains(name) {
                 for style in styles {

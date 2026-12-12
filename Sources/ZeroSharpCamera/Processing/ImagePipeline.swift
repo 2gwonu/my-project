@@ -185,7 +185,9 @@ final class ImagePipeline {
             // 3. 全局色调
             img = k.tone.apply(
                 extent: extent,
-                arguments: [img, curve.c, curve.S, curve.G, ToneCurve.capKnee, sat, Float(0.80), Float(0.35)]
+                arguments: [img, curve.c, curve.S, curve.G, ToneCurve.capKnee, sat, Float(0.80), Float(0.35),
+                            // 只给原片：套 LUT 的风格保持原来的输入，观感不变
+                            (Self.keepPerceptualHue && look.lut == nil) ? Float(1) : Float(0)]
             ) ?? img
 
             // 4. LUT
@@ -217,7 +219,9 @@ final class ImagePipeline {
         // 6. 输出色域
         img = k.gamut.apply(
             extent: extent,
-            arguments: [img, frame.outputGamut == .sRGB ? Float(1) : Float(0), Float(0.90)]
+            arguments: [img, frame.outputGamut == .sRGB ? Float(1) : Float(0), Float(0.90),
+                        // 胶片风格的颜色由 LUT 决定，这一步只给原片保持色相（不动风格的观感）
+                        (Self.keepPerceptualHue && look.lut == nil) ? Float(1) : Float(0)]
         ) ?? img
 
         // 7. 取景框校准
@@ -353,6 +357,10 @@ final class ImagePipeline {
     /// 现在成片少曝解码（RAWDeveloper.headroomEV），解码器不再截断，可以按传感器判断了。
     static var useSensorHeadroom = true
 
+    /// 高光走向白、色域收缩、饱和度调整时保持 Oklab 色相（Abney 效应校正，见 zs::keepOklabHue）。
+    /// 测试里关掉它出“改之前（对照）”。
+    static var keepPerceptualHue = true
+
     /// 长边超过这个像素数的图，光学效果的缩小图逐步实际渲染（见 applyFilmOptics）
     static let opticsExplicitAbove: CGFloat = 2048
     private lazy var opticsContext: CIContext = GPU.makeContext(cacheIntermediates: false)
@@ -378,7 +386,7 @@ final class ImagePipeline {
 
     private func applyLUT(_ img: CIImage, lut: BakedLUT, kernels k: ZSKernels, extent: CGRect) -> CIImage {
         // 先在线性空间把颜色平滑映射进 sRGB 色域，避免 LUT 输入端被硬裁切造成色相偏移
-        guard let safe = k.gamut.apply(extent: extent, arguments: [img, Float(1), Float(0.85)]),
+        guard let safe = k.gamut.apply(extent: extent, arguments: [img, Float(1), Float(0.85), Float(0)]),
               var encoded = safe.matchedFromWorkingSpace(to: ColorSpaces.sRGB) else { return img }
 
         if lut.hasCustomDomain {
