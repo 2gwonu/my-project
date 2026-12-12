@@ -145,7 +145,7 @@ final class RAWDeveloper {
     final class PreviewSource {
         let dng: Data
         fileprivate var cached: (settings: ProcessingSettings, contrast: Float, crop: CGFloat,
-                                 bias: Float, scene: CIImage, frame: FrameParameters)?
+                                 bias: Float, extendedHighlights: Bool, scene: CIImage, frame: FrameParameters)?
         init(dng: Data) { self.dng = dng }
     }
 
@@ -153,13 +153,14 @@ final class RAWDeveloper {
                  crop: CGFloat, settings: ProcessingSettings) throws -> CGImage {
         // 对比度影响自动曝光；柔光、光晕、颗粒和 LUT 只影响后面的渲染。
         if let c = source.cached, c.settings == settings, c.crop == crop,
-           c.contrast == look.contrast, c.bias == biasEV {
+           c.contrast == look.contrast, c.bias == biasEV,
+           c.extendedHighlights == (look.filmProfile.x > 0) {
             return try render(c.scene, look: look, frame: c.frame, aspect: settings.aspect)
         }
         source.cached = nil
         let result = try develop(dng: source.dng, look: look, biasEV: biasEV, crop: crop,
                                  settings: settings, scale: 0.35, encode: false) { scene, frame in
-            source.cached = (settings, look.contrast, crop, biasEV, scene, frame)
+            source.cached = (settings, look.contrast, crop, biasEV, look.filmProfile.x > 0, scene, frame)
         }
         return result.image
     }
@@ -295,7 +296,9 @@ final class RAWDeveloper {
         let headroom = max(Self.headroomEV, 0)
         // 着色器加载失败时（界面已有红色提示）处理链本身就是简化模式，这里也不合并
         // 整张都离解码器上限很远（草稿小图最亮处 < 0.6，留了余量：小图会把很小的亮点平均掉）就不用多解码，省一次全尺寸解码
-        let needHeadroom = (draftPeak ?? 1) >= Self.headroomSkipBelow
+        // 胶片质感开启时给小灯和细反光多留余量，避免缩图平均后误跳过少曝解码。
+        let skipBelow: Float = look.filmProfile.x > 0 ? 0.42 : Self.headroomSkipBelow
+        let needHeadroom = (draftPeak ?? 1) >= skipBelow
         if headroom > 0.001, needHeadroom, let k = KernelLibrary.kernels {
             guard let hr = CIRAWFilter(imageData: dng, identifierHint: "com.adobe.raw-image") else {
                 throw DevelopError.cannotOpenRAW

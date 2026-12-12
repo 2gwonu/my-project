@@ -3,6 +3,7 @@ import SwiftUI
 /// 风格调节面板：风格强度、颗粒、光晕、暗角、曝光、对比度、饱和度、色温、肤色/中性灰保护
 struct StyleAdjustPanel: View {
     let style: FilmStyle
+    let nativeFilm: Bool
     @Binding var adjustments: StyleAdjustments
     var onReset: () -> Void
 
@@ -30,6 +31,12 @@ struct StyleAdjustPanel: View {
                     }
                     if style.usesLUT {
                         AdjustSlider(title: "风格强度", value: $adjustments.strength, range: 0...1, format: .percent)
+                    }
+                    if nativeFilm && style.native != nil {
+                        AdjustSlider(title: "胶片质感", value: $adjustments.filmTexture, range: 0...1, format: .percent)
+                        Text("随曝光改变影调、颗粒和边缘柔度。调到 0% 可对比原有效果。")
+                            .font(.caption2).foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     AdjustSlider(title: "颗粒", value: $adjustments.grain, range: 0...1, format: .percent)
                     AdjustSlider(title: "颗粒大小", value: $adjustments.grainSize, range: 0.5...2, format: .multiplier)

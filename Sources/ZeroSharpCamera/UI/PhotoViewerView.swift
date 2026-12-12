@@ -282,7 +282,7 @@ struct RedevelopView: View {
                     .padding(.vertical, 10)
                 }
 
-                StyleAdjustPanel(style: style, adjustments: $adjustments) {
+                StyleAdjustPanel(style: style, nativeFilm: model.settings.nativeFilm, adjustments: $adjustments) {
                     adjustments = style.defaults
                 }
             }

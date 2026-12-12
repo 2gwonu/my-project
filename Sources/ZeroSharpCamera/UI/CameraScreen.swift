@@ -40,7 +40,7 @@ struct CameraScreen: View {
         .onAppear { motion.start() }
         .onDisappear { motion.stop() }
         .sheet(isPresented: $showAdjust) {
-            StyleAdjustPanel(style: model.selectedStyle, adjustments: $model.adjustments) {
+            StyleAdjustPanel(style: model.selectedStyle, nativeFilm: model.settings.nativeFilm, adjustments: $model.adjustments) {
                 model.resetAdjustments()
             }
             .presentationDetents([.fraction(0.42), .large])

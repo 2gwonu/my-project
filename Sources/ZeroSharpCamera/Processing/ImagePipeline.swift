@@ -15,6 +15,16 @@ enum OutputGamut: String, CaseIterable, Identifiable, Codable {
 /// 风格层参数（来自当前风格 + 用户调节）
 struct LookParameters {
     var lut: BakedLUT? = nil
+    // x 是光学和乳剂强度，y 是染料层响应。负片为正，反转片为负，黑白片为零。
+    var filmProfile = SIMD2<Float>(repeating: 0)
+
+    static func profile(_ style: FilmStyle, _ a: StyleAdjustments, native: Bool) -> SIMD2<Float> {
+        guard native, style.native != nil else { return .zero }
+        let amount = min(max(a.filmTexture, 0), 1) * min(max(a.strength, 0), 1)
+        let dye: Float = style.isMonochrome || style.category == .blackWhite ? 0 :
+            (style.category == .slide ? -amount : amount)
+        return SIMD2(amount, dye)
+    }
     var grain: Float = 0          // 0…1
     var grainSize: Float = 1      // 0.5…2
     var halation: Float = 0       // 0…1
@@ -154,7 +164,11 @@ final class ImagePipeline {
         let roi: CIKernelROICallback = { _, rect in rect }
 
         // 1. 场景线性
-        var gradeArgs: [Any] = [scene,
+        let texture = look.filmProfile.x
+        let profile = CIVector(x: CGFloat(texture), y: CGFloat(look.filmProfile.y))
+        let lensRadius = min(2.4, max(extent.width, extent.height) / 3200)
+        let margin = texture > 0 ? ceil(lensRadius) + 1 : 0
+        var gradeArgs: [Any] = [texture > 0 ? scene.clampedToExtent() : scene,
                                 Self.whiteBalanceGains(look.temperature, auto: frame.wbGains),
                                 gain,
                                 CIVector(x: extent.midX, y: extent.midY),
@@ -162,7 +176,10 @@ final class ImagePipeline {
                                 look.vignette,
                                 frame.sensorCap ? frame.whiteLevel : Float.greatestFiniteMagnitude]
         gradeArgs += Self.sensorRows(Self.useSensorHeadroom ? frame.sensorMatrix : nil) as [Any]
-        var img = k.grade.apply(extent: extent, roiCallback: roi, arguments: gradeArgs) ?? scene
+        gradeArgs.append(CIVector(x: CGFloat(texture), y: lensRadius))
+        var img = k.grade.apply(extent: extent, roiCallback: { _, rect in
+            rect.insetBy(dx: -margin, dy: -margin)
+        }, arguments: gradeArgs) ?? scene
 
         // 1.5 暗光：去彩色噪点、很暗处颜色淡出（只换颜色，亮度不动；见 LowLight）
         if frame.chromaNRSigma > 0.01 || frame.darkChromaFade > 0.001 {
@@ -181,7 +198,7 @@ final class ImagePipeline {
             img = applyNativeLUT(img, lut: lut, logDomain: logDomain, kernels: k, extent: extent,
                                  contrastK: 1 + 0.35 * look.contrast, saturation: sat,
                                  clipLevel: frame.whiteLevel * gain,
-                                 sensor: Self.useSensorHeadroom ? frame.sensorMatrix : nil)
+                                 sensor: Self.useSensorHeadroom ? frame.sensorMatrix : nil, profile: profile)
         } else {
             // 3. 全局色调
             var toneArgs: [Any] = [img, curve.c, curve.S, curve.G, ToneCurve.capKnee, sat, Float(0.80), Float(0.35),
@@ -214,7 +231,7 @@ final class ImagePipeline {
             img = k.grain.apply(
                 extent: extent,
                 roiCallback: roi,
-                arguments: [img, look.grain, cell, frame.seed, CIVector(x: extent.minX, y: extent.minY)]
+                arguments: [img, look.grain, cell, frame.seed, CIVector(x: extent.minX, y: extent.minY), profile]
             ) ?? img
         }
 
@@ -446,13 +463,13 @@ final class ImagePipeline {
 
     private func applyNativeLUT(_ img: CIImage, lut: BakedLUT, logDomain: SIMD2<Float>, kernels k: ZSKernels,
                                 extent: CGRect, contrastK: Float, saturation: Float, clipLevel: Float,
-                                sensor: simd_float3x3?) -> CIImage {
+                                sensor: simd_float3x3?, profile: CIVector) -> CIImage {
         let clip = max(clipLevel, 1e-4)
         let rows = Self.sensorRows(sensor)
         guard let encoded = k.logEncode.apply(
             extent: extent,
             arguments: [img, logDomain.x, logDomain.y - logDomain.x, contrastK, saturation, clip, Self.clipFadeStart,
-                        rows[0], rows[1], rows[2]]
+                        rows[0], rows[1], rows[2], profile]
         ) else { return img }
         if cubeKey != lut.key {
             cube.cubeDimension = Float(lut.dimension)
@@ -464,7 +481,7 @@ final class ImagePipeline {
         guard let out = cube.outputImage,
               let linear = out.matchedToWorkingSpace(from: ColorSpaces.sRGB) else { return img }
         let faded = k.clipFade.apply(extent: extent, arguments: [linear.cropped(to: extent), img, clip, Self.clipFadeStart,
-                                                                 rows[0], rows[1], rows[2]]) ?? linear
+                                                                 rows[0], rows[1], rows[2], Float(profile.x)]) ?? linear
         return faded.cropped(to: extent)
     }
 

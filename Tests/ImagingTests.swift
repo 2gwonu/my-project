@@ -38,6 +38,7 @@ final class ImagingTests: XCTestCase {
     private func look(_ style: FilmStyle, store: LUTStore, grain: Bool, optics: Float? = nil) -> LookParameters {
         let a = style.defaults
         return LookParameters(lut: store.baked(for: style, adjustments: a, useNative: true),
+                              filmProfile: LookParameters.profile(style, a, native: true),
                               grain: grain ? a.grain : 0,
                               grainSize: a.grainSize,
                               halation: optics ?? a.halation,

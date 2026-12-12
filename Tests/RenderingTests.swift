@@ -45,6 +45,26 @@ final class RenderingTests: XCTestCase {
         XCTAssertEqual(p[1], p[0], accuracy: 0.0005)
     }
 
+    func testFilmProfileAndLegacySettings() throws {
+        var a = try JSONDecoder().decode(StyleAdjustments.self, from: Data("{}".utf8))
+        XCTAssertEqual(a.filmTexture, 0.65)
+        XCTAssertEqual(LookParameters.profile(.original, a, native: true), .zero)
+        for category in [StyleCategory.negative, .slide, .blackWhite] {
+            var style = FilmStyle(id: "test", name: "test", category: category, source: .none, defaults: a)
+            style.native = NativeFilm(latitude: 3, pathToWhite: 0.4)
+            let response = LookParameters.profile(style, a, native: true)
+            XCTAssertEqual(response.x, 0.65)
+            XCTAssertEqual(response.y, category == .blackWhite ? 0 : (category == .slide ? -0.65 : 0.65))
+            XCTAssertEqual(LookParameters.profile(style, a, native: false), .zero)
+            var off = a
+            off.filmTexture = 0
+            XCTAssertEqual(LookParameters.profile(style, off, native: true), .zero)
+        }
+        a.filmTexture = 0.38
+        let data = try JSONEncoder().encode(a)
+        XCTAssertEqual(try JSONDecoder().decode(StyleAdjustments.self, from: data), a)
+    }
+
     func testHighlightShoulder() {
         let curve = ToneCurve(contrast: 1.25, white: 4)
         XCTAssertEqual(curve.display(0.18), 0.18, accuracy: 0.00001)
@@ -84,7 +104,7 @@ final class RenderingTests: XCTestCase {
     func testGrainDoesNotLiftGrayOrTintIt() throws {
         let k = try XCTUnwrap(KernelLibrary.kernels)
         let out = try XCTUnwrap(k.grain.apply(extent: extent, roiCallback: { _, rect in rect },
-            arguments: [solid(SIMD3(repeating: 0.18)), Float(1), Float(1.4), Float(42), CIVector(x: 0, y: 0)]))
+            arguments: [solid(SIMD3(repeating: 0.18)), Float(1), Float(1.4), Float(42), CIVector(x: 0, y: 0), CIVector(x: 1, y: 0)]))
         let p = try XCTUnwrap(Readback.rgbaFloat(out, maxSide: 256, context: GPU.makeContext())).values
         var sum = 0.0, variance = 0.0
         var tint: Float = 0

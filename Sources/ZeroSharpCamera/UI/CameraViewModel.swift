@@ -624,6 +624,7 @@ final class CameraViewModel: ObservableObject {
 
     func look(for style: FilmStyle, adjustments a: StyleAdjustments) -> LookParameters {
         LookParameters(lut: lutStore.baked(for: style, adjustments: a, useNative: settings.nativeFilm),
+                       filmProfile: LookParameters.profile(style, a, native: settings.nativeFilm),
                        grain: a.grain,
                        grainSize: a.grainSize,
                        halation: a.halation,

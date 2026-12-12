@@ -60,9 +60,11 @@ struct StyleAdjustments: Codable, Equatable, Hashable {
     var skinProtect: Float = 0.35    // 肤色保护 0…1
     var neutralProtect: Float = 0.35 // 中性灰保护 0…1
 
+    var filmTexture: Float = 0.65
+
     private enum CodingKeys: String, CodingKey {
         case strength, grain, grainSize, halation, bloom, vignette, exposure, contrast, saturation, temperature,
-             skinProtect, neutralProtect
+             skinProtect, neutralProtect, filmTexture
     }
 }
 
@@ -71,6 +73,7 @@ extension StyleAdjustments {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let d = StyleAdjustments()
+        filmTexture = try c.decodeIfPresent(Float.self, forKey: .filmTexture) ?? d.filmTexture
         strength = try c.decodeIfPresent(Float.self, forKey: .strength) ?? d.strength
         grain = try c.decodeIfPresent(Float.self, forKey: .grain) ?? d.grain
         grainSize = try c.decodeIfPresent(Float.self, forKey: .grainSize) ?? d.grainSize

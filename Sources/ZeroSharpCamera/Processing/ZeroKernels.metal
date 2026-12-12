@@ -375,8 +375,23 @@ float4 zsChromaMerge(sample_t s, sample_t blurred, float useBlur, float fade, fl
 // 暗角是 cos⁴ 型的平滑衰减：1/(1 + k²r²)²，没有任何圆形边界。
 float4 zsSceneGrade(sampler src, float3 gains, float exposureGain, float2 center,
                     float invHalfDiag, float vignetteAmount, float white, float3 a0, float3 a1, float3 a2,
-                    destination dest) {
+                    float2 lens, destination dest) {
     float4 px = src.sample(src.coord());
+    // 离轴点扩散：越靠近边角，弧矢与切向的扩散半径差异越大。
+    // 对称采样保持重心不偏移，中心与均匀区域不动。这里不推测景深。
+    if (lens.x > 0.0f) {
+        float2 p = dest.coord();
+        float2 r = (p - center) * invHalfDiag;
+        float rr = clamp(dot(r, r), 0.0f, 1.0f);
+        float2 radial = lens.y * r;
+        float2 tangent = float2(-radial.y, radial.x) * 0.62f;
+        float3 sides = src.sample(src.transform(p + radial)).rgb
+                     + src.sample(src.transform(p - radial)).rgb;
+        float3 crossPair = src.sample(src.transform(p + tangent)).rgb
+                         + src.sample(src.transform(p - tangent)).rgb;
+        px.rgb = mix(px.rgb, 0.30f * sides + 0.20f * crossPair,
+                     0.36f * lens.x * smoothstep(0.05f, 1.0f, rr));
+    }
     float3 raw = max(px.rgb, float3(0.0f));
     float m = zs::sensorMax(raw, a0, a1, a2);
     if (m > white) px.rgb = raw * (white / m);
@@ -477,7 +492,7 @@ float4 zsTone(sample_t s, float c, float S, float G, float capKnee,
 //   天空发青、肤色发黄这类假色），这里在最后 1 档内平滑地往中性（最大通道）靠；变白由 zsClipFade 在输出端完成。
 //   深红、深蓝这类“亮度远低于最大通道”的颜色不这样做（见 zs::whitePathWeight），保持本色。
 float4 zsLogEncode(sample_t s, float lo, float span, float contrastK, float saturation, float clipLevel, float fadeStart,
-                   float3 a0, float3 a1, float3 a2) {
+                   float3 a0, float3 a1, float3 a2, float2 film) {
     float3 rgb = max(s.rgb, float3(0.0f));
     float m = zs::sensorMax(rgb, a0, a1, a2);
     float w = smoothstep(fadeStart * clipLevel, clipLevel, m) * zs::whitePathWeight(rgb);
@@ -497,8 +512,26 @@ float4 zsLogEncode(sample_t s, float lo, float span, float contrastK, float satu
         }
     }
 
+    // 用中灰相对曝光调节感色层之间的响应。中性轴和亮度保持不变。
+    // 彩负片暗部收色、亮部红层滚降较慢；反转片中间调颜色更浓。
+    if (abs(film.y) > 0.0f && Y > 1e-7f) {
+        float ev = log2(Y / 0.18f);
+        float toe = 1.0f - smoothstep(-5.0f, -1.0f, ev);
+        float shoulder = smoothstep(0.35f, 3.8f, ev);
+        float3 slope = film.y > 0.0f
+            ? 1.0f - toe * float3(0.17f, 0.12f, 0.08f) - shoulder * float3(0.04f, 0.10f, 0.16f)
+            : 1.0f + (1.0f - toe - shoulder) * float3(0.04f, 0.025f, 0.05f)
+              - 0.06f * toe - 0.04f * shoulder;
+        float3 color = (rgb - Y) * slope;
+        color -= dot(color, zs::lumaP3());
+        float low = min(color.r, min(color.g, color.b));
+        color *= min(1.0f, Y / max(-low, 1e-8f));
+        rgb = mix(rgb, Y + color, abs(film.y));
+    }
     float m2 = max(rgb.r, max(rgb.g, rgb.b));
-    rgb = mix(rgb, float3(m2), w);
+    // 剪切前保留未饱和通道的明暗差，降低直接取最大通道引起的亮度平台。
+    float achromatic = mix(m2, dot(rgb, zs::lumaP3()), 0.60f * film.x);
+    rgb = mix(rgb, float3(achromatic), w);
     float3 v = (log2(max(rgb, float3(1e-9f)) / 0.18f) - lo) / span;
     v = clamp(v, 0.0f, 1.0f);
     return float4(v, s.a);
@@ -506,10 +539,12 @@ float4 zsLogEncode(sample_t s, float lo, float span, float contrastK, float satu
 
 // 原生版 LUT 之后：传感器快到顶的地方（同 zsLogEncode 的权重）在近似感知均匀的 γ2.2 空间里平滑淡到白，
 // 这样到顶处是干净的白，过渡约 1 档，不会出现一圈灰色平台或突然跳白。
-float4 zsClipFade(sample_t o, sample_t scene, float clipLevel, float fadeStart, float3 a0, float3 a1, float3 a2) {
+float4 zsClipFade(sample_t o, sample_t scene, float clipLevel, float fadeStart, float3 a0, float3 a1, float3 a2, float emulsion) {
     float3 rgb = max(scene.rgb, float3(0.0f));
     float m = zs::sensorMax(rgb, a0, a1, a2);
     float w = smoothstep(fadeStart * clipLevel, clipLevel, m) * zs::whitePathWeight(rgb);
+    // 延缓中段向白的速度，保留两端和单调性。
+    w -= 0.55f * emulsion * w * (1.0f - w);
     if (w <= 0.0f) return o;
     float3 g = pow(max(o.rgb, float3(0.0f)), float3(1.0f / 2.2f));
     g = mix(g, float3(1.0f), w);
@@ -531,9 +566,9 @@ float4 zsGamutCompress(sample_t s, float toSRGB, float knee, float keepHue) {
     return float4(o, s.a);
 }
 
-// 胶片颗粒：多尺度、只有亮度（三个通道乘同一个系数，不产生彩色噪点），
+// 胶片颗粒：共享的银粒结构和微弱的彩色染料云。黑白片仅保留共享亮度。
 // 强度随亮度变化：中间调最强，深暗部和高光弱。
-float4 zsGrain(sampler src, float amount, float cell, float seed, float2 origin, destination dest) {
+float4 zsGrain(sampler src, float amount, float cell, float seed, float2 origin, float2 film, destination dest) {
     float4 px = src.sample(src.coord());
     float Y = max(dot(px.rgb, zs::lumaP3()), 0.0f);
     float L = clamp(pow(Y, 1.0f / 2.2f), 0.0f, 1.0f);
@@ -541,7 +576,22 @@ float4 zsGrain(sampler src, float amount, float cell, float seed, float2 origin,
     float n = zs::grainNoise(dest.coord() - origin, cell, uint(seed), L);
     // 正负颗粒等幅，避免指数增益抬高中灰；限制极端峰值，减少高光亮点。
     float f = 1.0f + 0.5f * tanh(n * amount * 0.305f * w);
-    return float4(px.rgb * f, px.a);
+    float3 outRGB = px.rgb * f;
+    if (film.x > 0.0f) {
+        // 独立的颗粒团簇场改变局部方差，避免整片天空纹理过于均匀。
+        float2 q = (dest.coord() - origin) / max(cell * 1.65f, 1.0f);
+        float cluster = zs::valueNoise(q * 0.26f, uint(seed) + 4243u);
+        outRGB += px.rgb * ((f - 1.0f) * cluster * 0.30f * film.x);
+        if (abs(film.y) > 0.0f) {
+            float2 rotated = float2(0.6f*q.x - 0.8f*q.y, 0.8f*q.x + 0.6f*q.y);
+            float3 cloud = float3(zs::valueNoise(q, uint(seed) + 17681u), 0.0f,
+                                  zs::valueNoise(rotated, uint(seed) + 35731u));
+            cloud -= dot(cloud, zs::lumaP3());
+            float density = max(0.0f, min(px.r, min(px.g, px.b)));
+            outRGB += cloud * (density * w * amount * abs(film.y) * 0.016f * min(cell, 1.0f));
+        }
+    }
+    return float4(outRGB, px.a);
 }
 
 // 量化前的三角分布（TPDF）抖动，幅度 ±1 LSB，在输出编码空间中施加，用来消除天空和渐变的色带。
