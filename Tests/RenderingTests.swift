@@ -89,6 +89,28 @@ final class RenderingTests: XCTestCase {
             .clampedToExtent().cropped(to: extent)
     }
 
+    func testFilmWhiteFadePreservesCloudSeparation() throws {
+        let k = try XCTUnwrap(KernelLibrary.kernels)
+        let context = GPU.makeContext()
+        let gray = solid(SIMD3(repeating: 0.64))
+        func output(_ level: Float, _ texture: Float) throws -> Float {
+            let result = try XCTUnwrap(k.clipFade.apply(extent: extent, arguments: [
+                gray, solid(SIMD3(repeating: level)), Float(1), Float(0.5),
+                CIVector(x: 1, y: 0, z: 0), CIVector(x: 0, y: 1, z: 0),
+                CIVector(x: 0, y: 0, z: 1), texture]))
+            return try XCTUnwrap(Readback.rgbaFloat(result, maxSide: 256, context: context)).values[0]
+        }
+        let levels: [Float] = [0.5, 0.65, 0.75, 0.85, 0.95, 1]
+        let values = try levels.map { try output($0, 0.65) }
+        XCTAssertEqual(values[0], 0.64, accuracy: 0.002)
+        XCTAssertEqual(values[5], 1, accuracy: 0.002)
+        for i in 1..<values.count { XCTAssertGreaterThan(values[i], values[i - 1]) }
+        let legacy = try output(0.75, 0)
+        // γ2.2 空间中 0.64 和白色的中点，转回线性亮度。
+        XCTAssertEqual(legacy, 0.809089, accuracy: 0.002)
+        XCTAssertLessThan(values[2], legacy - 0.05)
+    }
+
     func testBrightEdgeRetainsColorWithoutRaisingLuminance() throws {
         let k = try XCTUnwrap(KernelLibrary.kernels)
         let gray = solid(SIMD3(repeating: 0.1))

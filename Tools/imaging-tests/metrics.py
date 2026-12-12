@@ -270,6 +270,11 @@ for o in outs:
     name = o['scene'] + ('' if is_orig(o) else '·' + o['style'])
     clip[name] = dict(clipped_pct=round(hi, 3), crushed_pct=round(lo, 3))
     ref = '对照' in name   # 试验用的对照图只列出、不参与判定（以后删掉也不算缺失）
+    if o['scene'].startswith('real_'):
+        # 单通道到顶和大片接近白色是不同现象，后者与 analyze.py 的阈值一致。
+        near_white = float((a.min(-1) >= 250).mean() * 100)
+        clip[name]['near_white_pct'] = round(near_white, 3)
+        put(f'near_white_pct[{name}]', near_white, f'三通道均 ≥250 的面积 %·{name}', 0.30, gate=not ref)
     put(f'clip_pct[{name}]', hi, f'到顶像素 %·{name}', 0.30, gate=not ref)
     put(f'crush_pct[{name}]', lo, f'到底像素 %·{name}', 0.30, gate=not ref)
 
