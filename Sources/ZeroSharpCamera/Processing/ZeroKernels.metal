@@ -543,10 +543,14 @@ float4 zsClipFade(sample_t o, sample_t scene, float clipLevel, float fadeStart, 
     float3 rgb = max(scene.rgb, float3(0.0f));
     float m = zs::sensorMax(rgb, a0, a1, a2);
     float w = smoothstep(fadeStart * clipLevel, clipLevel, m) * zs::whitePathWeight(rgb);
-    // LUT 前仍按原来的范围消除快饱和时的假色。这里只减缓 LUT 后的提白，
-    // 给亮云保留层次。w / (1 + k * (1 - w)) 单调，端点和关闭质感时不变。
-    w /= 1.0f + 2.4f * emulsion * (1.0f - w);
     if (w <= 0.0f) return o;
+    // 低彩度的云层延缓提白。高彩度时单通道先饱和，继续保色反而会放大
+    // 解码偏色（尤其是青色），所以平滑转向更快的消色。固定色度时 k > -1，
+    // 曲线单调、端点不变，关闭质感时恢复原始权重。
+    float peak = max(rgb.r, max(rgb.g, rgb.b));
+    float chroma = (peak - min(rgb.r, min(rgb.g, rgb.b))) / max(peak, 1e-7f);
+    float k = mix(1.25f, -0.45f, smoothstep(0.16f, 0.44f, chroma));
+    w /= 1.0f + k * emulsion * (1.0f - w);
     float3 g = pow(max(o.rgb, float3(0.0f)), float3(1.0f / 2.2f));
     g = mix(g, float3(1.0f), w);
     return float4(pow(g, float3(2.2f)), o.a);

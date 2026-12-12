@@ -93,9 +93,9 @@ final class RenderingTests: XCTestCase {
         let k = try XCTUnwrap(KernelLibrary.kernels)
         let context = GPU.makeContext()
         let gray = solid(SIMD3(repeating: 0.64))
-        func output(_ level: Float, _ texture: Float) throws -> Float {
+        func output(_ level: Float, _ texture: Float, redScale: Float = 1) throws -> Float {
             let result = try XCTUnwrap(k.clipFade.apply(extent: extent, arguments: [
-                gray, solid(SIMD3(repeating: level)), Float(1), Float(0.5),
+                gray, solid(SIMD3(level * redScale, level, level)), Float(1), Float(0.5),
                 CIVector(x: 1, y: 0, z: 0), CIVector(x: 0, y: 1, z: 0),
                 CIVector(x: 0, y: 0, z: 1), texture]))
             return try XCTUnwrap(Readback.rgbaFloat(result, maxSide: 256, context: context)).values[0]
@@ -108,7 +108,10 @@ final class RenderingTests: XCTestCase {
         let legacy = try output(0.75, 0)
         // γ2.2 空间中 0.64 和白色的中点，转回线性亮度。
         XCTAssertEqual(legacy, 0.809089, accuracy: 0.002)
-        XCTAssertLessThan(values[2], legacy - 0.05)
+        XCTAssertLessThan(values[2], legacy - 0.04)
+        // 高彩度青色和灰色有相同的传感器峰值，青色要更快消色。
+        let cyan = try output(0.75, 0.65, redScale: 0.25)
+        XCTAssertGreaterThan(cyan, legacy)
     }
 
     func testBrightEdgeRetainsColorWithoutRaisingLuminance() throws {
