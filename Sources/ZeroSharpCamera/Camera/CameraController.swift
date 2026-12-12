@@ -225,6 +225,13 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
 
     func start() {
         sessionQueue.async { [self] in
+            // 保险：上次用“光学防抖包围曝光”拍照时 App 退出了（可能是系统不接受这种拍法而闪退），以后改回普通拍法
+            let d = UserDefaults.standard
+            if d.bool(forKey: Self.lensOISPendingKey) {
+                d.set(false, forKey: Self.lensOISPendingKey)
+                d.set(true, forKey: Self.lensOISDisabledKey)
+                onNotice?("上次拍照时 App 意外退出，已关闭“拍 RAW 时明确打开光学防抖”，改回普通拍法。")
+            }
             wantsRunning = true
             if !isConfigured { configureSession() }
             if isConfigured && !session.isRunning { session.startRunning() }
@@ -1305,7 +1312,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             }
             // Bayer 模式：只拍单帧 Bayer RAW，不请求处理后的照片，因此不会触发 Deep Fusion / Smart HDR 等多帧合成。
             // ProRAW 模式：先用 .speed（系统处理最少）；若这台手机因此只给 1200 万，之后改用最高画质优先级（会多帧合成）。
-            let settings = AVCapturePhotoSettings(rawPixelFormatType: raw)
+            let settings = lensStabilizedSettings(raw: raw) ?? AVCapturePhotoSettings(rawPixelFormatType: raw)
             let maxDims = photoOutput.maxPhotoDimensions
             if maxDims.width > 0 && maxDims.height > 0 {
                 settings.maxPhotoDimensions = maxDims
@@ -1327,11 +1334,13 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             }
 
             let id = settings.uniqueID
+            let usesLensOIS = settings is AVCapturePhotoBracketSettings
             let delegate = PhotoCaptureDelegate(
                 context: context,
                 willCapture: { [weak self] in self?.onShutter?() },
                 completion: { [weak self] result in
                     guard let self else { return }
+                    if usesLensOIS { UserDefaults.standard.set(false, forKey: Self.lensOISPendingKey) }
                     self.sessionQueue.async { self.inFlight[id] = nil }
                     self.onRAW?(result)
                 }
@@ -1349,9 +1358,43 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
                 }
             }
             inFlight[id] = delegate
+            if usesLensOIS { UserDefaults.standard.set(true, forKey: Self.lensOISPendingKey) }
             readiness.startTrackingCaptureRequest(using: settings)
             photoOutput.capturePhoto(with: settings, delegate: delegate)
         }
+    }
+
+    /// 光学防抖：苹果的“自动防抖”（isAutoStillImageStabilizationEnabled）拍 RAW 时是关的——文档原话：
+    /// “RAW 按定义不做处理，而防抖包含处理”，它包含数码防抖，可能也包含光学防抖。
+    /// 苹果另有一个明确只管光学防抖的开关：包围曝光的 isLensStabilizationEnabled
+    /// （“在整个包围曝光期间用光学防抖稳住镜头，抵消手抖”），支持 RAW。
+    /// 所以有光学防抖的镜头（主摄、长焦）把一张照片当成“只有一张的包围曝光”来拍：曝光和平时完全一样
+    /// （自动曝光用当前的补偿，手动曝光用当前的快门和 ISO），仍是单帧 Bayer RAW，不做任何图像处理，画质不变。
+    /// 镜头不支持（超广角没有光学防抖）、ProRAW、曝光被锁定时返回 nil，照常拍。
+    private static let lensOISPendingKey = "lensOISCapturePending"
+    private static let lensOISDisabledKey = "lensOISCaptureDisabled"
+
+    private func lensStabilizedSettings(raw: OSType) -> AVCapturePhotoSettings? {
+        guard !proRAW48Active, !AVCapturePhotoOutput.isAppleProRAWPixelFormat(raw),
+              !UserDefaults.standard.bool(forKey: Self.lensOISDisabledKey),
+              photoOutput.isLensStabilizationDuringBracketedCaptureSupported,
+              photoOutput.maxBracketedCapturePhotoCount >= 1,
+              photoOutput.availableRawPhotoPixelFormatTypes.contains(raw),
+              let device = deviceInput?.device else { return nil }
+        let one: AVCaptureBracketedStillImageSettings
+        switch device.exposureMode {
+        case .custom:
+            one = AVCaptureManualExposureBracketedStillImageSettings.manualExposureSettings(
+                exposureDuration: AVCaptureDevice.currentExposureDuration, iso: AVCaptureDevice.currentISO)
+        case .continuousAutoExposure, .autoExpose:
+            one = AVCaptureAutoExposureBracketedStillImageSettings.autoExposureSettings(
+                exposureTargetBias: AVCaptureDevice.currentExposureTargetBias)
+        default:
+            return nil
+        }
+        let s = AVCapturePhotoBracketSettings(rawPixelFormatType: raw, processedFormat: nil, bracketedSettings: [one])
+        s.isLensStabilizationEnabled = true
+        return s
     }
 
     // MARK: - 取景帧
