@@ -1075,7 +1075,8 @@ final class CameraViewModel: ObservableObject {
                                              location: ctx.location) { saveResult in
                         let saveMS = Int(((CACurrentMediaTime() - saveStart) * 1000).rounded())
                         Task { @MainActor [weak self] in
-                            self?.lastDevelopInfo = Self.describe(report, waitMS: waitMS, saveMS: saveMS)
+                            self?.lastDevelopInfo = Self.describe(report, waitMS: waitMS, saveMS: saveMS,
+                                                                  lensStabilization: raw.lensStabilization)
                         }
                         Task { @MainActor [weak self] in
                             self?.finishCapture(saveResult: saveResult, thumbnail: thumb, stats: stats, wbGains: wb,
@@ -1095,7 +1096,8 @@ final class CameraViewModel: ObservableObject {
     }
 
     /// 冲洗报告 → 设置页的几行文字
-    nonisolated static func describe(_ r: DevelopReport, waitMS: Int, saveMS: Int) -> [(String, String)] {
+    nonisolated static func describe(_ r: DevelopReport, waitMS: Int, saveMS: Int,
+                                     lensStabilization: String) -> [(String, String)] {
         let total = waitMS + r.statsMS + r.decodeMS + r.renderMS + r.extraMS + r.encodeMS + saveMS
         var rows: [(String, String)] = [
             ("合计", "\(total) 毫秒"),
@@ -1112,6 +1114,7 @@ final class CameraViewModel: ObservableObject {
         if let t = r.shutter { shot += t >= 0.5 ? "  \(String(format: "%.1f", t)) 秒" : "  1/\(Int((1 / t).rounded())) 秒" }
         if let e = r.ev100 { shot += "  EV100 \(String(format: "%.1f", e))" }
         if !shot.isEmpty { rows.append(("拍摄参数", shot)) }
+        rows.append(("光学防抖", lensStabilization))
         rows.append(("冲洗提亮", String(format: "%+.2f 档", r.autoEV)))
         if r.chromaSigma > 0 { rows.append(("去彩色噪点半径", String(format: "%.1f 像素", r.chromaSigma))) }
         return rows

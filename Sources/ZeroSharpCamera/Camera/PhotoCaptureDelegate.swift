@@ -25,6 +25,8 @@ struct CaptureContext {
 struct CapturedRAW {
     let dng: Data
     let context: CaptureContext
+    /// 这一张拍摄时光学防抖的实际状态（系统报告的，设置页“上一张照片”里显示）
+    var lensStabilization: String = "没请求"
 }
 
 enum CaptureError: LocalizedError {
@@ -47,6 +49,7 @@ final class PhotoCaptureDelegate: NSObject, AVCapturePhotoCaptureDelegate {
     var onRAWDimensions: ((CMVideoDimensions) -> Void)?
     private var dng: Data?
     private var captureError: Error?
+    private var lensStabilization = "没请求（这颗镜头没有光学防抖，或是 ProRAW / 前置 / 曝光锁定）"
 
     init(context: CaptureContext,
          willCapture: @escaping () -> Void,
@@ -68,6 +71,17 @@ final class PhotoCaptureDelegate: NSObject, AVCapturePhotoCaptureDelegate {
         if photo.isRawPhoto, let data = photo.fileDataRepresentation() {
             dng = data
         }
+        // 用“光学防抖包围曝光”拍的照片，系统会报告这一张光学防抖实际有没有工作
+        if photo.bracketSettings != nil {
+            switch photo.lensStabilizationStatus {
+            case .active: lensStabilization = "生效"
+            case .off: lensStabilization = "没开（系统没有启用）"
+            case .outOfRange: lensStabilization = "晃动太大，超出防抖范围"
+            case .unavailable: lensStabilization = "暂时不可用"
+            case .unsupported: lensStabilization = "不支持"
+            @unknown default: lensStabilization = "未知状态"
+            }
+        }
     }
 
     func photoOutput(_ output: AVCapturePhotoOutput,
@@ -75,7 +89,7 @@ final class PhotoCaptureDelegate: NSObject, AVCapturePhotoCaptureDelegate {
                      error: Error?) {
         if dng != nil { onRAWDimensions?(resolvedSettings.rawPhotoDimensions) }
         if let dng {
-            completion(.success(CapturedRAW(dng: dng, context: context)))
+            completion(.success(CapturedRAW(dng: dng, context: context, lensStabilization: lensStabilization)))
         } else {
             completion(.failure(error ?? captureError ?? CaptureError.noData))
         }

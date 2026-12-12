@@ -184,7 +184,7 @@ struct SettingsView: View {
                             LabeledContent(rows[i].0, value: rows[i].1)
                         }
                     } header: {
-                        Text("上一张照片冲洗耗时")
+                        Text("上一张照片：冲洗耗时、光学防抖")
                     } footer: {
                         Text("从拍到照片存进相册。觉得某张很慢或很暗，拍完马上打开这里截图发给 Claude。")
                     }
