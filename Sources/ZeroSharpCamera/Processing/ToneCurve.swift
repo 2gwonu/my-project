@@ -6,12 +6,12 @@ import Foundation
 /// - 对 log(Y) 而言这是一条 logistic S 曲线，处处无穷阶光滑，没有任何折点。
 /// - c 是对比度（斜率），默认 1.25：温和的 S 形。
 /// - 解析求 S、G，使得：中灰 0.18（场景）→ 0.18（显示线性，约 sRGB 118/255），
-///   传感器白点 W → 预压缩值 1.08，经 softCap 后约 0.997（≈ 纯白）。
-/// - softCap 是 tanh 软肩：0.9 以上渐进压向 1，C1 连续，不会出现死白硬切。
+///   传感器白点 W → 预压缩值 1.08，经 softCap 后约 0.990（≈ 纯白）。
+/// - softCap 是 tanh 软肩：0.87 以上渐进压向 1，C1 连续，不会出现死白硬切。
 /// - 曲线只作用于亮度，颜色按比例保持（色相不偏），见 zsTone 内核。
 struct ToneCurve {
     static let baseContrast: Float = 1.25
-    static let capKnee: Float = 0.90
+    static let capKnee: Float = 0.87
     static let whiteTarget: Float = 1.08
 
     let c: Float

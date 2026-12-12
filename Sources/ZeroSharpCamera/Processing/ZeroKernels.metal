@@ -191,8 +191,12 @@ inline float3 skinDeYellow(float3 rgb, float amount) {
     float d = h - center;
     if (d <= 0.0f || h >= 58.0f) return rgb;
     // 归一到亮度 1 时的彩度：肤色约 30–60，接近灰色 < 10，饱和的橙色 > 100
-    float w = (1.0f - smoothstep(50.0f, 58.0f, h)) * smoothstep(5.0f, 15.0f, C) * (1.0f - smoothstep(70.0f, 100.0f, C));
-    float rot = -amount * 0.75f * d * w * 0.01745329f;
+    float w = (1.0f - smoothstep(50.0f, 58.0f, h)) * smoothstep(10.0f, 24.0f, C) * (1.0f - smoothstep(70.0f, 100.0f, C));
+    // 深阴影里的色相不可靠。中心附近用平滑起点，避免去黄强度在 45.7° 处突变。
+    w *= smoothstep(0.004f, 0.032f, Y);
+    if (w <= 0.0f) return rgb;
+    float offset = d * d / (d + 0.45f);
+    float rot = -amount * 0.75f * offset * w * 0.01745329f;
     float cr = cos(rot), sr = sin(rot);
     float a2 = a * cr - b * sr, b2 = a * sr + b * cr;
     float3 xyz2 = float3(labFInv(fy + a2 / 500.0f), labFInv(fy), labFInv(fy - b2 / 200.0f)) * float3(0.95047f, 1.0f, 1.08883f);
@@ -256,17 +260,19 @@ inline float grainNoise(float2 p, float cell, uint seed) {
     float s0 = cell, s1 = cell * 1.85f, s2 = cell * 3.6f;
     float a0 = min(s0, 1.0f), a1 = min(s1, 1.0f), a2 = min(s2, 1.0f);
 
-    float2 q0 = p / max(s0, 1.0f) + float2(17.31f, 91.77f);
+    // 最细一层也旋转，避免 1 像素颗粒和输出像素网格锁定。
+    float2 r0 = float2(0.96f * p.x + 0.28f * p.y, -0.28f * p.x + 0.96f * p.y);
+    float2 q0 = r0 / max(s0, 1.0f) + float2(17.31f, 91.77f);
     float2 r1 = float2(0.80f * p.x - 0.60f * p.y, 0.60f * p.x + 0.80f * p.y);
     float2 q1 = r1 / max(s1, 1.0f) + float2(53.13f, 7.91f);
     float2 r2 = float2(0.28f * p.x - 0.96f * p.y, 0.96f * p.x + 0.28f * p.y);
     float2 q2 = r2 / max(s2, 1.0f) + float2(3.71f, 61.37f);
 
-    float n = 0.60f * a0 * valueNoise(q0, seed)
-            + 0.32f * a1 * valueNoise(q1, seed + 7919u)
-            + 0.18f * a2 * valueNoise(q2, seed + 104729u);
-    // 归一化到单位标准差：0.452 = 单层标准差，0.7035 = sqrt(0.60² + 0.32² + 0.18²)
-    return n / (0.452f * 0.7035f);
+    float n = 0.63f * a0 * valueNoise(q0, seed)
+            + 0.29f * a1 * valueNoise(q1, seed + 7919u)
+            + 0.12f * a2 * valueNoise(q2, seed + 104729u);
+    // 归一化到单位标准差：0.452 = 单层标准差，0.7038 = sqrt(0.63² + 0.29² + 0.12²)
+    return n / (0.452f * 0.7038f);
 }
 
 // 峰值对焦用：取一个像素的近似感知亮度（开方）。暗处和亮处同样清晰的边缘得到差不多的响应。
@@ -342,8 +348,17 @@ float4 zsChromaMerge(sample_t s, sample_t blurred, float useBlur, float fade, fl
     float Yf = Y;
     if (useBlur > 0.5f) {
         float bY = dot(blurred.rgb, l);
-        rgb = blurred.rgb * (Y / max(bY, 1e-5f));
-        Yf = bY;
+        // 在灯牌等强反差边缘，明亮一侧会主导高斯均值。仅在信号足够时
+        // 保留部分本地色度；很暗的一侧仍按邻域去噪，不把单个噪点当作边缘。
+        float localY = max(Y, 0.0f);
+        float meanY = max(bY, 0.0f);
+        float contrast = abs(localY - meanY) / (localY + meanY + yHi);
+        float edge = smoothstep(0.32f, 0.75f, contrast);
+        float reliable = smoothstep(yHi, 4.0f * yHi, localY);
+        float3 chroma = (blurred.rgb - bY) * (Y / max(bY, 1e-5f));
+        float3 average = float3(Y) + chroma * smoothstep(0.0f, yLo, meanY);
+        rgb = mix(average, s.rgb, 0.65f * edge * reliable);
+        Yf = mix(meanY, min(meanY, localY), edge);
     }
     float w = mix(1.0f, smoothstep(yLo, yHi, Yf), clamp(fade, 0.0f, 1.0f));
     return float4(float3(Y) + (rgb - float3(Y)) * w, s.a);
@@ -511,7 +526,8 @@ float4 zsGrain(sampler src, float amount, float cell, float seed, float2 origin,
     float L = clamp(pow(Y, 1.0f / 2.2f), 0.0f, 1.0f);
     float w = pow(clamp(4.0f * L * (1.0f - L), 0.0f, 1.0f), 0.8f);
     float n = zs::grainNoise(dest.coord() - origin, cell, uint(seed));
-    float f = exp2(n * amount * 0.22f * w);
+    // 正负颗粒等幅，避免指数增益抬高中灰；限制极端峰值，减少高光亮点。
+    float f = 1.0f + 0.5f * tanh(n * amount * 0.305f * w);
     return float4(px.rgb * f, px.a);
 }
 
