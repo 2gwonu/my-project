@@ -167,7 +167,9 @@ struct ExposureOffsetTable: Codable, Equatable {
 final class CalibrationStore {
     // v2：旧版本在暗处拍照时会把“曝光差”错误地记进校准曲线，升级后重新开始
     private let key = "previewCalibration.v2"
-    private let exposureKey = "previewExposureOffsets.v1"
+    // 曝光修正表 v2（2026-12-12）：成片开始按 DNG 的 BaselineExposure 判断场景亮度，长焦、超广角的成片变亮了，
+    // 旧表里按“成片偏暗”学到的压暗量已经不对，重新学（颜色校准曲线保留）
+    private let exposureKey = "previewExposureOffsets.v2"
     private var map: [String: CalibrationCurve] = [:]
     private var exposure: [String: ExposureOffsetTable] = [:]
 

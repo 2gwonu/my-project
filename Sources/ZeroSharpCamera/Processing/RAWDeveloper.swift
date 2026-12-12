@@ -153,9 +153,13 @@ final class RAWDeveloper {
         // 判断场景实际有多亮（中灰偏移、白墙门槛）用的 EV100 要加上 DNG 的 BaselineExposure：
         // 苹果每颗镜头的 RAW 数据刻度不同（同一面墙、同一时间：超广角 +1.0、主摄 +0.03、长焦 +1.4 档），
         // 不加时长焦把场景算暗约 1.5 档，被当成“更暗的房间”冲暗；加上后三颗镜头算出的墙亮度相差约 0.3 档。
-        // 只用于判断场景亮度；噪点上限（LowLight）仍按 Exif 的 ISO，不因此多提亮。
         let sceneEV100 = shotEV100.map { $0 + originalBaseline }
+        // 噪点上限（LowLight，等效 ISO ≤ 6400）里“正常曝光应有的提亮”也要加上它：长焦的数据本来就比主摄暗约 1.5 档，
+        // 正常曝光也要多提亮这么多。不加时暗处长焦比主摄早 1.5 档被限住、冲得更暗。
+        // 按苹果自己的标定（ISO 是按加了 BaselineExposure 的成片定的），同样的拍摄 ISO 允许同样的成片亮度。
+        // 代价：长焦像素小，同样亮度下噪点比主摄多（这本来就是长焦的物理限制）。
         let shotISO = Self.iso(dng: dng)
+        let meterISO = shotISO.map { $0 / exp2f(originalBaseline) }
         var report = DevelopReport()
         report.iso = shotISO
         report.ev100 = shotEV100
@@ -194,7 +198,7 @@ final class RAWDeveloper {
                                                      contrast: ToneCurve.contrastExponent(look.contrast),
                                                      frameEV100: sceneEV100,
                                                      captureOffset: settings.captureOffset,
-                                                     iso: shotISO, normalEV: LowLight.rawNormalEV,
+                                                     iso: meterISO, normalEV: LowLight.rawNormalEV,
                                                      protectBrightAreas: settings.protectBrightAreas) {
                         autoEV = ev
                     }
