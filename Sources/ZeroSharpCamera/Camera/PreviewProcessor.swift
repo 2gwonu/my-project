@@ -7,6 +7,7 @@ struct PreviewState {
     var look = LookParameters()
     var biasEV: Float = 0
     var crop: CGFloat = 1
+    var aspect: FrameAspect = .r4x3
     var autoBrightness = true
     /// 亮处保护（和成片同一开关）
     var protectBrightAreas = true
@@ -138,6 +139,10 @@ final class PreviewProcessor {
 
     func update(_ newState: PreviewState) {
         lock.lock()
+        if state.aspect != newState.aspect || state.crop != newState.crop {
+            latestStats = nil
+            if state.aspect != newState.aspect { needsEVReset = true }
+        }
         state = newState
         lock.unlock()
     }
@@ -239,7 +244,8 @@ final class PreviewProcessor {
         if now - lastAnalysis >= 0.16 || !hasEV {
             lastAnalysis = now
             analysisCount &+= 1
-            let d = Readback.downscaled(img, maxSide: Self.analysisSize)
+            // 只分析最后会保留的画面，保留全幅预览供遮罩和对焦使用。
+            let d = Readback.downscaled(st.aspect.crop(img), maxSide: Self.analysisSize)
             // 高光测量：直接看相机视频流（8 位 sRGB）里有多少像素到顶
             if st.measureHighlights, let cb = onHighlightMeasurement,
                let video = Readback.rgba8(d.image, maxSide: Self.analysisSize, context: context,
@@ -334,7 +340,7 @@ final class PreviewProcessor {
                                     colorSpace: ColorSpaces.sRGB) {
             let s = ImageStats.compute(rgba8: pre.bytes, width: pre.width, height: pre.height)
             lock.lock()
-            latestStats = s
+            if state.aspect == st.aspect && state.crop == st.crop { latestStats = s }
             lock.unlock()
         }
         if st.showHistogram, let onHistogram,

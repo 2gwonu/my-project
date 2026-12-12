@@ -644,6 +644,7 @@ final class CameraViewModel: ObservableObject {
             look: look(for: selectedStyle, adjustments: adjustments),
             biasEV: pipelineBias,
             crop: crop,
+            aspect: settings.aspect,
             autoBrightness: autoBrightnessActive,
             protectBrightAreas: settings.highlightProtect && settings.autoBrightness,
             wbStrength: Float(settings.wbStrength),
@@ -1094,7 +1095,7 @@ final class CameraViewModel: ObservableObject {
                     let saveStart = CACurrentMediaTime()
                     PhotoLibraryService.save(encoded: encoded, uti: res.uti,
                                              dng: ctx.settings.saveDNG ? raw.dng : nil,
-                                             location: ctx.location) { saveResult in
+                                             location: ctx.location, capturedAt: ctx.capturedAt) { saveResult in
                         let saveMS = Int(((CACurrentMediaTime() - saveStart) * 1000).rounded())
                         Task { @MainActor [weak self] in
                             self?.lastDevelopInfo = Self.describe(report, waitMS: waitMS, saveMS: saveMS,
@@ -1146,7 +1147,6 @@ final class CameraViewModel: ObservableObject {
                                stats: ImageStats?, wbGains: SIMD3<Float>, wbNeutral: SIMD2<Float>?,
                                context: CaptureContext) {
         processingCount = max(0, processingCount - 1)
-        if let thumbnail { lastThumbnail = UIImage(cgImage: thumbnail) }
 
         switch saveResult {
         case .success(let saved):
@@ -1154,7 +1154,7 @@ final class CameraViewModel: ObservableObject {
             records.add(id: saved.id, record: CaptureRecord(biasEV: context.biasEV, lens: context.lens.rawValue,
                                                             crop: Double(context.crop),
                                                             styleName: context.styleName,
-                                                            hasDNG: wantedDNG && !saved.dngFailed, date: Date(),
+                                                            hasDNG: wantedDNG && !saved.dngFailed, date: context.capturedAt,
                                                             dngAssetID: saved.dngAssetID,
                                                             wbGains: [wbGains.x, wbGains.y, wbGains.z],
                                                             wbNeutral: wbNeutral.map { [$0.x, $0.y] },
@@ -1163,6 +1163,9 @@ final class CameraViewModel: ObservableObject {
                                                             aspect: context.settings.aspect.rawValue,
                                                             mirrored: context.settings.mirror ? true : nil))
             recentAssetIDs = records.ids
+            if recentAssetIDs.first == saved.id, let thumbnail {
+                lastThumbnail = UIImage(cgImage: thumbnail)
+            }
             if wantedDNG && saved.dngFailed {
                 showToast("照片已保存，但 DNG 原片没能保存：\(saved.pairError ?? "未知错误")")
             } else if records.storageError != nil {

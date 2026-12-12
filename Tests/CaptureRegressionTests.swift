@@ -45,6 +45,20 @@ final class CaptureRegressionTests: XCTestCase {
         XCTAssertTrue(try XCTUnwrap(reopened.record(for: "new-18")).effectiveBrightness(fallback: false))
     }
 
+    func testOutOfOrderSaves() throws {
+        let key = UUID().uuidString
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(key)
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: key))
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = CaptureRecordStore(directory: dir, defaults: defaults)
+        for n in [3, 1, 2] {
+            store.add(id: String(n), record: CaptureRecord(biasEV: 0, lens: "wide",
+                styleName: "test", hasDNG: true, date: Date(timeIntervalSince1970: Double(n))))
+        }
+        XCTAssertEqual(store.ids, ["3", "2", "1"])
+        XCTAssertEqual(CaptureRecordStore(directory: dir, defaults: defaults).ids, store.ids)
+    }
+
     func testStreamingLUT() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: url) }

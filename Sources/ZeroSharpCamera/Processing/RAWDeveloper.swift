@@ -190,7 +190,7 @@ final class RAWDeveloper {
             let longSide = Float(max(native.width, native.height))
             small.scaleFactor = min(1, 768 / max(longSide, 1))
             small.isDraftModeEnabled = true
-            if let draft = draftSamples(small, crop: crop) {
+            if let draft = draftSamples(small, crop: crop, aspect: settings.aspect) {
                 let samples = draft.values
                 if settings.autoBrightness || autoWB {
                     if settings.autoBrightness,
@@ -210,7 +210,7 @@ final class RAWDeveloper {
                         if est.confidence > 0.001 {
                             // 首选：在 RAW 解码这一步改色温/色调（和 Lightroom / DNG 标准一样走相机色彩矩阵，颜色换算最准）
                             // 求不出来时退回：在线性数据上乘一组全局增益
-                            if let solved = solveNeutral(small, crop: crop, base: samples, estimate: est) {
+                            if let solved = solveNeutral(small, crop: crop, aspect: settings.aspect, base: samples, estimate: est) {
                                 neutral = solved
                             } else {
                                 wbGains = est.gains
@@ -223,7 +223,7 @@ final class RAWDeveloper {
                 if let n = neutral {
                     small.neutralTemperature = n.x
                     small.neutralTint = n.y
-                    if let again = draftSamples(small, crop: crop) { source = again }
+                    if let again = draftSamples(small, crop: crop, aspect: settings.aspect) { source = again }
                 }
                 statsSource = Self.ciImage(source)
                 var peak: Float = 0
@@ -270,10 +270,10 @@ final class RAWDeveloper {
         // RAW 解码只真正算一次：先把解码（和少曝合并）的结果算出来放进内存（半浮点，1200 万像素约 100 MB，冲完就释放）。
         // Core Image 是“用到时才算”，而且这里不缓存中间结果：胶片光学（柔光 / 光晕）要读原图三次，
         // 以前每读一次都重新解码 RAW（有少曝解码时每次解两份），一张最多解码 6 次，你实测“解码 + 处理”要 7 秒。
-        decoded = materialize(decoded)
-        report.decodeMS = lap()
+        // 数字变焦先裁再分配半浮点缓存，2x 时只需 1/4。画幅仍在光晕处理之后裁切。
         if settings.mirror { decoded = decoded.oriented(.upMirrored) }
-        let scene = Self.centerCrop(decoded, factor: crop)
+        let scene = materialize(Self.centerCrop(decoded, factor: crop))
+        report.decodeMS = lap()
 
         var frame = FrameParameters(autoEV: autoEV, biasEV: biasEV, whiteLevel: 1.0,
                                     outputGamut: settings.outputGamut, grainEnabled: true,
@@ -386,9 +386,9 @@ final class RAWDeveloper {
         return iso
     }
 
-    private func draftSamples(_ filter: CIRAWFilter, crop: CGFloat) -> (values: [Float], width: Int, height: Int)? {
+    private func draftSamples(_ filter: CIRAWFilter, crop: CGFloat, aspect: FrameAspect) -> (values: [Float], width: Int, height: Int)? {
         guard let img = filter.outputImage else { return nil }
-        return Readback.rgbaFloat(Self.centerCrop(img, factor: crop), maxSide: 512, context: context)
+        return Readback.rgbaFloat(aspect.crop(Self.centerCrop(img, factor: crop)), maxSide: 512, context: context)
     }
 
     static func ciImage(_ s: (values: [Float], width: Int, height: Int)) -> CIImage {
@@ -406,7 +406,7 @@ final class RAWDeveloper {
     ///  3. 解出需要的色温/色调变化，限幅（±150 mired、±40 色调）；
     ///  4. 再解码一次验证：结果没有按预期移动就放弃，退回增益方式。
     /// 色温在 mired（1e6/K）里线性插值，这是色温的感知均匀刻度。
-    private func solveNeutral(_ f: CIRAWFilter, crop: CGFloat, base: [Float],
+    private func solveNeutral(_ f: CIRAWFilter, crop: CGFloat, aspect: FrameAspect, base: [Float],
                               estimate est: AutoWhiteBalance.Estimate) -> SIMD2<Float>? {
         let t0 = f.neutralTemperature
         let tint0 = f.neutralTint
@@ -419,7 +419,7 @@ final class RAWDeveloper {
         func measure(_ t: Float, _ tint: Float) -> SIMD2<Float>? {
             f.neutralTemperature = t
             f.neutralTint = tint
-            guard let s = draftSamples(f, crop: crop)?.values, s.count == base.count else { return nil }
+            guard let s = draftSamples(f, crop: crop, aspect: aspect)?.values, s.count == base.count else { return nil }
             return AutoWhiteBalance.neutralCoordinates(rgba: s, weights: est.weights)
         }
         let mired0 = 1_000_000 / t0

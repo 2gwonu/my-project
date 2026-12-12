@@ -62,6 +62,7 @@ enum PhotoLibraryService {
     /// 原因 Apple 没有文档说明；这时自动改为：JPEG 单独存一张，DNG 再单独存一张（相册里会看到两张），
     /// 并明确提示，不会丢照片。
     static func save(encoded: Data, uti: String, dng: Data?, location: CLLocation? = nil,
+                     capturedAt: Date = Date(),
                      completion: @escaping @Sendable (Result<SavedAsset, Error>) -> Void) {
         guard canWrite else {
             completion(.failure(PhotoLibraryError.notAuthorized))
@@ -83,7 +84,7 @@ enum PhotoLibraryService {
                 pair.append(NewResource(type: .alternatePhoto, source: .data(dng), uti: rawUTI))
             }
         }
-        create(resources: pair, location: location) { result in
+        create(resources: pair, location: location, capturedAt: capturedAt) { result in
             if let tempURL { try? FileManager.default.removeItem(at: tempURL) }   // 成功时已被移走，失败时清理
             switch result {
             case .success(let id):
@@ -96,13 +97,13 @@ enum PhotoLibraryService {
                 }
                 // 合并失败 → 分开保存（不丢照片）
                 create(resources: [NewResource(type: .photo, source: .data(encoded), uti: uti)],
-                       location: location) { mainResult in
+                       location: location, capturedAt: capturedAt) { mainResult in
                     switch mainResult {
                     case .failure(let error):
                         completion(.failure(PhotoLibraryError.saveFailed(describe(error))))
                     case .success(let id):
                         create(resources: [NewResource(type: .photo, source: .data(dng), uti: rawUTI)],
-                               location: location) { dngResult in
+                               location: location, capturedAt: capturedAt) { dngResult in
                             let dngID = try? dngResult.get()
                             completion(.success(SavedAsset(id: id, dngAssetID: dngID, dngSeparate: true,
                                                            dngFailed: dngID == nil,
@@ -133,12 +134,12 @@ enum PhotoLibraryService {
     }
 
     /// 用给定的资源新建一张照片，返回它的 localIdentifier
-    private static func create(resources: [NewResource], location: CLLocation? = nil,
+    private static func create(resources: [NewResource], location: CLLocation? = nil, capturedAt: Date,
                                completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         let box = PlaceholderBox()
         PHPhotoLibrary.shared().performChanges({
             let request = PHAssetCreationRequest.forAsset()
-            request.creationDate = Date()
+            request.creationDate = capturedAt
             if let location { request.location = location }
             for r in resources {
                 let options = PHAssetResourceCreationOptions()
@@ -196,15 +197,28 @@ enum PhotoLibraryService {
         loadData(resource, completion: completion)
     }
 
-    /// 照片的主资源（本 App 存的 JPEG/HEIC 成片）；返回数据和文件扩展名
-    static func loadMainPhoto(id: String, completion: @escaping @Sendable (Result<(Data, String), Error>) -> Void) {
+    /// 让 Photos 直接写文件，避免同时把成片和完整 DNG 载入内存。
+    static func exportOriginals(id: String, dngID: String, directory: URL) async throws -> [URL] {
         guard let asset = asset(for: id),
-              let resource = PHAssetResource.assetResources(for: asset).first(where: { $0.type == .photo }) else {
-            completion(.failure(PhotoLibraryError.loadFailed))
-            return
+              let photo = PHAssetResource.assetResources(for: asset).first(where: { $0.type == .photo })
+        else { throw PhotoLibraryError.loadFailed }
+        guard let raw = dngResource(for: dngID) else { throw PhotoLibraryError.noDNG }
+        let ext = UTType(photo.uniformTypeIdentifier)?.preferredFilenameExtension ?? "jpg"
+        let main = directory.appendingPathComponent("app." + (ext == "jpeg" ? "jpg" : ext))
+        let dng = directory.appendingPathComponent("app.dng")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let options = PHAssetResourceRequestOptions()
+        options.isNetworkAccessAllowed = true
+        for (resource, url) in [(photo, main), (raw, dng)] {
+            try Task.checkCancellation()
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                PHAssetResourceManager.default().writeData(for: resource, toFile: url, options: options) { error in
+                    if let error { continuation.resume(throwing: error) }
+                    else { continuation.resume() }
+                }
+            }
         }
-        let ext = UTType(resource.uniformTypeIdentifier)?.preferredFilenameExtension ?? "jpg"
-        loadData(resource) { result in completion(result.map { ($0, ext == "jpeg" ? "jpg" : ext) }) }
+        return [main, dng]
     }
 
     private static func loadData(_ resource: PHAssetResource, completion: @escaping @Sendable (Result<Data, Error>) -> Void) {

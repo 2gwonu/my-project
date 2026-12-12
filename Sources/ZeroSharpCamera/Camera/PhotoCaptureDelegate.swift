@@ -4,6 +4,7 @@ import Foundation
 
 /// 拍摄那一刻的全部上下文：风格、曝光补偿、镜头、取景帧统计（用于自动校准）、保存设置。
 struct CaptureContext {
+    let capturedAt = Date()
     let look: LookParameters
     let styleID: String
     let styleName: String

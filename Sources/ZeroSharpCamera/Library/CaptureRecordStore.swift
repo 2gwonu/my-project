@@ -68,6 +68,11 @@ final class CaptureRecordStore {
                 }
             }
             ids.reverse()
+            // 同一轮连拍可能乱序写入相册。保留同时间记录的原始相对顺序。
+            let dates = batches.values.flatMap { $0 }.reduce(into: [String: Date]()) {
+                $0[$1.id] = $1.record?.date
+            }
+            ids.sort { (dates[$0] ?? .distantPast) > (dates[$1] ?? .distantPast) }
             // 旧记录全部写入后再清除旧索引。中途退出可从已写完的批次继续。
             if let old = defaults.stringArray(forKey: "capturedAssetIDs.v1") {
                 let records = try defaults.data(forKey: "captureRecords.v1").map {
@@ -108,6 +113,12 @@ final class CaptureRecordStore {
         if index[id] != nil { remove(id: id) }
         if batches[lastBatch]?.count == batchSize { lastBatch += 1 }
         append(Entry(id: id, record: record))
+        var i = 0
+        while i + 1 < ids.count,
+              let next = self.record(for: ids[i + 1]), next.date > record.date {
+            ids.swapAt(i, i + 1)
+            i += 1
+        }
         persist(lastBatch)
     }
 

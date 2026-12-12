@@ -51,6 +51,27 @@ final class ImagingTests: XCTestCase {
     }
 
     @MainActor
+    func testMeteringCropExcludesBrightBorders() throws {
+        let full = CGRect(x: 0, y: 0, width: 400, height: 300)
+        let center = CGRect(x: 50, y: 0, width: 300, height: 300)
+        let border = CIImage(color: CIColor(red: 1, green: 0, blue: 0)).cropped(to: full)
+        let gray = CIImage(color: CIColor(red: 0.3, green: 0.3, blue: 0.3)).cropped(to: center)
+        let image = gray.composited(over: border)
+        let square = FrameAspect.r1x1.crop(image)
+        XCTAssertEqual(square.extent, CGRect(x: 0, y: 0, width: 300, height: 300))
+        let sample = try XCTUnwrap(Readback.rgbaFloat(square, maxSide: 300, context: CIContext()))
+        for i in stride(from: 0, to: sample.values.count, by: 4) {
+            if abs(sample.values[i] - sample.values[i + 1]) > 0.002 {
+                XCTFail("画框外的红色进入白平衡样本")
+                break
+            }
+        }
+        XCTAssertEqual(FrameAspect.r4x3.crop(image).extent, full)
+        XCTAssertEqual(FrameAspect.r16x9.crop(image).extent.height, 225)
+        XCTAssertEqual(FrameAspect.r3x2.crop(image.oriented(.right)).extent.width, 267)
+    }
+
+    @MainActor
     func testDevelopReferenceScenes() throws {
         let (inDir, outDir) = try dirs()
         let truthData = try Data(contentsOf: inDir.appendingPathComponent("truth.json"))
