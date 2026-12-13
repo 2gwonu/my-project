@@ -165,11 +165,9 @@ struct ExposureOffsetTable: Codable, Equatable {
 }
 
 final class CalibrationStore {
-    // v2：旧版本在暗处拍照时会把“曝光差”错误地记进校准曲线，升级后重新开始
-    private let key = "previewCalibration.v2"
-    // 曝光修正表 v2（2026-12-12）：成片开始按 DNG 的 BaselineExposure 判断场景亮度，长焦、超广角的成片变亮了，
-    // 旧表里按“成片偏暗”学到的压暗量已经不对，重新学（颜色校准曲线保留）
-    private let exposureKey = "previewExposureOffsets.v2"
+    // 旧版混入了点测光与手动曝光的亮度曲线，保留颜色校准，分镜头重学亮度。
+    private let key = "previewCalibration.v3"
+    private let exposureKey = "previewExposureOffsets.v3"
     private var map: [String: CalibrationCurve] = [:]
     private var exposure: [String: ExposureOffsetTable] = [:]
 
@@ -177,6 +175,17 @@ final class CalibrationStore {
         if let data = UserDefaults.standard.data(forKey: key),
            let decoded = try? JSONDecoder().decode([String: CalibrationCurve].self, from: data) {
             map = decoded
+        } else if let data = UserDefaults.standard.data(forKey: "previewCalibration.v2"),
+                  let old = try? JSONDecoder().decode([String: CalibrationCurve].self, from: data) {
+            map = old.mapValues { saved in
+                var fresh = saved
+                fresh.curve = CalibrationCurve.identity.curve
+                fresh.alpha = nil
+                fresh.alphaNum = nil
+                fresh.alphaDen = nil
+                return fresh
+            }
+            UserDefaults.standard.set(try? JSONEncoder().encode(map), forKey: key)
         }
         if let data = UserDefaults.standard.data(forKey: exposureKey),
            let decoded = try? JSONDecoder().decode([String: ExposureOffsetTable].self, from: data) {

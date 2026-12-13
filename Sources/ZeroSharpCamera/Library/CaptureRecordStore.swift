@@ -19,6 +19,8 @@ struct CaptureRecord: Codable {
     var spotMetered: Bool? = nil
     /// 以快门时的实际处理参数为准，旧版仅记录了点按测光。
     var autoBrightness: Bool? = nil
+    var cameraMetered: Bool? = nil
+    var protectBrightAreas: Bool? = nil
 
     func effectiveBrightness(fallback: Bool) -> Bool {
         autoBrightness ?? (spotMetered == true ? false : fallback)

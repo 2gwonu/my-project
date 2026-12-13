@@ -155,10 +155,11 @@ final class CameraViewModel: ObservableObject {
     private var liveLensPosition: Float = 0.5
 
     /// App 的自动亮度现在是否生效：点测光、手动曝光时以相机实际曝光为准
-    var autoBrightnessActive: Bool { settings.autoBrightness && !spotMetering && !manualExposureActive }
-    /// 处理链里再加的曝光补偿。自动亮度生效时，传感器上加的补偿会被自动亮度抵消，所以在这里加回；
-    /// 自动亮度不生效时（点测光、手动曝光、关闭自动亮度），补偿已经由相机曝光体现在 RAW 里，不能再加一次。
-    var pipelineBias: Float { autoBrightnessActive ? exposureBias : 0 }
+    private var metering: LiveMetering {
+        LiveMetering(enabled: settings.autoBrightness, spot: spotMetering, manual: manualExposureActive)
+    }
+    var autoBrightnessActive: Bool { metering.automatic }
+    var pipelineBias: Float { metering.pipelineBias(exposureBias) }
 
     // MARK: 定时自拍
     /// 倒计时剩余秒数（0 = 没有在倒计时）
@@ -669,7 +670,7 @@ final class CameraViewModel: ObservableObject {
             showHistogram: settings.showHistogram,
             wantsThumbnails: thumbnailsWanted,
             paused: previewPaused,
-            measureHighlights: settings.highlightProtect && settings.autoBrightness,
+            measureHighlights: settings.highlightProtect && autoBrightnessActive,
             zebra: settings.zebra,
             peaking: manualFocusOn && settings.focusPeaking,
             sensorColor: DNGColorInfo.stored(lens: currentLens.calibrationKey)
@@ -1200,6 +1201,8 @@ final class CameraViewModel: ObservableObject {
                                                             wbGains: [wbGains.x, wbGains.y, wbGains.z],
                                                             wbNeutral: wbNeutral.map { [$0.x, $0.y] },
                                                             autoBrightness: context.settings.autoBrightness,
+                                                            cameraMetered: context.settings.cameraMetered,
+                                                            protectBrightAreas: context.settings.protectBrightAreas,
                                                             captureOffset: context.settings.captureOffset,
                                                             aspect: context.settings.aspect.rawValue,
                                                             mirrored: context.settings.mirror ? true : nil))
@@ -1240,13 +1243,13 @@ final class CameraViewModel: ObservableObject {
             } else {
                 showToast("这张没认出色卡（太糊、太暗或过曝），没有用来校准，再拍一张")
             }
-        } else if settings.previewCalibration, let preview = context.previewStats, let final = stats {
+        } else if settings.previewCalibration, context.settings.cameraMetered, let preview = context.previewStats, let final = stats {
             let lensKey = context.lens.calibrationKey
             // 先看曝光差：暗处取景视频被系统额外提亮时，差的是曝光，记进按光线分档的曝光修正表，
             // 不进校准曲线（否则会把正常光线下的取景也带暗）
             var exposureMismatch = false
             // 点按测光的照片不参与（那时取景框和成片的亮度都由相机测光决定，不是这里要修的问题）
-            if !context.manualMetering, let key = context.exposureKey,
+            if let key = context.exposureKey,
                let delta = CalibrationStore.exposureDelta(preview: preview, final: final) {
                 exposureMismatch = calibrationStore.updateExposure(lensKey: lensKey, exposureKey: key, delta: delta)
             }
@@ -1280,6 +1283,8 @@ final class CameraViewModel: ObservableObject {
             s.wbNeutral = SIMD2<Float>(n[0], n[1])
         }
         if let record { s.autoBrightness = record.effectiveBrightness(fallback: s.autoBrightness) }
+        s.cameraMetered = record?.cameraMetered ?? false
+        s.protectBrightAreas = record?.protectBrightAreas ?? s.protectBrightAreas
         s.captureOffset = record?.captureOffset ?? 0
         s.aspect = record?.aspect.flatMap(FrameAspect.init(rawValue:)) ?? .r4x3
         s.mirror = record?.mirrored ?? false

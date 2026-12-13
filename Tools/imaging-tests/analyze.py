@@ -400,6 +400,14 @@ if reals:
             flag('问题', f"{o['scene']} {o['style']}：纯白面积 {100 * w:.0f}%，原片只有 {100 * base:.0f}%（高光丢层次）")
     P('')
 
+    P('同一份公开 RAW 的冲洗对照。两种现场模式共用原始曝光，无法模拟选择不同测光点后的硬件变化。')
+    for scene in sorted(set(o['scene'] for o in reals)):
+        for mode in ['normal', 'spot']:
+            path = os.path.join(OUT, f'{scene}__live_{mode}.png')
+            if os.path.isfile(path):
+                im = np.asarray(Image.open(path).convert('RGB'))
+                P(f"现场测光 {scene} {mode} 平均 RGB 码值 {im.mean():.1f}，纯黑像素 {(im.max(-1)==0).mean():.2%}，纯白像素 {(im.min(-1)>=250).mean():.2%}")
+
 # ------------------------------------------------------------ 拼图
 def sheet(files, labels, path, cols=5, w=384):
     ims = [Image.open(os.path.join(OUT, f)).convert('RGB') for f in files]
@@ -431,6 +439,10 @@ scs = [s for s in ['chart_D65', 'chart_D65_iso800', 'chart_D65_iso3200', 'chart_
                    'black_fabric', 'snow', 'snow_sunny', 'night', 'ramp'] if out_for(s)]
 sheet([out_for(s)['file'] for s in scs], scs, 'sheet_scenes_original.jpg')
 if reals:
+    for scene in sorted(set(o['scene'] for o in reals)):
+        files = [scene + '__' + suffix + '.png' for suffix in ['original', 'live_normal', 'live_spot']]
+        if all(os.path.isfile(os.path.join(OUT, f)) for f in files):
+            sheet(files, ['Standard RAW', 'Camera AE', 'Spot (same RAW)'], 'sheet_meter_' + scene + '.jpg', cols=3, w=440)
     sheet([o['file'] for o in reals], [o['scene'] + ' ' + o['style'] for o in reals], 'sheet_real.jpg', cols=3, w=520)
     # 局部放大（房子、红车和下半片天空），看颜色细节：按相对位置裁切，原尺寸和半尺寸的成片裁到同一块
     crops = []

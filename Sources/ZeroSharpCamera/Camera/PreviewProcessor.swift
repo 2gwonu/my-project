@@ -140,7 +140,7 @@ final class PreviewProcessor {
 
     func update(_ newState: PreviewState) {
         lock.lock()
-        if state.lens != newState.lens {
+        if state.lens != newState.lens || state.autoBrightness != newState.autoBrightness {
             resetLocked()
         }
         if state.aspect != newState.aspect || state.crop != newState.crop {
@@ -205,8 +205,6 @@ final class PreviewProcessor {
     /// 自动亮度，按“场景”记（= 视频画面需要的增益 + log2(这一帧的 ISO × 快门)）。
     /// 相机自己改曝光时，下一帧立刻按新的 ISO × 快门反向补偿，取景框亮度不会先跳一下再慢慢回来。
     private var smoothedSceneEV: Float = 0
-    /// 自动亮度的参与程度（0…1）：点按测光 / 关闭自动亮度时平滑退到 0，不会一下子跳亮跳暗
-    private var autoMix: Float = 1
     private var lastAnalysis: TimeInterval = 0
     private var lastFrameLogE: Float?
     private var lastFrameISO: Float?
@@ -238,7 +236,6 @@ final class PreviewProcessor {
             smoothedOffset = 0
             smoothedWB = SIMD3(repeating: 1)
             smoothedSceneEV = 0
-            autoMix = st.autoBrightness ? 1 : 0
         }
         // 取景框被设置页完全挡住时不处理（相机仍在运行，回来时立刻有画面）
         if st.paused { return }
@@ -292,8 +289,7 @@ final class PreviewProcessor {
                 analysis = (source, samples.values)
 
                 // 自动亮度（与成片同一算法），时间上平滑，避免闪烁。
-                // 点按测光 / 关闭自动亮度时也照常计算（只是不用），切回来时直接是当前画面的正确值
-                if let ev = AutoExposure.compute(rgba: samples.values, width: samples.width, height: samples.height,
+                if st.autoBrightness, let ev = AutoExposure.compute(rgba: samples.values, width: samples.width, height: samples.height,
                                                  whiteLevel: ToneCurve.previewWhiteLevel,
                                                  contrast: ToneCurve.contrastExponent(st.look.contrast),
                                                  frameEV100: frameEV100, captureOffset: offset, iso: frameISO,
@@ -322,17 +318,19 @@ final class PreviewProcessor {
         // 暗处曝光修正（平滑过渡，光线变化时取景框不会跳）
         let targetOffset = exposureKey.flatMap { st.exposureOffsets?.value(at: $0) } ?? 0
         smoothedOffset += 0.15 * (targetOffset - smoothedOffset)
-        autoMix += 0.2 * ((st.autoBrightness ? 1 : 0) - autoMix)
         // 和成片的自动亮度同一个范围（-3…+5 EV），任何情况下都不会超出
         smoothedEV = min(max(smoothedSceneEV - frameLogE, -3), 5)
-        var frame = FrameParameters(autoEV: autoMix * smoothedEV + smoothedOffset,
+        let correction = st.autoBrightness
+            ? LiveMetering.correction(candidate: smoothedEV, baseline: 0, reserve: offset, userEV: st.biasEV) + smoothedOffset
+            : 0
+        var frame = FrameParameters(autoEV: correction,
                                     biasEV: st.biasEV,
                                     whiteLevel: ToneCurve.previewWhiteLevel,
                                     outputGamut: .sRGB,
                                     grainEnabled: st.grainEnabled,
                                     seed: 37, // 静止画面不让颗粒和抖动每帧闪动，成片仍逐张随机
                                     dither: true,
-                                    calibration: st.calibration,
+                                    calibration: st.autoBrightness ? st.calibration : nil,
                                     wbGains: smoothedWB)
         // 很暗处颜色淡出：和成片同一规则（按这一帧的 ISO）
         if let iso = frameISO ?? lastFrameISO { frame.darkChromaFade = LowLight.fade(iso: iso); lastFrameISO = iso }

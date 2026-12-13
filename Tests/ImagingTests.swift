@@ -268,6 +268,7 @@ final class ImagingTests: XCTestCase {
             let dng = try Data(contentsOf: inDir.appendingPathComponent(file))
             var stats: [String: Any] = [:]
             if let raw = CIRAWFilter(imageData: dng, identifierHint: "com.adobe.raw-image") {
+                let baseline = raw.baselineExposure
                 RAWDeveloper.configure(raw, settings: settings)
                 raw.scaleFactor = 0.25
                 if let img = raw.outputImage {
@@ -303,7 +304,26 @@ final class ImagingTests: XCTestCase {
                     }
                     stats = ["decodedMax": [mx.x, mx.y, mx.z], "decodedMaxHeadroom2": [mx2.x, mx2.y, mx2.z], "top05Mean": [top.x, top.y, top.z],
                              "p99_5MaxChannel": thr, "p50MaxChannel": sorted[sorted.count / 2],
-                             "baselineExposure": raw.baselineExposure, "size": [w, h]]
+                             "baselineExposure": baseline, "size": [w, h]]
+                }
+            }
+            // 额外用同一张公开 DNG 比较两种现场测光的冲洗路径。拍摄本身没有重新选点。
+            if let baseline = stats["baselineExposure"] as? Float,
+               let original = realStyles.first(where: { $0.id == FilmStyle.original.id }) {
+                for spot in [false, true] {
+                    let meter = LiveMetering(enabled: true, spot: spot, manual: false)
+                    var live = settings
+                    live.autoBrightness = meter.automatic
+                    live.cameraMetered = meter.automatic
+                    let bias = meter.pipelineBias(0)
+                    let result = try developer.develop(dng: dng, look: look(original, store: store, grain: false),
+                        biasEV: bias, crop: 1, settings: live, scale: 0.5, encode: false)
+                    let delta = result.report.autoEV + bias - baseline
+                    print("LIVE_METER", name, spot, baseline, delta)
+                    if spot { XCTAssertEqual(delta, -1.0 / 3, accuracy: 0.01) }
+                    else { XCTAssertLessThanOrEqual(delta, -0.16) }
+                    let suffix = spot ? "spot" : "normal"
+                    try writePNG(result.image, to: outDir.appendingPathComponent("\(name)__live_\(suffix).png"))
                 }
             }
             for style in realStyles {

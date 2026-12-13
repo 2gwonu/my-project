@@ -11,6 +11,8 @@ struct ProcessingSettings: Equatable {
     var luminanceNR: Float = 0.03
     var colorNR: Float = 0.5
     var autoBrightness = true
+    /// 仅用于本机连续测光拍摄及其重新冲洗。
+    var cameraMetered = false
     var wbStrength: Float = 0.7      // 自动白平衡校正强度（0 = 完全用拍摄时白平衡）
     /// 固定的白平衡校正增益（锁定 / 预设 / 手动 / 重新冲洗时沿用原片的校正）；nil = 根据这张照片自动计算
     var wbFixed: SIMD3<Float>? = nil
@@ -226,6 +228,10 @@ final class RAWDeveloper {
 
         // 自动亮度 + 自动白平衡：用缩小的草稿解码做统计
         var autoEV: Float = originalBaseline
+        if settings.autoBrightness && settings.cameraMetered {
+            // 草稿解码失败时仍保留设备测光，不能再叠加一次用户补偿。
+            autoEV -= min(settings.captureOffset, 0) + biasEV + 1.0 / 3
+        }
         var wbGains = settings.wbFixed ?? AutoWhiteBalance.identity
         var neutral = settings.wbNeutral
         let autoWB = settings.wbFixed == nil && settings.wbNeutral == nil && settings.wbStrength > 0.001
@@ -249,7 +255,10 @@ final class RAWDeveloper {
                                                      captureOffset: settings.captureOffset,
                                                      iso: meterISO, normalEV: LowLight.rawNormalEV,
                                                      protectBrightAreas: settings.protectBrightAreas) {
-                        autoEV = ev
+                        autoEV = settings.cameraMetered
+                            ? LiveMetering.correction(candidate: ev, baseline: originalBaseline,
+                                                      reserve: settings.captureOffset, userEV: biasEV)
+                            : ev
                     }
                     if autoWB {
                         // 拍摄时色温（系统自动白平衡测得的光源），决定允许往哪个方向校正多少

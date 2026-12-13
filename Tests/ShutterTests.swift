@@ -4,6 +4,34 @@ import XCTest
 @testable import ZeroSharpCamera
 
 final class ShutterTests: XCTestCase {
+    func testLiveMeteringModes() {
+        let spot = LiveMetering(enabled: true, spot: true, manual: false)
+        XCTAssertFalse(spot.automatic)
+        XCTAssertEqual(spot.pipelineBias(1), -1.0 / 3, accuracy: 0.001)
+        for mode in [LiveMetering(enabled: true, spot: true, manual: true),
+                     LiveMetering(enabled: false, spot: false, manual: false)] {
+            XCTAssertFalse(mode.automatic)
+            XCTAssertEqual(mode.pipelineBias(1), 0)
+        }
+        let whole = LiveMetering(enabled: true, spot: false, manual: false)
+        XCTAssertTrue(whole.automatic)
+        // 相同场景，三种 DNG 基准和不同拍摄预留。改变用户 EV 不可重复补偿。
+        for baseline: Float in [0.03, 1, 1.4] {
+            for reserve: Float in [0, -0.7, -1.5] {
+                for user: Float in [-1, 0, 1] {
+                    let physical = user + reserve - baseline
+                    let bias = whole.pipelineBias(user)
+                    let ev = LiveMetering.correction(candidate: -physical, baseline: baseline,
+                                                     reserve: reserve, userEV: bias)
+                    XCTAssertEqual(physical + ev + bias, user - 1.0 / 3, accuracy: 0.001)
+                }
+            }
+        }
+        XCTAssertEqual(LiveMetering.correction(candidate: 2, baseline: 0, reserve: 0, userEV: 0),
+                       -1.0 / 6, accuracy: 0.001)
+        XCTAssertEqual(LiveMetering.correction(candidate: -1, baseline: 0, reserve: 0, userEV: 0), -1)
+    }
+
     func testNaturalAutoBrightness() throws {
         // 固定线性输入，对照 e602d2f 的自动曝光。普通光线最多回收 1/3 档。
         func exposure(_ level: Float, _ high: Float, _ rows: Int, _ ev100: Float,
@@ -115,6 +143,9 @@ final class ShutterTests: XCTestCase {
             XCTAssertEqual(preview.currentExposureKey, 7)
             preview.process(pixelBuffer: buffer, exposureKey: 2, lens: lens == .wide ? .tele : .wide)
             XCTAssertEqual(preview.currentExposureKey, 7)
+            state.autoBrightness.toggle()
+            preview.update(state)
+            XCTAssertNil(preview.currentExposureKey)
         }
     }
 

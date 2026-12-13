@@ -161,7 +161,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     }
 
     private func handleHighlight(_ m: HighlightMeasurement) {
-        // 只在系统连续自动曝光时介入；点按测光后曝光已锁定，不再调整
+        // 只在系统连续自动曝光时介入；长按后由设备对选点连续测光，不再调整
         guard highlightProtect, !spotActive, let device = deviceInput?.device,
               device.exposureMode == .continuousAutoExposure else { return }
         let iso = naturalISO(device)
@@ -797,7 +797,8 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         sessionQueue.async { [self] in
             guard let device = deviceInput?.device else { return }
             // 手动曝光时不测光（长按只对焦）；手动对焦时不对焦
-            let meter = meter && !manualExposureActive
+            let meter = meter && !manualExposureActive && device.isExposurePointOfInterestSupported
+                && device.isExposureModeSupported(.continuousAutoExposure)
             if !meter && manualFocus != nil { return }
             do {
                 try device.lockForConfiguration()
@@ -805,6 +806,14 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
                 return
             }
             if !meter {
+                // 点测光后再轻点，取消旧测光点，否则新对焦框会指向与测光不同的位置。
+                let leavingSpot = spotActive && !manualExposureActive
+                if leavingSpot {
+                    device.exposurePointOfInterest = CGPoint(x: 0.5, y: 0.5)
+                    device.exposureMode = .continuousAutoExposure
+                    spotActive = false
+                    highlightGuard.reset()
+                }
                 // 只对焦：在该点对焦一次后保持；画面主体明显变化时（subjectAreaDidChange）回到中心连续对焦
                 if device.isFocusPointOfInterestSupported {
                     device.focusPointOfInterest = devicePoint
@@ -816,9 +825,13 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
                 }
                 device.isSubjectAreaChangeMonitoringEnabled = true
                 device.unlockForConfiguration()
+                if leavingSpot {
+                    applyTotalBias()
+                    onSpotMetering?(false)
+                }
                 return
             }
-            // 点按 = 在该点对焦一次后保持；测光用“以该点为准的连续测光”（和系统相机一样）：
+            // 长按 = 在该点对焦一次后保持；测光用“以该点为准的连续测光”（和系统相机一样）：
             // 不把曝光锁死——锁死后移动手机对着更亮的地方，画面会一直过亮，直到系统判断“画面明显变化”才恢复。
             // 画面主体明显变化时（subjectAreaDidChange）回到画面中心的连续对焦 / 整体测光。
             setFocusExposure(device, point: devicePoint,
@@ -1311,12 +1324,23 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
 
     // MARK: - 拍摄
 
-    func capture(context: CaptureContext) {
+    func capture(context requested: CaptureContext) {
         sessionQueue.async { [self] in
             guard let raw = rawFormat, session.isRunning else {
                 onRAW?(.failure(CaptureError.rawUnavailable))
                 return
             }
+            // 按快门与测光切换共用串行队列。界面上的点测光标志可能还没收到回调。
+            var context = requested
+            let mode = LiveMetering(enabled: captureReserve, spot: spotActive, manual: manualExposureActive)
+            if context.settings.autoBrightness != mode.automatic || context.manualMetering != (spotActive || manualExposureActive) {
+                context.previewStats = nil
+            }
+            context.manualMetering = spotActive || manualExposureActive
+            context.settings.autoBrightness = mode.automatic
+            context.settings.cameraMetered = mode.automatic
+            context.settings.captureOffset = mode.automatic ? appliedExtra : 0
+            context.biasEV = mode.pipelineBias(currentBias)
             // Bayer 模式：只拍单帧 Bayer RAW，不请求处理后的照片，因此不会触发 Deep Fusion / Smart HDR 等多帧合成。
             // ProRAW 模式：先用 .speed（系统处理最少）；若这台手机因此只给 1200 万，之后改用最高画质优先级（会多帧合成）。
             let settings = lensStabilizedSettings(raw: raw) ?? AVCapturePhotoSettings(rawPixelFormatType: raw)

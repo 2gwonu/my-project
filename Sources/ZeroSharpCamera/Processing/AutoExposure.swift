@@ -1,5 +1,31 @@
 import Foundation
 
+/// 相机现场拍摄时，设备已按用户 EV 测光。旧照片和导入的 DNG 未必用过相机自动测光。
+struct LiveMetering {
+    let enabled: Bool
+    let spot: Bool
+    let manual: Bool
+
+    var automatic: Bool { enabled && !manual && !spot }
+
+    /// 点测光保留设备对选点的判断，只用固定的成片偏移。手动曝光完全交给用户。
+    func pipelineBias(_ userEV: Float) -> Float {
+        guard enabled && !manual else { return 0 }
+        return spot ? -1.0 / 3 : userEV
+    }
+
+    /// 先换算到同一颗镜头正常拍摄的刻度。用户 EV 已在设备上生效，
+    /// candidate 是按画面重新测光的结果，需要加回用户 EV 后才能与设备比较。
+    /// 以连续测光为主，整体测光只参与三分之一。保留原有的高光和暗部噪声上限。
+    static func correction(candidate: Float, baseline: Float, reserve: Float, userEV: Float) -> Float {
+        let reference = baseline - min(reserve, 0)
+        let delta = candidate + userEV - reference
+        let trim = min(delta, min(-1.0 / 6, (delta - 1) / 3))
+        // ImagePipeline 最后会加 userEV，所以此处先扣掉，避免重复。
+        return reference + trim - userEV
+    }
+}
+
 /// 自动亮度：只做一个全局曝光增益（不做 HDR、不做局部色调映射）。
 ///
 /// 参数是用专业数据标定的：MIT-Adobe FiveK 数据集（5000 张单反 RAW，每张有 5 位专业修图师在 Lightroom 里调好的成品）
