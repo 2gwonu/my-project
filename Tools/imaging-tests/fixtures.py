@@ -49,7 +49,7 @@ def verify():
 
 
 def fixture(path, patches):
-    width, height = 384, 256
+    width, height = 1536, 1152
     tags = {}
 
     def add(key, kind, values):
@@ -59,20 +59,21 @@ def fixture(path, patches):
                          "<" + codes[kind] * len(values), *values)
         tags[key] = kind, len(values), packed
 
+    add(254, 4, [0])
     add(256, 4, [width]); add(257, 4, [height])
     add(258, 3, [16]); add(259, 3, [1]); add(262, 3, [32803])
     add(271, 2, b"ZeroSharp Lab\0"); add(272, 2, b"Synthetic RGGB\0")
     add(273, 4, [0]); add(274, 3, [1]); add(277, 3, [1])
     add(278, 4, [height]); add(279, 4, [width * height * 2]); add(284, 3, [1])
     add(33421, 3, [2, 2]); add(33422, 1, [0, 1, 1, 2])
-    add(50706, 1, [1, 4, 0, 0]); add(50707, 1, [1, 1, 0, 0])
+    add(50706, 1, [1, 4, 0, 0]); add(50707, 1, [1, 3, 0, 0])
     add(50708, 2, b"ZeroSharp Synthetic RGGB\0")
     add(50710, 1, [0, 1, 2]); add(50711, 3, [1])
-    add(50713, 3, [1, 1]); add(50714, 3, [64]); add(50717, 4, [4095])
+    add(50713, 3, [1, 1]); add(50714, 4, [64]); add(50717, 4, [4095])
     add(50719, 4, [0, 0]); add(50720, 4, [width, height])
     add(50721, 10, [(i, 10000) for i in [32405, -15371, -4985,
                                           -9693, 18760, 416, 557, -2040, 10572]])
-    add(50728, 5, [(1, 1)] * 3); add(50778, 3, [21])
+    add(50728, 5, [(1, 1)] * 3); add(50730, 10, [(0, 1)]); add(50778, 3, [21])
     add(50829, 4, [0, 0, height, width])
     end = 8 + 2 + 12 * len(tags) + 4
     offsets = {}
@@ -90,11 +91,12 @@ def fixture(path, patches):
     for key, offset in offsets.items():
         output += b"\0" * (offset - len(output)) + tags[key][2]
     output += b"\0" * (free - len(output))
-    for y in range(height):
-        for x in range(width):
-            rgb = patches[min(len(patches) - 1, x * len(patches) // width)]
-            channel = [0, 1, 1, 2][(y % 2) * 2 + x % 2]
-            output += struct.pack("<H", round(64 + 4031 * rgb[channel]))
+    even_rows, odd_rows = bytearray(), bytearray()
+    for x in range(width):
+        rgb = patches[min(len(patches) - 1, x * len(patches) // width)]
+        even_rows += struct.pack("<H", round(64 + 4031 * rgb[x % 2]))
+        odd_rows += struct.pack("<H", round(64 + 4031 * rgb[1 + x % 2]))
+    output += (even_rows + odd_rows) * (height // 2)
     path.write_bytes(output)
 
 

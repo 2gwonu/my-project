@@ -20,7 +20,9 @@ struct RenderFixtures {
         for input in inputs {
             let name = input.deletingPathExtension().lastPathComponent
             let data = try Data(contentsOf: input)
+            FileHandle.standardError.write(Data("Decoding \(name) (\(data.count) bytes)\n".utf8))
             let raw = try imaging.raw(data, whiteBalance: .automatic)
+            FileHandle.standardError.write(Data("Decoded extent \(raw.extent)\n".utf8))
             let crop = imaging.crop(raw, settings: base)
             let original = imaging.render(crop, look: base.look)
             let styled = imaging.render(crop, look: early.look)
@@ -38,11 +40,15 @@ struct RenderFixtures {
                                            bounds: CGRect(x: x, y: y, width: 1, height: 1),
                                            format: .RGBAf, colorSpace: Imaging.linear)
                 }
-                guard rgba[0].isFinite, (0...1).contains(rgba[0]) else { throw CameraError.decode }
+                guard rgba[0].isFinite, (0...1).contains(rgba[0]) else {
+                    FileHandle.standardError.write(Data("Invalid sample \(rgba[0]) at patch \(i)\n".utf8))
+                    throw CameraError.decode
+                }
                 levels.append(rgba[0])
             }
             if name == "steps" {
                 guard zip(levels, levels.dropFirst()).allSatisfy({ $0.0 < $0.1 }) else {
+                    FileHandle.standardError.write(Data("Gray levels are out of order: \(levels)\n".utf8))
                     throw CameraError.decode
                 }
             }
