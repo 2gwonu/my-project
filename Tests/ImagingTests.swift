@@ -142,6 +142,8 @@ final class ImagingTests: XCTestCase {
         let loaded = StyleLibrary.loadAll(store: store)
         let styles = loaded.styles
         let settings = AppSettings().processing
+        var liveSettings = settings
+        liveSettings.hardwareExposure = true
         let developer = RAWDeveloper()
         var log: [[String: Any]] = []
         let styleScenes: Set<String> = ["chart_D65", "ramp", "room_lit", "chart_D65_iso6400", "glow_night", "glow_window",
@@ -180,6 +182,10 @@ final class ImagingTests: XCTestCase {
                             "wbGains": [res.wbGains.x, res.wbGains.y, res.wbGains.z],
                             "wbNeutral": res.wbNeutral.map { [$0.x, $0.y] } ?? []])
             }
+            let originalLook = look(FilmStyle.original, store: store, grain: false)
+            let live = try developer.develop(dng: dng, look: originalLook,
+                biasEV: 0, crop: 1, settings: liveSettings, scale: 0.25, encode: false)
+            try writePNG(live.image, to: outDir.appendingPathComponent("\(name)__hardware_original.png"))
             // 对照：色卡用改之前的高光处理（解码不少曝、不按传感器封顶）再冲一张，metrics.py 逐块比较色差
             if name.hasPrefix("chart_") && !name.contains("iso"), let original = styles.first(where: { $0.id == FilmStyle.original.id }) {
                 let oldHeadroom = RAWDeveloper.headroomEV, oldSensor = ImagePipeline.useSensorHeadroom
@@ -347,14 +353,9 @@ final class ImagingTests: XCTestCase {
                     try writePNG(result.image, to: outDir.appendingPathComponent("\(name)__live_\(suffix).png"))
                 }
             }
-            let hardwareSettings: ProcessingSettings = {
-                var config = settings
-                config.hardwareExposure = true
-                return config
-            }()
             if let original = realStyles.first(where: { $0.id == FilmStyle.original.id }) {
                 let result = try developer.develop(dng: dng, look: look(original, store: store, grain: false),
-                    biasEV: 0, crop: 1, settings: hardwareSettings, scale: 0.5, encode: false)
+                    biasEV: 0, crop: 1, settings: liveSettings, scale: 0.5, encode: false)
                 try writePNG(result.image, to: outDir.appendingPathComponent("\(name)__live_hardware.png"))
             }
             for style in realStyles {

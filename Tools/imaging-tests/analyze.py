@@ -408,6 +408,30 @@ if reals:
                 im = np.asarray(Image.open(path).convert('RGB'))
                 P(f"现场测光 {scene} {mode} 平均 RGB 码值 {im.mean():.1f}，纯黑像素 {(im.max(-1)==0).mean():.2%}，纯白像素 {(im.min(-1)>=250).mean():.2%}")
 
+P('## 基准冲洗与现场曝光路径（相同合成 DNG）\n')
+P('原始 ISO、快门和亮度数据相同。以下差异来自冲洗，现场 AE 和取景响应由真机验证。\n')
+P('| 场景 | 中位亮度 ΔEV | 近白像素 基准 → 现场 | 近黑像素 基准 → 现场 |')
+P('|---|---:|---:|---:|')
+hardware_pairs = []
+for scene in truth:
+    standard = out_for(scene)
+    hardware_name = f'{scene}__hardware_original.png'
+    if standard is None or not os.path.isfile(os.path.join(OUT, hardware_name)):
+        continue
+    hardware_rgb = np.asarray(Image.open(os.path.join(OUT, hardware_name)).convert('RGB'), dtype=np.float32) / 255
+    with Image.open(os.path.join(OUT, standard['file'])) as src:
+        size = (hardware_rgb.shape[1], hardware_rgb.shape[0])
+        standard_rgb = np.asarray(src.convert('RGB').resize(size, Image.Resampling.BOX), dtype=np.float32) / 255
+    base_luma = lin(standard_rgb) @ M[1]
+    live_luma = lin(hardware_rgb) @ M[1]
+    base_mid, live_mid = np.median(base_luma), np.median(live_luma)
+    delta_label = f'{np.log2(live_mid / base_mid):+.2f}' if min(base_mid, live_mid) > 0 else '—'
+    base_white, live_white = [(a.min(axis=-1) >= 250 / 255).mean() for a in (standard_rgb, hardware_rgb)]
+    base_black, live_black = [(a.max(axis=-1) <= 5 / 255).mean() for a in (standard_rgb, hardware_rgb)]
+    P(f'| {scene} | {delta_label} | {base_white:.1%} → {live_white:.1%} | {base_black:.1%} → {live_black:.1%} |')
+    hardware_pairs.append((scene, standard['file'], hardware_name))
+P('')
+
 # ------------------------------------------------------------ 拼图
 def sheet(files, labels, path, cols=5, w=384):
     ims = [Image.open(os.path.join(OUT, f)).convert('RGB') for f in files]
@@ -438,6 +462,10 @@ scs = [s for s in ['chart_D65', 'chart_D65_iso800', 'chart_D65_iso3200', 'chart_
                    'chart_D65_iso12800_under2', 'chart_A', 'chart_K3500', 'room_lit', 'room_evening', 'room_dark',
                    'black_fabric', 'snow', 'snow_sunny', 'night', 'ramp'] if out_for(s)]
 sheet([out_for(s)['file'] for s in scs], scs, 'sheet_scenes_original.jpg')
+if hardware_pairs:
+    files = [file for _, standard, hardware in hardware_pairs for file in (standard, hardware)]
+    labels = [label for scene, _, _ in hardware_pairs for label in (f'{scene} reference', f'{scene} hardware')]
+    sheet(files, labels, 'sheet_hardware_synthetic.jpg', cols=4, w=350)
 if reals:
     for scene in sorted(set(o['scene'] for o in reals)):
         files = [scene + '__' + suffix + '.png' for suffix in ['original', 'live_normal', 'live_spot', 'live_hardware']]
