@@ -65,12 +65,15 @@ struct Cube {
         let white = peak(size - 1)
         guard white >= 0.97 else { return nil }
         let threshold = min(0.985, white - 0.002)
+        let endSpan = max(1, (size - 1) / 10)
+        let endSlope = (white - peak(size - 1 - endSpan)) * Float(size - 1) / Float(endSpan)
         for i in 1..<size {
             let previous = peak(i - 1)
             let current = peak(i)
             guard previous < threshold, current >= threshold else { continue }
             let crossing = (Float(i - 1) + (threshold - previous) / (current - previous)) / Float(size - 1)
-            guard crossing < threshold - 0.015 else { return nil }
+            // A film can flatten its last tones before clipping at full white.
+            guard crossing < threshold - 0.015 || endSlope < 0.45 else { return nil }
             let encoded = max(0.85, crossing - 0.028)
             return pow((encoded + 0.055) / 1.055, 2.4)
         }
