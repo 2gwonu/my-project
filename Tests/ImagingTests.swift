@@ -8,7 +8,7 @@ final class ImagingTests: XCTestCase {
         XCTAssertEqual(entries.count, 17)
         for entry in entries {
             let url = try XCTUnwrap(LUTLibrary().url(entry))
-            let cube = try Cube.read(url)
+            let cube = try Cube.read(url, bundled: true)
             XCTAssertEqual(cube.values.count, cube.dimension * cube.dimension * cube.dimension * 16)
         }
     }
@@ -94,7 +94,7 @@ final class ImagingTests: XCTestCase {
         let inputs: [CGFloat] = [0.82, 0.90, 1]
         for name in ["Early iPhone", "Provia 100F", "Tri-X 400"] {
             let entry = try XCTUnwrap(library.bundled.first { $0.name == name })
-            let cube = try Cube.read(XCTUnwrap(library.url(entry)))
+            let cube = try Cube.read(XCTUnwrap(library.url(entry)), bundled: true)
             XCTAssertNotNil(cube.highlightCeiling, name)
             let look = Look(name: name, cube: cube)
             let values = inputs.map { brightness in
@@ -106,6 +106,63 @@ final class ImagingTests: XCTestCase {
             XCTAssertGreaterThan(values[1] - values[0], 0.005, name)
             XCTAssertGreaterThan(values[2] - values[1], 0.005, name)
             XCTAssertLessThan(values[2], 0.995, name)
+        }
+    }
+
+    func testSmallClippedWindowAndStableRelease() {
+        var meter = HighlightMeter()
+        for _ in 0..<20 { _ = meter.update(brightFraction: 0.12, clippingFraction: 0.10) }
+        XCTAssertGreaterThan(meter.reserve, 0.25)
+        for _ in 0..<60 { _ = meter.update(brightFraction: 0.08, clippingFraction: 0.01) }
+        XCTAssertEqual(meter.reserve, 0)
+    }
+
+    func testAllStocksPrintDensityAndHighlights() throws {
+        XCTAssertNotNil(PhotoKernels.filmDensity)
+        let library = LUTLibrary()
+        let entries = library.bundled
+        XCTAssertEqual(FilmGroup.allCases.map { group in entries.filter { $0.group == group }.count }, [8,5,3,1,0])
+        let imaging = Imaging()
+        let bounds = CGRect(x: 0, y: 0, width: 8, height: 8)
+        let folder = ProcessInfo.processInfo.environment["ZS_FIXTURE_DIR"].map { URL(fileURLWithPath: $0) }
+        let backlit = try folder.map { try Data(contentsOf: $0.appendingPathComponent("backlit.dng")) }
+        var report = "stock,path,gray18,bright,white\n"
+        for entry in entries {
+            let url = try XCTUnwrap(library.url(entry))
+            let cube = try Cube.read(url, bundled: true)
+            XCTAssertNotNil(cube.filmGain)
+            var look = Look(name: entry.name, cube: cube)
+            for tone in [ImageTone.displayReferred, .sceneLinear] {
+                let levels: [CGFloat] = tone == .displayReferred ? [0.18, 0.82, 1] : [0.18, 1, 3]
+                let values = levels.map { level -> Float in
+                    let source = CIImage(color: CIColor(red: level, green: level, blue: level,
+                                                        alpha: 1, colorSpace: Imaging.linear)!).cropped(to: bounds)
+                    let output = imaging.render(source, look: look, tone: tone)
+                    var rgba = [Float](repeating: 0, count: 4)
+                    rgba.withUnsafeMutableBytes {
+                        imaging.context.render(output, toBitmap: $0.baseAddress!, rowBytes: 16,
+                            bounds: CGRect(x: 2, y: 2, width: 1, height: 1), format: .RGBAf, colorSpace: Imaging.linear)
+                    }
+                    return 0.2126 * rgba[0] + 0.7152 * rgba[1] + 0.0722 * rgba[2]
+                }
+                let label = "\(entry.name) \(tone) \(values)"
+                XCTAssertGreaterThan(values[0], 0.10, label)
+                XCTAssertLessThan(values[0], 0.19, label)
+                XCTAssertGreaterThan(values[2] - values[1], 0.01, label)
+                XCTAssertLessThan(values[2], 0.97, label)
+                report += "\(entry.name),\(tone),\(values[0]),\(values[1]),\(values[2])\n"
+            }
+            if let folder, let backlit {
+                var settings = RenderSettings()
+                look.settings.grain = entry.group.grain(entry.name)
+                settings.look = look
+                let result = try imaging.developed(backlit, settings: settings, seed: 0)
+                let jpeg = try imaging.encode(result, metadata: [:], settings: settings)
+                try jpeg.write(to: folder.appendingPathComponent("film-" + entry.name + ".jpg"))
+            }
+        }
+        if let folder {
+            try report.write(to: folder.appendingPathComponent("density.csv"), atomically: true, encoding: .utf8)
         }
     }
 
@@ -126,7 +183,7 @@ final class ImagingTests: XCTestCase {
             guard let entry = LUTLibrary().bundled.first(where: { $0.name == "Early iPhone" }),
                   let url = LUTLibrary().url(entry) else { XCTFail("缺少 Early iPhone"); return }
             var styled = RenderSettings()
-            styled.look = Look(name: entry.name, cube: try Cube.read(url))
+            styled.look = Look(name: entry.name, cube: try Cube.read(url, bundled: true))
             let early = try imaging.developed(data, settings: styled, seed: 0)
             let jpeg = try imaging.encode(early, metadata: [:], settings: styled)
             try jpeg.write(to: folder.appendingPathComponent(name + "-early-iphone.jpg"))

@@ -27,13 +27,13 @@ actor FilmPreviewRenderer {
                                              format: .RGBA8, colorSpace: Imaging.display)
     }
 
-    func thumbnail(_ snapshot: CGImage, lut url: URL, settings: LookSettings) -> CGImage? {
+    func thumbnail(_ snapshot: CGImage, lut url: URL, bundled: Bool, settings: LookSettings) -> CGImage? {
         guard !Task.isCancelled else { return nil }
         let cube: Cube
         if let cached = cubes.object(forKey: url as NSURL) {
             cube = cached.cube
         } else {
-            guard let parsed = try? Cube.read(url) else { return nil }
+            guard let parsed = try? Cube.read(url, bundled: bundled) else { return nil }
             cube = parsed
             cubes.setObject(CachedCube(parsed), forKey: url as NSURL, cost: parsed.values.count)
         }
@@ -56,26 +56,58 @@ struct FilmPreviewStrip: View {
     let select: (LUTEntry?) -> Void
     let manage: () -> Void
     @State private var snapshot: CGImage?
+    @State private var group: FilmGroup?
+
+    private var filtered: [LUTEntry] {
+        guard let group else { return entries }
+        return entries.filter { $0.group == group }
+    }
+
+    private func tab(_ category: FilmGroup?) -> some View {
+        Button { group = category } label: {
+            Text(category?.rawValue ?? "全部")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(group == category ? accent : Color.secondary)
+                .padding(.horizontal, 9).frame(height: 32)
+                .background(group == category ? accent.opacity(0.13) : .clear, in: Capsule())
+        }
+        .accessibilityAddTraits(group == category ? .isSelected : [])
+    }
 
     var body: some View {
-        ScrollView(.horizontal) {
-            LazyHStack(spacing: 8) {
-                tile("原片", selected: selected == "original", action: { select(nil) }) {
-                    if let snapshot { image(snapshot) } else { placeholder }
-                }
-                ForEach(entries) { entry in
-                    tile(entry.name, selected: selected == entry.id, action: { select(entry) }) {
-                        FilmTileImage(snapshot: snapshot, url: url(entry), settings: adjustments(entry.id),
-                                      renderer: renderer)
+        VStack(spacing: 4) {
+            ScrollView(.horizontal) {
+                HStack(spacing: 2) {
+                    tab(nil)
+                    ForEach(FilmGroup.allCases, id: \.self) { category in
+                        if entries.contains(where: { $0.group == category }) { tab(category) }
+                    }
+                }.padding(.horizontal, 12)
+            }
+            .scrollIndicators(.hidden)
+            ScrollView(.horizontal) {
+                LazyHStack(spacing: 8) {
+                    tile("原片", selected: selected == "original", action: { select(nil) }) {
+                        if let snapshot { image(snapshot) } else { placeholder }
+                    }
+                    ForEach(filtered) { entry in
+                        tile(entry.name, selected: selected == entry.id, action: { select(entry) }) {
+                            FilmTileImage(snapshot: snapshot, url: url(entry), bundled: entry.isBundled, settings: adjustments(entry.id),
+                                          renderer: renderer)
+                        }
+                    }
+                    tile("管理滤镜", selected: false, action: manage) {
+                        Image(systemName: "slider.horizontal.3").font(.system(size: 19))
                     }
                 }
-                tile("管理滤镜", selected: false, action: manage) {
-                    Image(systemName: "slider.horizontal.3").font(.system(size: 19))
-                }
+                .padding(.horizontal, 14)
             }
-            .padding(.horizontal, 14)
+            .scrollIndicators(.hidden)
+            .id(group)
         }
-        .scrollIndicators(.hidden)
+        .onChange(of: entries.map(\.id)) { _, _ in
+            if filtered.isEmpty { group = nil }
+        }
         .task {
             // A single unstyled finder frame is shared by all the tiles.
             for _ in 0..<8 {
@@ -116,6 +148,7 @@ struct FilmPreviewStrip: View {
 private struct FilmTileImage: View {
     let snapshot: CGImage?
     let url: URL?
+    let bundled: Bool
     let settings: LookSettings
     let renderer: FilmPreviewRenderer
     @State private var image: CGImage?
@@ -130,7 +163,7 @@ private struct FilmTileImage: View {
         }
         .task(id: snapshot != nil) {
             guard let snapshot, let url else { return }
-            let rendered = await renderer.thumbnail(snapshot, lut: url, settings: settings)
+            let rendered = await renderer.thumbnail(snapshot, lut: url, bundled: bundled, settings: settings)
             guard !Task.isCancelled else { return }
             image = rendered
         }

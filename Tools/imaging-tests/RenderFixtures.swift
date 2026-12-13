@@ -13,7 +13,7 @@ struct RenderFixtures {
         let imaging = Imaging()
         let base = RenderSettings()
         var early = base
-        early.look = Look(name: "Early iPhone", cube: try Cube.read(lut))
+        early.look = Look(name: "Early iPhone", cube: try Cube.read(lut, bundled: true))
         let inputs = try FileManager.default.contentsOfDirectory(at: output, includingPropertiesForKeys: nil)
             .filter { $0.pathExtension == "dng" }
         var measurements: [String: [Float]] = [:]

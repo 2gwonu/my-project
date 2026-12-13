@@ -92,11 +92,14 @@ struct HighlightMeter {
         // At low measured light levels, avoid rendering a mostly lifted frame
         // as bright as daylight. Do not reduce exposure for an already dark frame.
         let dim = min(1, max(0, (9 - meteredEV100) / 3))
-        let lifted = min(1, max(0, (middleFraction - 0.45) / 0.38))
-        let target = max(0.65 * area * clipping, 0.38 * dim * lifted)
+        let lifted = min(1, max(0, (middleFraction - 0.32) / 0.42))
+        // Even a small window can clip before the whole image becomes high-key.
+        // A lone light source below 2% of the frame gets no vote.
+        let window = min(1, max(0, (clippingFraction - 0.02) / 0.10))
+        let target = max(0.65 * area * clipping, 0.50 * window, 0.60 * dim * lifted)
         filtered += (target - filtered) * (target > filtered ? 0.27 : 0.13)
         let step = (filtered * 8).rounded() / 8
-        guard abs(step - reserve) >= 0.24 || (step == 0 && reserve != 0) else { return false }
+        guard abs(filtered - reserve) >= 0.10 || (step == 0 && reserve != 0) else { return false }
         reserve = step
         return true
     }

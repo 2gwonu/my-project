@@ -237,7 +237,7 @@ final class CameraModel: ObservableObject {
         }
         Task {
             do {
-                let cube = try await Task.detached(priority: .userInitiated) { try Cube.read(url) }.value
+                let cube = try await Task.detached(priority: .userInitiated) { try Cube.read(url, bundled: entry.isBundled) }.value
                 if selectionToken == token { apply(id: entry.id, name: entry.name, cube: cube) }
             } catch { if selectionToken == token { status = error.localizedDescription } }
         }
@@ -301,9 +301,11 @@ final class CameraModel: ObservableObject {
         let legacyID = entries.first(where: { $0.id == id }).map(Self.legacyID) ?? id
         let old = defaults.data(forKey: "styleAdjustments.v1")
             .flatMap { try? JSONDecoder().decode([String: LegacyLook].self, from: $0) }?[legacyID]
+        let entry = entries.first { $0.id == id }
+        let defaultGrain = entry.map { $0.group.grain($0.name) } ?? 0
         var migrated = LookSettings()
         migrated.strength = min(1, max(0, old?.strength ?? 1))
-        migrated.grain = min(1, max(0, old?.grain ?? 0))
+        migrated.grain = min(1, max(0, old?.grain ?? defaultGrain))
         migrated.bloom = min(1, max(0, old?.bloom ?? 0))
         migrated.halation = min(1, max(0, old?.halation ?? 0))
         return defaults.data(forKey: "look.v2." + id)
@@ -388,7 +390,7 @@ struct CameraScreen: View {
 
     var body: some View {
         GeometryReader { geometry in
-            let available = max(120, geometry.size.height - (quick == .looks ? 257 : 198))
+            let available = max(120, geometry.size.height - (quick == .looks ? 293 : 198))
             let height = min(available, geometry.size.width / model.settings.shape.ratio)
             VStack(spacing: 0) {
                 header
@@ -654,7 +656,7 @@ struct CameraScreen: View {
                 }
             }
         }
-        .frame(height: quick == .looks ? 87 : 28)
+        .frame(height: quick == .looks ? 123 : 28)
     }
 
     private var albumButton: some View {
@@ -817,28 +819,35 @@ struct CameraScreen: View {
             }
             Section("风格") {
                 Button("原片") { model.selectStyle(nil) }
-                ForEach(model.entries) { entry in
-                    Button {
-                        model.selectStyle(entry)
-                    } label: {
-                        HStack {
-                            Text(entry.name)
-                            Spacer()
-                            if model.selected == entry.id { Image(systemName: "checkmark") }
-                        }
-                    }
-                    .contextMenu {
-                        if !entry.id.hasPrefix("bundle:") {
-                            Button("重命名") {
-                                renaming = entry
-                                name = entry.name
-                                showRename = true
+                Button("导入 .cube") { sheet = nil; importingLUT = true }
+            }
+            ForEach(FilmGroup.allCases, id: \.self) { group in
+                let members = model.entries.filter { $0.group == group }
+                if !members.isEmpty {
+                    Section(group.rawValue) {
+                        ForEach(members) { entry in
+                            Button {
+                                model.selectStyle(entry)
+                            } label: {
+                                HStack {
+                                    Text(entry.name)
+                                    Spacer()
+                                    if model.selected == entry.id { Image(systemName: "checkmark") }
+                                }
                             }
-                            Button("移除", role: .destructive) { model.remove(entry) }
+                            .contextMenu {
+                                if !entry.id.hasPrefix("bundle:") {
+                                    Button("重命名") {
+                                        renaming = entry
+                                        name = entry.name
+                                        showRename = true
+                                    }
+                                    Button("移除", role: .destructive) { model.remove(entry) }
+                                }
+                            }
                         }
                     }
                 }
-                Button("导入 .cube") { sheet = nil; importingLUT = true }
             }
         }
         .alert("重命名风格", isPresented: $showRename) {

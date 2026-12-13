@@ -23,6 +23,19 @@ namespace coreimage {
         return float4(rgb * (peak > knee ? mapped / peak : 1.0f), source.a);
     }
 
+    // A continuous density curve through 18% gray and the stock's safe white.
+    // The last segment reserves space for scene highlights and optical spill.
+    float4 filmDensity(sample_t source, float gain, float white) {
+        float3 rgb = max(source.rgb, 0.0f);
+        float peak = max(rgb.r, max(rgb.g, rgb.b));
+        float x = min(peak, 1.0f);
+        float t = max(0.0f, x - 0.18f) / 0.82f;
+        float y = gain * x + (white - gain) * t * t;
+        float tail = max(0.0f, peak - 1.0f) * (gain + 2.0f * (white - gain) / 0.82f);
+        y += 0.08f * tail / (0.08f + tail);
+        return float4(rgb * (peak > 0.00001f ? y / peak : gain), source.a);
+    }
+
     float4 opticalLight(sample_t source) {
         float luminance = dot(max(source.rgb, 0.0f), float3(0.2126f, 0.7152f, 0.0722f));
         return float4(source.rgb * (smoothstep(0.48f, 1.0f, luminance) * 0.4f), 1.0f);

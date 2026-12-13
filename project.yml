@@ -33,8 +33,8 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.example.zerosharpcam
-        MARKETING_VERSION: "2.0.5"
-        CURRENT_PROJECT_VERSION: "6"
+        MARKETING_VERSION: "2.0.6"
+        CURRENT_PROJECT_VERSION: "7"
         TARGETED_DEVICE_FAMILY: "1"
         MTL_COMPILER_FLAGS: "-fcikernel"
         MTLLINKER_FLAGS: "-fcikernel"

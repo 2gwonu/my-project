@@ -16,6 +16,7 @@ enum PhotoKernels {
         #endif
     }()
     static let shoulder = color("photoShoulder")
+    static let filmDensity = color("filmDensity")
     static let lutShoulder = color("lutShoulder")
     static let opticalLight = color("opticalLight")
     static let grain = color("photoGrain")
@@ -111,7 +112,10 @@ final class Imaging {
         if let cube = look.cube, strength > 0 {
             let range = cube.maximum - cube.minimum
             let lutInput: CIImage
-            if let ceiling = cube.highlightCeiling {
+            if let gain = cube.filmGain, let kernel = PhotoKernels.filmDensity {
+                let white = min(0.80, cube.highlightCeiling ?? 1)
+                lutInput = kernel.apply(extent: bounds, arguments: [result, gain, white]) ?? result
+            } else if let ceiling = cube.highlightCeiling {
                 lutInput = PhotoKernels.lutShoulder?.apply(extent: bounds, arguments: [result, ceiling]) ?? result
             } else {
                 lutInput = result

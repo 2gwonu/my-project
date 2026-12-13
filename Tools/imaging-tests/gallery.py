@@ -33,4 +33,10 @@ if panels:
     document += "".join(panels)
 else:
     document += "<p>本次流程未生成可比较的照片。请查看 simulator.log。</p>"
+films = sorted(directory.glob("film-*.jpg"))
+if films:
+    document += '<section><h2>逆光场景 · 内置滤镜</h2><a href="density.csv">灰阶测量 CSV</a><div class="grid">'
+    for film in films:
+        document += f'<figure><img src="{html.escape(film.name)}" alt=""><figcaption>{html.escape(film.stem[5:])}</figcaption></figure>'
+    document += '</div></section>'
 (directory / "index.html").write_text(document.replace("MODE", mode), encoding="utf-8")

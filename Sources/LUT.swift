@@ -1,6 +1,32 @@
 import CoreImage
 import Foundation
 
+enum FilmGroup: String, CaseIterable {
+    case negative = "彩色负片"
+    case slide = "反转片"
+    case mono = "黑白"
+    case digital = "复古数码"
+    case custom = "自定义"
+
+    static func bundled(_ name: String) -> FilmGroup {
+        switch name {
+        case "Acros 100", "HP5 Plus 400", "Tri-X 400": return .mono
+        case "Astia 100F", "Ektachrome 100VS", "Kodachrome 64", "Provia 100F", "Velvia 50": return .slide
+        case "Early iPhone": return .digital
+        default: return .negative
+        }
+    }
+
+    func grain(_ name: String) -> Double {
+        switch self {
+        case .mono: return name == "Acros 100" ? 0.10 : 0.21
+        case .slide: return 0.06
+        case .negative: return name == "Portra 800" ? 0.19 : (name.contains("400") ? 0.13 : 0.08)
+        case .digital, .custom: return 0
+        }
+    }
+}
+
 struct Cube {
     let dimension: Int
     let values: Data
@@ -8,10 +34,41 @@ struct Cube {
     let maximum: SIMD3<Float>
     let highlightCeiling: Float?
 
-    static func read(_ url: URL) throws -> Cube {
+    private(set) var filmGain: Float?
+
+    static func read(_ url: URL, bundled: Bool = false) throws -> Cube {
         guard let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize,
               size <= 24 * 1024 * 1024 else { throw CameraError.invalidLUT }
-        return try parse(Data(contentsOf: url, options: .mappedIfSafe))
+        var cube = try parse(Data(contentsOf: url, options: .mappedIfSafe))
+        if bundled {
+            let group = FilmGroup.bundled(url.deletingPathExtension().lastPathComponent)
+            cube.filmGain = cube.middleGrayGain(target: group == .negative ? 0.16 : 0.17)
+        }
+        return cube
+    }
+
+    // Invert the neutral LUT response at the print midtone. Only compensate lifts,
+    // leaving naturally dense stocks alone. All measurements here are linear Y.
+    private func middleGrayGain(target: Float) -> Float {
+        func linear(_ code: Float) -> Float {
+            code <= 0.04045 ? code / 12.92 : pow((code + 0.055) / 1.055, 2.4)
+        }
+        return values.withUnsafeBytes { bytes -> Float in
+            let stride = (1 + dimension + dimension * dimension) * 16
+            var previous: Float = 0
+            for i in 0..<dimension {
+                func channel(_ c: Int) -> Float {
+                    linear(bytes.loadUnaligned(fromByteOffset: stride * i + c * 4, as: Float.self))
+                }
+                let y = 0.2126 * channel(0) + 0.7152 * channel(1) + 0.0722 * channel(2)
+                if y >= target && y > previous {
+                    let code = (Float(i - 1) + (target - previous) / (y - previous)) / Float(dimension - 1)
+                    return min(1, max(0.5, linear(code) / 0.18))
+                }
+                previous = y
+            }
+            return 1
+        }
     }
 
     static func parse(_ data: Data) throws -> Cube {
@@ -107,6 +164,8 @@ struct LUTEntry: Identifiable, Codable {
     let id: String
     var name: String
     let fileName: String
+    var isBundled: Bool { id.hasPrefix("bundle:") }
+    var group: FilmGroup { isBundled ? .bundled(name) : .custom }
 }
 
 struct LUTLibrary {
