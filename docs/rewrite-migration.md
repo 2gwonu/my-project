@@ -15,9 +15,9 @@
 | 原片、自定义 LUT 导入与管理、每款参数记忆 | 保留 LUT 解析、资源 ID、默认参数、强度、曝光、对比度、饱和度、色温、暗角调节。 |
 | 颗粒、Bloom、Halation、Diffusion、各胶片响应 | 保留 Swift 和 Metal 效果及 LUT 烘焙链。光学扩散仍依赖高光信号和风格触发。 |
 | Early iPhone | 保留 33³ LUT、专用烘焙与原 Notebookcheck 色卡拟合署名。新机校准及现场样片比较待完成。 |
-| 取景与成片 | 保留共同渲染器，移除现场取景的独立自动提亮。配对统计按镜头、画幅、裁切、渲染世代、帧时效和实际曝光筛选。旧亮度校准重新学习，颜色模型迁移。 |
+| 取景与成片 | 保留共同渲染器，移除现场取景的独立自动提亮。配对统计按镜头、画幅、裁切、渲染世代、帧时效和实际曝光筛选。旧亮度校准重新学习，颜色模型迁移。曝光回调的首个生效时间与视频 PTS 换算到同一物理时钟再配对。 |
 | 性能与稳定性 | 保留共享 Metal 设备、CIContext、分析小图、捕获上限、异步冲洗与后台保存。设备帧率、发热、快门和内存待 Instruments 测量。 |
-| 测试与 IPA | 保留原 32 项 XCTest、208 项指标基准与 XcodeGen 构建。新增帧曝光拒绝与硬件曝光冲洗测试。 |
+| 测试与 IPA | 保留原 32 项 XCTest 和基线文件中的 194 项指标与 XcodeGen 构建。新增帧曝光拒绝与硬件曝光冲洗测试。 |
 
 ## 原始 LUT 核对
 
@@ -39,9 +39,26 @@
 - 解码器统一关闭额外锐化、细节增强、局部色调映射、局部对比度和 Boost，设为 SDR。色彩与亮度降噪仍按原项目设置。系统镜头校正只运行一次，白平衡用拍摄元数据起步。基线在解码时归零并在渲染中恢复。暗部 Boost 保持原有解码器默认行为，待不同 iOS 版本用同一 DNG 对照。保留有条件的第二份低曝光解码，用于检查 CIRAWFilter 阶段的高光截断。
 - 经过 ISP 的 SDR 预览无法还原全部 RAW 细节。取景校准只在统计配对可靠时学习。无随帧 ISO 和曝光时间时照常取景和拍摄。
 
+手动或锁定曝光下，ProRAW 请求使用 `.speed` 保留设置的曝光。如果系统只交付 12 MP，会显示提示。 [Apple 自定义曝光](https://developer.apple.com/documentation/avfoundation/avcapturedevice/setexposuremodecustom(duration:iso:completionhandler:))
+
+| CIRAWFilter 参数 | 归属 |
+| --- | --- |
+| `decoderVersion`、`isDraftModeEnabled`、`scaleFactor` | 先选支持的版本，再应用配置。草稿仅用于分析，全尺寸输出按可用尺寸冲洗。 |
+| `sharpnessAmount`、`detailAmount`、`contrastAmount`、`localToneMapAmount` | 支持时置零。 |
+| `extendedDynamicRangeAmount`、`boostAmount`、`exposure`、`baselineExposure` | SDR、无系统 Boost。常规解码曝光归零，单独低曝光解码用于高光；原 DNG 基线在渲染端应用。 |
+| `luminanceNoiseReductionAmount`、`colorNoiseReductionAmount` | 保留原用户设置。 |
+| `neutralChromaticity`、`neutralLocation`、`neutralTemperature`、`neutralTint` | 从拍摄元数据取中性参考，根据可信度选择是否以色温／色调改写，前两者维持解码器输入。 |
+| `isLensCorrectionEnabled`、`isGamutMappingEnabled`、`orientation` | 支持时启用解码端镜头校正，保持色域映射并沿用 DNG 方向。镜像和构图裁切在渲染端处理。 |
+| `boostShadowAmount`、`shadowBias`、`moireReductionAmount`、`despeckleAmount`、`isHighlightRecoveryEnabled` | 当前沿用系统／解码器默认；具体默认值和 RAW 版本差异待样片实测。 |
+| `linearSpaceFilter`、预览图、语义遮罩 | 使用独立共享渲染器，无额外挂接线性滤镜；预览走视频通道。 |
+
+[Apple CIRAWFilter](https://developer.apple.com/documentation/coreimage/cirawfilter)
+
 ## 公开资料
 
 - Halide 的 Process Zero 说明了单帧传感器数据、手动曝光与动态范围取舍。 [Halide Process Zero](https://www.lux.camera/introducing-process-zero-for-iphone/)
+- Leica LUX 的公开说明把镜头、光圈观感和创作风格放在拍摄界面中。 [Leica LUX](https://leica-camera.com/en-US/photography/leica-apps/leica-lux)
+- Lightroom Camera 的公开帮助用于核对 DNG 和曝光、白平衡控制入口。 [Adobe Lightroom Camera](https://helpx.adobe.com/lightroom-cc/using/capture-photos-mobile-ios.html)
 - ProCamera 的公开功能包括 RAW、ProRAW 和快门、ISO、对焦、白平衡控制。 [ProCamera](https://www.procamera-app.com/en/)
 - NOMO CAM 与 FIMO 的公开描述用于比较胶片操作习惯和预览体验。 [NOMO CAM](https://apps.apple.com/us/app/nomo-cam-point-and-shoot/id1362548649) · [FIMO](https://apps.apple.com/us/app/fimo-analog-camera/id1454219307)
 - DNG 规范用于核对白平衡、色彩矩阵和基线曝光的职责。 [Adobe Digital Negative](https://helpx.adobe.com/camera-raw/digital-negative.html)

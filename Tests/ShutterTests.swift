@@ -160,7 +160,10 @@ final class ShutterTests: XCTestCase {
     }
 
     func testHighlightStatisticsRejectFramesDuringExposureTransition() {
-        let sample = MeteringSample(iso: 200, seconds: 1.0 / 60)
+        let sample = MeteringSample(iso: 200, seconds: 1.0 / 60, deviceTime: 15.5)
+        XCTAssertTrue(sample.follows(15.5))
+        XCTAssertFalse(sample.follows(15.6))
+        XCTAssertFalse(MeteringSample(iso: 200, seconds: 1.0 / 60).follows(15.5))
         XCTAssertTrue(sample.matches(iso: 204, seconds: 1.0 / 60))
         XCTAssertFalse(sample.matches(iso: 400, seconds: 1.0 / 120))
         XCTAssertFalse(sample.matches(iso: 200, seconds: 1.0 / 30))

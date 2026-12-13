@@ -70,6 +70,10 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     private var meteringGeneration = 0
     private var pendingBias: Float?
     private var biasCommand = 0
+    private var firstBiasedFrame: Double?
+    private var manualCommand = 0
+    private var manualPending = false
+    private var firstManualFrame: Double?
     /// 负片 / 黑白负片希望留出的设备曝光余量（EV，≥ 0）
     private var filmHeadroom: Float = 0
     /// 上一次实际加到设备上的额外补偿（高光保护 + 宽容度预留）
@@ -147,6 +151,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             guard let self else { return }
             self.sessionQueue.async {
                 guard self.metering == meter, self.pendingBias == nil,
+                      sample.follows(self.firstBiasedFrame),
                       let device = self.deviceInput?.device,
                       sample.matches(iso: device.iso, seconds: CMTimeGetSeconds(device.exposureDuration))
                 else { return }
@@ -234,10 +239,12 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             pendingBias = target
             biasCommand &+= 1
             let command = biasCommand
-            device.setExposureTargetBias(target) { [weak self] _ in
+            device.setExposureTargetBias(target) { [weak self] firstFrame in
                 guard let self else { return }
                 self.sessionQueue.async {
                     guard self.biasCommand == command else { return }
+                    let time = firstFrame.seconds
+                    self.firstBiasedFrame = time.isFinite ? time : nil
                     self.pendingBias = nil
                 }
             }
@@ -641,10 +648,9 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         // 物理设备会保留上次点按的位置。重新接入时联动复位位置、模式和区域监听。
         setFocusExposure(device, point: CGPoint(x: 0.5, y: 0.5), focus: .continuousAutoFocus,
                          exposure: .continuousAutoExposure, monitorSubjectAreaChange: false)
+        resetExposureTiming()
         applyExposureMode(device)
         applyWhiteBalance(to: device, switchingLens: true)
-        biasCommand &+= 1
-        pendingBias = nil
         meteringMode = manualExposureActive ? .manual : .continuous
         onExposureLock?(false)
         // 上一颗镜头的曝光余量和“不可恢复光源”判断不适用于新视角。
@@ -981,12 +987,39 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             let t = min(max(manualShutter ?? (current.isFinite && current > 0 ? current : 1.0 / 60), range.lowerBound),
                         manualShutter == nil ? min(range.upperBound, Self.slowestAutoShutter(device)) : range.upperBound)
             applyFrameLimits(device, exposure: t)
-            device.setExposureModeCustom(duration: Self.exposureDuration(t, device),
-                                         iso: iso, completionHandler: nil)
+            configureManualExposure(device, duration: Self.exposureDuration(t, device), iso: iso)
         } else {
+            manualCommand &+= 1
+            manualPending = false
+            firstManualFrame = nil
             applyFrameLimits(device, exposure: 0)
             if device.exposureMode == .custom, device.isExposureModeSupported(.continuousAutoExposure) {
                 device.exposureMode = .continuousAutoExposure
+            }
+        }
+    }
+
+    private func resetExposureTiming() {
+        biasCommand &+= 1
+        pendingBias = nil
+        firstBiasedFrame = nil
+        manualCommand &+= 1
+        manualPending = false
+        firstManualFrame = nil
+    }
+
+    /// 封装手动和半自动曝光命令。调用时持有设备配置锁。
+    private func configureManualExposure(_ device: AVCaptureDevice, duration: CMTime, iso: Float) {
+        manualCommand &+= 1
+        manualPending = true
+        let command = manualCommand
+        device.setExposureModeCustom(duration: duration, iso: iso) { [weak self] firstFrame in
+            guard let self else { return }
+            self.sessionQueue.async {
+                guard self.manualCommand == command else { return }
+                let time = firstFrame.seconds
+                self.firstManualFrame = time.isFinite ? time : nil
+                self.manualPending = false
             }
         }
     }
@@ -1066,7 +1099,8 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         guard offset.isFinite else { return }
         onMeterOffset?(offset)
         // 全手动：不调
-        guard (manualISO == nil) != (manualShutter == nil), !device.isAdjustingExposure else { return }
+        guard (manualISO == nil) != (manualShutter == nil), !manualPending,
+              !device.isAdjustingExposure, inFlight.isEmpty else { return }
         let err = offset - currentBias
         guard abs(err) > 0.15 else { return }
         let factor = Double(exp2f(-err * 0.7))   // 每次修正七成，避免来回振荡
@@ -1081,7 +1115,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             // 快门优先：调 ISO
             let iso = min(max(Float(Double(device.iso) * factor), f.minISO), f.maxISO)
             guard abs(iso - device.iso) > device.iso * 0.03 else { return }
-            device.setExposureModeCustom(duration: AVCaptureDevice.currentExposureDuration, iso: iso, completionHandler: nil)
+            configureManualExposure(device, duration: AVCaptureDevice.currentExposureDuration, iso: iso)
         } else {
             // ISO 优先：调快门（自动快门最慢 1/15 秒、长焦 1/30 秒，和自动曝光一样，手持不容易糊）
             let range = shutterRange(device)
@@ -1089,8 +1123,8 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             guard cur.isFinite, cur > 0 else { return }
             let t = min(max(cur * factor, range.lowerBound), min(range.upperBound, Self.slowestAutoShutter(device)))
             guard abs(t - cur) > cur * 0.03 else { return }
-            device.setExposureModeCustom(duration: Self.exposureDuration(t, device),
-                                         iso: AVCaptureDevice.currentISO, completionHandler: nil)
+            configureManualExposure(device, duration: Self.exposureDuration(t, device),
+                                    iso: AVCaptureDevice.currentISO)
         }
     }
 
@@ -1402,9 +1436,10 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             context.settings.protectBrightAreas = meter.protect
             context.settings.captureOffset = meter.reserve
             context.biasEV = meter.userEV
-            if pendingBias == nil, context.chartCalibration || meter.learnsCalibration {
-                context.calibrationSample = preview.calibrationSample(
-                    for: meter, crop: context.crop, aspect: context.settings.aspect)
+            if pendingBias == nil, !manualPending, context.chartCalibration || meter.learnsCalibration,
+               let sample = preview.calibrationSample(for: meter, crop: context.crop, aspect: context.settings.aspect),
+               sample.exposure.follows(firstBiasedFrame), sample.exposure.follows(firstManualFrame) {
+                context.calibrationSample = sample
             }
             // Bayer 模式：只拍单帧 Bayer RAW，不请求处理后的照片，因此不会触发 Deep Fusion / Smart HDR 等多帧合成。
             // ProRAW 模式：先用 .speed（系统处理最少）；若这台手机因此只给 1200 万，之后改用最高画质优先级（会多帧合成）。
@@ -1413,8 +1448,10 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             if maxDims.width > 0 && maxDims.height > 0 {
                 settings.maxPhotoDimensions = maxDims
             }
-            let triedLowProcessing = proRAW48Active && !proRAWNeedsQuality
-            if proRAW48Active && proRAWNeedsQuality {
+            // .speed 要求照片输出遵循设备设定的手动/锁定曝光。
+            let exposureMustBeHonored = meter.mode == .manual || meter.mode == .locked
+            let triedLowProcessing = proRAW48Active && !proRAWNeedsQuality && !exposureMustBeHonored
+            if proRAW48Active && proRAWNeedsQuality && !exposureMustBeHonored {
                 settings.photoQualityPrioritization = photoOutput.maxPhotoQualityPrioritization
             } else {
                 settings.photoQualityPrioritization = .speed
@@ -1441,11 +1478,15 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
                     self.onRAW?(result)
                 }
             )
-            if triedLowProcessing {
+            if triedLowProcessing || (proRAW48Active && exposureMustBeHonored) {
                 delegate.onRAWDimensions = { [weak self] dims in
                     guard let self else { return }
                     let pixels = Int(dims.width) * Int(dims.height)
                     guard pixels > 0, pixels < 40_000_000 else { return }
+                    if exposureMustBeHonored {
+                        self.onNotice?("手动或锁定曝光已保留。本次 ProRAW 未达到 4800 万像素。")
+                        return
+                    }
                     self.sessionQueue.async {
                         self.proRAWNeedsQuality = true
                         UserDefaults.standard.set(true, forKey: "proRAW48NeedsQuality")
@@ -1530,7 +1571,16 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
            t > 0, iso > 0 {
             frameISO = iso
             frameTime = t
-            meteringSample = MeteringSample(iso: iso, seconds: Double(t))
+            // 曝光完成回调使用物理设备时钟，视频 PTS 使用会话时钟。
+            let deviceTime: Double?
+            if let clock = connection.inputPorts.first?.clock,
+               let sessionClock = session.synchronizationClock {
+                let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+                deviceTime = sessionClock.convertTime(pts, to: clock).seconds
+            } else {
+                deviceTime = nil
+            }
+            meteringSample = MeteringSample(iso: iso, seconds: Double(t), deviceTime: deviceTime)
         } else if let device {
             frameISO = device.iso
             frameTime = Float(CMTimeGetSeconds(device.exposureDuration))

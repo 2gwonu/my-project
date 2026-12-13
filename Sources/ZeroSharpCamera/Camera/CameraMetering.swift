@@ -30,6 +30,13 @@ struct CameraMetering: Equatable, Sendable {
 struct MeteringSample: Sendable {
     let iso: Float
     let seconds: Double
+    var deviceTime: Double? = nil
+
+    func follows(_ minimum: Double?) -> Bool {
+        guard let minimum else { return true }
+        guard let deviceTime, deviceTime.isFinite else { return false }
+        return deviceTime >= minimum
+    }
 
     func matches(iso currentISO: Float, seconds currentSeconds: Double) -> Bool {
         guard iso.isFinite, iso > 0, seconds.isFinite, seconds > 0,
