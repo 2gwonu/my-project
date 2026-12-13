@@ -101,6 +101,8 @@ final class ImagingTests: XCTestCase {
             if i > 0 { XCTAssertGreaterThan(phoneGrey[i], phoneGrey[i - 1]) }
         }
         XCTAssertGreaterThan(phoneGrey[2], source[2])
+        XCTAssertLessThan(phoneGrey[lut.size / 4], source[lut.size / 4])
+        XCTAssertGreaterThan(phoneGrey[3 * lut.size / 4], source[3 * lut.size / 4])
         XCTAssertEqual(phoneGrey[lut.size / 2], source[lut.size / 2], accuracy: 0.00001)
         XCTAssertLessThan(phoneGrey[lut.size - 2], source[lut.size - 2])
         XCTAssertEqual(phoneGrey.last, 1)

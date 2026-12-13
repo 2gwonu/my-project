@@ -20,7 +20,9 @@ enum GPU {
         let r = image.extent
         guard !r.isInfinite, !r.isEmpty else { return image }
         let w = Int(ceil(r.width)), h = Int(ceil(r.height))
-        let bounds = CGRect(x: r.minX, y: r.minY, width: CGFloat(w), height: CGFloat(h))
+        // CVPixelBuffer 的写入区域以缓冲区原点为准。先平移源图，避免非零原点时裁掉边缘。
+        let bounds = CGRect(x: 0, y: 0, width: CGFloat(w), height: CGFloat(h))
+        let aligned = image.transformed(by: CGAffineTransform(translationX: -r.minX, y: -r.minY))
         let shift = CGAffineTransform(translationX: r.minX, y: r.minY)
         if device != nil {
             var buffer: CVPixelBuffer?
@@ -31,7 +33,7 @@ enum GPU {
             let status = CVPixelBufferCreate(nil, w, h, kCVPixelFormatType_64RGBAHalf,
                                              attrs as CFDictionary, &buffer)
             if status == kCVReturnSuccess, let buffer {
-                context.render(image, to: buffer, bounds: bounds, colorSpace: ColorSpaces.linearP3)
+                context.render(aligned, to: buffer, bounds: bounds, colorSpace: ColorSpaces.linearP3)
                 return CIImage(cvPixelBuffer: buffer, options: [.colorSpace: ColorSpaces.linearP3])
                     .transformed(by: shift)
             }
@@ -41,7 +43,7 @@ enum GPU {
         var data = Data(count: rowBytes * h)
         data.withUnsafeMutableBytes { bytes in
             guard let base = bytes.baseAddress else { return }
-            context.render(image, toBitmap: base, rowBytes: rowBytes, bounds: bounds,
+            context.render(aligned, toBitmap: base, rowBytes: rowBytes, bounds: bounds,
                            format: .RGBAh, colorSpace: ColorSpaces.linearP3)
         }
         return CIImage(bitmapData: data, bytesPerRow: rowBytes, size: CGSize(width: w, height: h),

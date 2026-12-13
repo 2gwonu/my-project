@@ -37,15 +37,24 @@ final class BakedLUT {
 /// - 强度混合在 sRGB 编码空间进行（与 LUT 本身的空间一致），对三线性插值来说是精确的；
 /// - 保护权重都是输入颜色的平滑函数，所以烘焙后的 LUT 依然平滑，不会出现色块。
 enum LUTBaker {
-    /// 保留 6s / 7 实测中间调。只在暗部及高光恢复部分输入层次，
-    /// 由三个通道共用一条权重曲线，避免分别截断引发色偏。
+    /// 内置 6s / 7 风格。以实测 LUT 为底，恢复单帧直出的深阴影和明亮的浅色调。
+    /// 只在烘焙时调整，三个通道共用权重，避免单独截断引起色偏。
     static func earlyPhone(input: SIMD3<Float>, fitted: SIMD3<Float>) -> SIMD3<Float> {
-        let luma = ColorMath.dot3(input, ColorMath.luma709)
-        let toe = 1 - ColorMath.smoothstep(0.04, 0.22, luma)
-        let shoulder = ColorMath.smoothstep(0.75, 0.97, luma)
-        let nearBlack = 0.20 * toe
-        let nearWhite = 0.55 * shoulder
-        return ColorMath.mix3(fitted, input, nearBlack + nearWhite)
+        let y = ColorMath.dot3(input, ColorMath.luma709)
+        let toe = 1 - ColorMath.smoothstep(0.04, 0.17, y)
+        let shoulder = ColorMath.smoothstep(0.80, 0.98, y)
+        let base = ColorMath.mix3(fitted, input, 0.12 * toe + 0.32 * shoulder)
+
+        // 避开黑白端点与中灰，让背光处沉下去，日照处更快走向白色。
+        let shadow = ColorMath.smoothstep(0.075, 0.22, y) * (1 - ColorMath.smoothstep(0.22, 0.46, y))
+        let sunlight = ColorMath.smoothstep(0.5, 0.76, y) * (1 - ColorMath.smoothstep(0.76, 0.98, y))
+        let darkened = base * (1 - 0.075 * shadow)
+        let toned = ColorMath.mix3(darkened, SIMD3<Float>(repeating: 1), 0.060 * sunlight)
+
+        // 暖光下保留一点红黄倾向；蓝天和接近白点的区域不额外染黄。
+        let warm = ColorMath.smoothstep(0.015, 0.19, input.x - input.z)
+            * ColorMath.smoothstep(0.12, 0.45, y) * (1 - ColorMath.smoothstep(0.72, 0.92, y))
+        return SIMD3(toned.x + (1 - toned.x) * (0.032 * warm), toned.y, toned.z * (1 - 0.025 * warm))
     }
 
     static func bake(_ lut: CubeLUT, key: String, strength: Float,
