@@ -64,7 +64,9 @@ final class ImagingTests: XCTestCase {
         let folder = URL(fileURLWithPath: directory, isDirectory: true)
         let imaging = Imaging()
         var report = "# 模拟器成像测试\n\n合成 RGGB DNG，使用 App 的 CIRAWFilter 和 Metal/Core Image 渲染。\n"
-        for name in ["steps", "color"] {
+        let scenes = ["steps", "color", "mixed-light", "backlit", "night", "high-key"]
+        var measurements: [String: [Float]] = [:]
+        for name in scenes {
             let data = try Data(contentsOf: folder.appendingPathComponent(name + ".dng"))
             let frame = try imaging.developed(data, settings: RenderSettings(), seed: 0)
             let identity = try imaging.encode(frame, metadata: [:], settings: RenderSettings())
@@ -77,15 +79,20 @@ final class ImagingTests: XCTestCase {
             let jpeg = try imaging.encode(early, metadata: [:], settings: styled)
             try jpeg.write(to: folder.appendingPathComponent(name + "-early-iphone.jpg"))
             report += "\n- \(name)：原片及 Early iPhone 的 JPEG，\(Int(frame.extent.width)) × \(Int(frame.extent.height))。"
+            let values = (0..<6).map { step in
+                sample(frame, x: frame.extent.width * (CGFloat(step) + 0.5) / 6, context: imaging.context)
+            }
+            XCTAssertTrue(values.allSatisfy { $0.isFinite && $0 >= 0 && $0 <= 1 })
+            measurements[name] = values
             if name == "steps" {
-                let values = (0..<6).map { step in
-                    sample(frame, x: frame.extent.width * (CGFloat(step) + 0.5) / 6, context: imaging.context)
-                }
                 report += "\n- 灰阶线性红通道：\(values)"
                 for i in 1..<values.count { XCTAssertGreaterThan(values[i], values[i - 1]) }
             }
         }
         try report.write(to: folder.appendingPathComponent("report.md"), atomically: true, encoding: .utf8)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        try encoder.encode(measurements).write(to: folder.appendingPathComponent("measurements.json"))
     }
 
     private func sample(_ image: CIImage, x: CGFloat, context: CIContext) -> Float {

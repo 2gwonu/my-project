@@ -3,11 +3,24 @@ import ImageIO
 import Photos
 import UIKit
 
+struct CaptureFraming: Codable {
+    let zoom: CGFloat
+    let shape: FrameShape
+}
+
 struct SavedCapture: Identifiable {
     let directory: URL
     let image: URL
     let raw: URL?
     var id: String { directory.lastPathComponent }
+
+    var framing: CaptureFraming {
+        guard let data = try? Data(contentsOf: directory.appendingPathComponent("framing.json")),
+              let framing = try? JSONDecoder().decode(CaptureFraming.self, from: data) else {
+            return CaptureFraming(zoom: 1, shape: .native)
+        }
+        return framing
+    }
 
     var note: String {
         (try? String(contentsOf: directory.appendingPathComponent("capture.txt"), encoding: .utf8)) ?? ""
@@ -49,6 +62,8 @@ enum CaptureVault {
             exposure.map { String(format: "%.5f s", $0) }
         ].compactMap { $0 }.joined(separator: "\n")
         try note.write(to: staging.appendingPathComponent("capture.txt"), atomically: true, encoding: .utf8)
+        let framing = try JSONEncoder().encode(CaptureFraming(zoom: settings.zoom, shape: settings.shape))
+        try framing.write(to: staging.appendingPathComponent("framing.json"))
         try manager.moveItem(at: staging, to: destination)
         return SavedCapture(directory: destination, image: destination.appendingPathComponent(imageName),
                             raw: dng == nil ? nil : destination.appendingPathComponent("original.dng"))

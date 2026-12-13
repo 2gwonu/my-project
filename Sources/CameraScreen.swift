@@ -29,6 +29,7 @@ final class CameraModel: ObservableObject {
     @Published var histogram: [Float] = []
     @Published var marker: CGPoint?
     @Published var photos: [SavedCapture] = []
+    @Published var legacyPhotos: [LegacyPhoto] = []
     @Published var entries: [LUTEntry] = []
     @Published var selected = "original"
     @Published var roll = 0.0
@@ -61,6 +62,7 @@ final class CameraModel: ObservableObject {
         }
         reloadLUTs()
         refreshPhotos()
+        legacyPhotos = LegacyPhoto.load()
         if let old = defaults.string(forKey: "selectedStyleID"),
            let entry = entries.first(where: { $0.id == old || Self.legacyID($0) == old }) {
             selectStyle(entry)
@@ -257,9 +259,21 @@ final class CameraModel: ObservableObject {
         photos = CaptureVault.list()
     }
 
-    func develop(_ url: URL, ev: Float) {
+    func develop(_ photo: LegacyPhoto, ev: Float) {
         var recipe = settings
-        recipe.zoom = 1
+        recipe.zoom = CGFloat(max(1, photo.record?.crop ?? (photo.record?.lens == "wide2x" ? 2 : 1)))
+        recipe.shape = FrameShape(rawValue: photo.record?.aspect ?? "") ?? .native
+        recipe.developmentEV = ev
+        Task {
+            do { camera.redevelop(try await photo.dng(), settings: recipe) }
+            catch { status = error.localizedDescription }
+        }
+    }
+
+    func develop(_ url: URL, ev: Float, crop: CGFloat = 1, shape: FrameShape? = nil) {
+        var recipe = settings
+        recipe.zoom = crop
+        if let shape { recipe.shape = shape }
         recipe.developmentEV = ev
         let camera = camera
         Task {
@@ -631,6 +645,17 @@ struct CameraScreen: View {
                 Slider(value: $developmentEV, in: -3...3, step: 0.1)
                 Button("从文件打开 DNG") { sheet = nil; importingRAW = true }
             }
+            if !model.legacyPhotos.isEmpty {
+                Section("旧版本拍摄记录") {
+                    ForEach(model.legacyPhotos) { photo in
+                        NavigationLink {
+                            LegacyPhotoView(photo: photo) { model.develop(photo, ev: developmentEV) }
+                        } label: {
+                            Text(photo.title.isEmpty ? "旧版照片" : photo.title)
+                        }
+                    }
+                }
+            }
             Section("本机拍摄") {
                 if model.photos.isEmpty { Text("暂无照片").foregroundStyle(.secondary) }
                 ForEach(model.photos) { capture in
@@ -642,7 +667,9 @@ struct CameraScreen: View {
                             Text(capture.note).font(.caption).padding()
                             ShareLink(item: capture.image) { Label("分享照片", systemImage: "square.and.arrow.up") }
                             if let raw = capture.raw {
-                                Button("以当前风格重新冲洗") { model.develop(raw, ev: developmentEV) }.padding()
+                                Button("以当前风格重新冲洗") {
+                                    model.develop(raw, ev: developmentEV, crop: capture.framing.zoom, shape: capture.framing.shape)
+                                }.padding()
                                 ShareLink(item: raw) { Label("分享 DNG", systemImage: "square.and.arrow.up") }
                             }
                         }

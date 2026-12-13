@@ -26,6 +26,7 @@ targets:
         UIStatusBarHidden: true
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         NSCameraUsageDescription: 使用后置或前置相机拍摄 RAW 照片。
+        NSPhotoLibraryUsageDescription: 读取旧版拍摄记录对应的系统相册照片与 DNG。
         NSPhotoLibraryAddUsageDescription: 将冲洗后的照片和 DNG 原片写入系统相册。
     settings:
       base:

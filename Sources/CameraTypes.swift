@@ -51,7 +51,7 @@ enum WhiteBalance: Equatable {
     case automatic, locked, manual(Float, Float)
 }
 
-enum FrameShape: String, CaseIterable, Identifiable {
+enum FrameShape: String, CaseIterable, Identifiable, Codable {
     case native = "4:3", square = "1:1", wide = "16:9", classic = "3:2"
     var id: String { rawValue }
     var ratio: CGFloat {

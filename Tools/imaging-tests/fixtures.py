@@ -109,3 +109,10 @@ if __name__ == "__main__":
         args.directory.mkdir(parents=True, exist_ok=True)
         fixture(args.directory / "steps.dng", [(x, x, x) for x in (0.02, 0.09, 0.18, 0.38, 0.68, 0.92)])
         fixture(args.directory / "color.dng", [(0.6, 0.15, 0.08), (0.11, 0.42, 0.13), (0.12, 0.24, 0.62)])
+        fixture(args.directory / "mixed-light.dng", [(0.30, 0.2, 0.07), (0.60, 0.4, 0.14),
+                  (0.18, 0.18, 0.18), (0.11, 0.2, 0.37), (0.22, 0.4, 0.74), (0.82, 0.82, 0.82)])
+        fixture(args.directory / "backlit.dng", [(0.97, 0.94, 0.88), (0.82, 0.82, 0.82),
+                  (0.02, 0.018, 0.015), (0.12, 0.08, 0.06), (0.74, 0.74, 0.74), (0.96, 0.96, 0.96)])
+        fixture(args.directory / "night.dng", [(0.006, 0.006, 0.009), (0.022, 0.015, 0.011),
+                  (0.045, 0.038, 0.03), (0.97, 0.62, 0.16), (0.016, 0.018, 0.024), (0.08, 0.07, 0.06)])
+        fixture(args.directory / "high-key.dng", [(x, x, x) for x in (0.58, 0.66, 0.74, 0.82, 0.9, 0.98)])

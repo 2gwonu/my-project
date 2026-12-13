@@ -33,6 +33,9 @@ jobs:
           set -o pipefail
           UDID=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; print(next(x["udid"] for k in sorted(d,reverse=True) if "iOS" in k for x in d[k] if x["name"].startswith("iPhone")))')
           TEST_RUNNER_ZS_FIXTURE_DIR="$RUNNER_TEMP/imaging" xcodebuild test -scheme ZeroSharpCamera             -destination "platform=iOS Simulator,id=$UDID" -parallel-testing-enabled NO             -resultBundlePath "$RUNNER_TEMP/imaging/tests.xcresult" CODE_SIGNING_ALLOWED=NO             2>&1 | tee "$RUNNER_TEMP/imaging/simulator.log"
+      - name: Assemble imaging comparison
+        if: always()
+        run: python3 Tools/imaging-tests/gallery.py "$RUNNER_TEMP/imaging"
       - name: Build unsigned iOS application
         run: |
           set -o pipefail
