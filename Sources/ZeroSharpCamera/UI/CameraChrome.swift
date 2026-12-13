@@ -266,51 +266,28 @@ struct PressStyle: ButtonStyle {
 
 // MARK: - 对焦 / 测光框
 
-/// 点按后的对焦框：缩放出现；点测光期间一直留在那里（半透明，带一个小太阳），回到整体测光后淡出
+/// 短暂标示自动对焦的位置。
 struct FocusIndicator: View {
     let token: Int
-    let locked: Bool
     @State private var visible = true
     @State private var scale: CGFloat = 1.4
-    @State private var dim = false
 
     var body: some View {
-        ZStack(alignment: .topTrailing) {
-            RoundedRectangle(cornerRadius: 4)
-                .stroke(Color.yellow, lineWidth: 1.5)
-                .frame(width: 72, height: 72)
-            Image(systemName: "sun.max.fill")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(Color.yellow)
-                .offset(x: 16, y: -2)
-                .opacity(locked ? 1 : 0)
-        }
-        .scaleEffect(scale)
-        .opacity(visible ? (dim ? 0.55 : 1) : 0)
-        .shadow(color: .black.opacity(0.4), radius: 1)
-        .onAppear { animate() }
-        .onChange(of: token) { _, _ in animate() }
-        .onChange(of: locked) { _, now in
-            if now {
-                // 点测光是在点按之后才生效的：生效后留在原地（半透明）
-                withAnimation(.easeInOut(duration: 0.4).delay(1.0)) {
-                    visible = true
-                    dim = true
-                }
-            } else {
-                withAnimation(.easeIn(duration: 0.3)) { visible = false }
-            }
-        }
+        RoundedRectangle(cornerRadius: 4)
+            .stroke(Color.white, lineWidth: 1.25)
+            .frame(width: 64, height: 64)
+            .scaleEffect(scale)
+            .opacity(visible ? 1 : 0)
+            .shadow(color: .black.opacity(0.5), radius: 1)
+            .onAppear { animate() }
+            .onChange(of: token) { _, _ in animate() }
     }
 
     private func animate() {
         visible = true
-        dim = false
         scale = 1.4
         UIImpactFeedbackGenerator(style: .light).impactOccurred(intensity: 0.6)
         withAnimation(.spring(response: 0.25, dampingFraction: 0.7)) { scale = 1 }
-        withAnimation(.easeInOut(duration: 0.4).delay(1.2)) {
-            if locked { dim = true } else { visible = false }
-        }
+        withAnimation(.easeInOut(duration: 0.35).delay(1.2)) { visible = false }
     }
 }

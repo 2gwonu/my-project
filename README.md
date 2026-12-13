@@ -1,5 +1,7 @@
 # 零锐化相机（ZeroSharpCamera）
 
+> 重写分支的曝光、取景和兼容性变更见 [迁移清单](docs/rewrite-migration.md)。下文同时保留原项目说明供对照。
+
 一个只给自己用的 iPhone 拍照 App：单帧 Bayer RAW、几乎零处理、不锐化、不做 HDR、有自然颗粒，
 内置 16 款胶片模拟风格（G'MIC / RawTherapee 胶片模拟合集，64³ 精度），也可以导入自己的 .cube LUT。
 

@@ -130,25 +130,24 @@ struct ExposurePanel: View {
                 }
                 .disabled(model.exposureBias == 0)
             }
-            Text(model.manualISO != nil && model.manualShutter != nil
-                 ? "全手动曝光：亮度只由 ISO 和快门决定，曝光补偿不起作用。"
-                 : model.manualExposureActive
-                 ? "快门优先 / ISO 优先：补偿改变自动跟随的那一项，拍到的 RAW 就是这个亮度。"
-                 : model.spotMetering
-                 ? "按点按的位置测光：那一点亮度正常。移动手机、画面明显变化后自动回到整体测光。"
-                 : model.highlightBias < -0.05
-                 ? (model.highlightGuardActive
-                    ? String(format: "亮处保护：拍摄时少曝光 %.1f 档（其中胶片宽容度预留 %.1f 档）。", -model.highlightBias,
-                             min(model.filmHeadroom, -model.highlightBias))
-                    : String(format: "胶片余量：负片风格拍摄时少曝光 %.1f 档，给高光多留层次，成片亮度会补回来（和亮处保护无关）。",
-                             -model.highlightBias))
-                 : "也可以直接在画面上下滑动调整。点按画面 = 对焦（测光不变）；长按 = 对焦并以那一点测光。")
+            Text(exposureHint)
                 .font(.system(size: 11))
                 .foregroundStyle(model.highlightGuardActive && !model.spotMetering ? Color.orange : Color.white.opacity(0.6))
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .panelBackground()
+    }
+
+    private var exposureHint: String {
+        if model.exposureLocked { return "曝光已锁定" }
+        if model.manualISO != nil && model.manualShutter != nil { return "全手动 · ISO 和快门决定曝光" }
+        if model.manualExposureActive { return "曝光补偿作用于自动跟随项" }
+        if model.spotMetering { return "点测光 · 轻点画面可另行对焦" }
+        if model.highlightBias < -0.05 {
+            return String(format: model.highlightGuardActive ? "高光余量 %.1f EV" : "胶片余量 %.1f EV", -model.highlightBias)
+        }
+        return "上下滑动取景画面可调整曝光。"
     }
 }
 
