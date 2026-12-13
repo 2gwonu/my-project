@@ -17,10 +17,14 @@ final class CameraSession: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     private var meter = MeterMode.continuous
     private var correction = HighlightMeter()
     private var ev: Float = 0
+    private var pendingMeter: (MeterMode, Float)?
+    private var whiteBalanceDirty = false
+    private var lockedNeutral: AVCaptureDevice.WhiteBalanceTemperatureAndTintValues?
     private var effectiveBias: Float?
     private var captures: [Int64: PhotoRequest] = [:]
     private var developing = 0
     private var proRAW = false
+    private var standardFormats: [String: AVCaptureDevice.Format] = [:]
     private var meteringApplyTime: CMTime = .invalid
     private var epochStart: CMTime = .invalid
     private var lastSample = -Double.infinity
@@ -146,6 +150,11 @@ final class CameraSession: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         correction = HighlightMeter()
         effectiveBias = nil
         report("正在准备 " + target.title + " 镜头")
+        withDevice { device in
+            if let cached = self.standardFormats[device.uniqueID], !self.proRAW || target != .wide {
+                device.activeFormat = cached
+            }
+        }
         configureOutput()
         session.commitConfiguration()
         if let connection = video.connection(with: .video) {
@@ -165,11 +174,18 @@ final class CameraSession: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         withDevice { device in
             device.automaticallyAdjustsVideoHDREnabled = false
             if device.isVideoHDREnabled { device.isVideoHDREnabled = false }
+            if device.activeFormat.supportedColorSpaces.contains(.sRGB) { device.activeColorSpace = .sRGB }
+            if target == .ultra, device.isGeometricDistortionCorrectionSupported {
+                device.isGeometricDistortionCorrectionEnabled = true
+            }
             if device.activeFormat.isGlobalToneMappingSupported { device.isGlobalToneMappingEnabled = true }
             if device.isFocusPointOfInterestSupported { device.focusPointOfInterest = CGPoint(x: 0.5, y: 0.5) }
             if device.isFocusModeSupported(.continuousAutoFocus) { device.focusMode = .continuousAutoFocus }
             self.applyWhiteBalance(device)
             self.applyMeter(device)
+        }
+        if rawType() != nil && !photo.isAppleProRAWEnabled {
+            standardFormats[device.uniqueID] = device.activeFormat
         }
         setEpoch()
     }
@@ -211,6 +227,18 @@ final class CameraSession: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             }
             self.proRAW = enabled
             self.session.beginConfiguration()
+            if self.input != nil {
+                self.withDevice { device in
+                    if enabled {
+                        if !device.activeFormat.supportedMaxPhotoDimensions.contains(where: { Self.area($0) >= 40_000_000 }),
+                           let candidate = self.fullResolutionFormat(on: device) {
+                            device.activeFormat = candidate
+                        }
+                    } else if let standard = self.standardFormats[device.uniqueID] {
+                        device.activeFormat = standard
+                    }
+                }
+            }
             self.configureOutput()
             self.session.commitConfiguration()
             self.setEpoch()
@@ -218,6 +246,9 @@ final class CameraSession: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             if !supported {
                 self.proRAW = false
                 self.session.beginConfiguration()
+                self.withDevice { device in
+                    if let standard = self.standardFormats[device.uniqueID] { device.activeFormat = standard }
+                }
                 self.configureOutput()
                 self.session.commitConfiguration()
             }
@@ -226,22 +257,45 @@ final class CameraSession: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         }
     }
 
+    private func fullResolutionFormat(on device: AVCaptureDevice) -> AVCaptureDevice.Format? {
+        let candidates = device.formats.filter { format in
+            format.supportedMaxPhotoDimensions.contains { Self.area($0) >= 40_000_000 } &&
+            format.supportedColorSpaces.contains(.sRGB)
+        }
+        return candidates.min { lhs, rhs in
+            func score(_ format: AVCaptureDevice.Format) -> Double {
+                let size = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+                let width = Double(size.width), height = max(1, Double(size.height))
+                return abs(width / height - 4.0 / 3) * 10 + abs(width - 1920) / 1920
+            }
+            return score(lhs) < score(rhs)
+        }
+    }
+
     func update(_ settings: RenderSettings) {
         queue.async {
             let changedWB = self.settings.whiteBalance != settings.whiteBalance
             self.settings = settings
-            if changedWB { self.withDevice(self.applyWhiteBalance) }
+            if changedWB {
+                self.lockedNeutral = nil
+                if self.captures.isEmpty { self.withDevice(self.applyWhiteBalance) }
+                else { self.whiteBalanceDirty = true }
+            }
         }
     }
 
     func exposure(_ mode: MeterMode, ev: Float) {
         queue.async {
-            guard self.captures.isEmpty else { return }
-            if mode != self.meter { self.correction = HighlightMeter() }
-            self.meter = mode
-            self.ev = ev
-            self.withDevice(self.applyMeter)
+            if self.captures.isEmpty { self.setMeter(mode, ev: ev) }
+            else { self.pendingMeter = (mode, ev) }
         }
+    }
+
+    private func setMeter(_ mode: MeterMode, ev: Float) {
+        if mode != meter { correction = HighlightMeter() }
+        meter = mode
+        self.ev = ev
+        withDevice(applyMeter)
     }
 
     func focus(at normalized: CGPoint) {
@@ -280,16 +334,29 @@ final class CameraSession: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         case .automatic:
             if device.isWhiteBalanceModeSupported(.continuousAutoWhiteBalance) { device.whiteBalanceMode = .continuousAutoWhiteBalance }
         case .locked:
-            if device.isWhiteBalanceModeSupported(.locked) { device.whiteBalanceMode = .locked }
-        case let .manual(temperature, tint):
-            guard device.isLockingWhiteBalanceWithCustomDeviceGainsSupported else { return }
-            var gains = device.deviceWhiteBalanceGains(for: .init(temperature: temperature, tint: tint))
-            for channel in [\AVCaptureDevice.WhiteBalanceGains.redGain, \.greenGain, \.blueGain] {
-                let proposed = gains[keyPath: channel]
-                gains[keyPath: channel] = proposed.isFinite ? min(device.maxWhiteBalanceGain, max(1, proposed)) : 1
+            if let lockedNeutral { applyNeutral(lockedNeutral, to: device) }
+            else if device.isWhiteBalanceModeSupported(.locked) {
+                let gains = device.deviceWhiteBalanceGains
+                lockedNeutral = device.temperatureAndTintValues(for: gains)
+                device.whiteBalanceMode = .locked
             }
-            device.setWhiteBalanceModeLocked(with: gains, completionHandler: nil)
+        case let .manual(temperature, tint):
+            applyNeutral(.init(temperature: temperature, tint: tint), to: device)
         }
+    }
+
+    private func applyNeutral(_ neutral: AVCaptureDevice.WhiteBalanceTemperatureAndTintValues,
+                              to device: AVCaptureDevice) {
+        guard device.isLockingWhiteBalanceWithCustomDeviceGainsSupported,
+              neutral.temperature.isFinite, neutral.tint.isFinite else { return }
+        let source = device.deviceWhiteBalanceGains(for: neutral)
+        func clamp(_ value: Float) -> Float {
+            value.isFinite ? min(device.maxWhiteBalanceGain, max(1, value)) : 1
+        }
+        let gains = AVCaptureDevice.WhiteBalanceGains(redGain: clamp(source.redGain),
+                                                     greenGain: clamp(source.greenGain),
+                                                     blueGain: clamp(source.blueGain))
+        device.setWhiteBalanceModeLocked(with: gains, completionHandler: nil)
     }
 
     private func applyMeter(_ device: AVCaptureDevice) {
@@ -344,7 +411,7 @@ final class CameraSession: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         let cropped = imaging.crop(source, settings: settings)
         if seconds - lastSample >= 0.22 {
             lastSample = seconds
-            let stats = imaging.sample(cropped)
+            let stats = imaging.sample(cropped, protectionEV: correction.reserve)
             let readable = String(format: "ISO %.0f  ·  %@  ·  ƒ/%.1f",
                                   device.iso, Self.shutterLabel(device.exposureDuration.seconds), device.lensAperture)
             DispatchQueue.main.async { [weak self] in self?.onStats?(stats.bins, readable) }
@@ -413,6 +480,14 @@ final class CameraSession: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             let delegate = PhotoRequest { result in
                 self.queue.async {
                     self.captures.removeValue(forKey: id)
+                    if let pending = self.pendingMeter {
+                        self.pendingMeter = nil
+                        self.setMeter(pending.0, ev: pending.1)
+                    }
+                    if self.whiteBalanceDirty {
+                        self.whiteBalanceDirty = false
+                        self.withDevice(self.applyWhiteBalance)
+                    }
                     switch result {
                     case let .failure(error): self.deliver(.failure(error))
                     case let .success(photo):

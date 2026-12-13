@@ -1,4 +1,4 @@
-import AVFoundation
+import AVKit
 import CoreImage
 import MetalKit
 import SwiftUI

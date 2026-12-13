@@ -141,7 +141,7 @@ final class Imaging {
             .applyingFilter("CIAdditionCompositing", parameters: [kCIInputBackgroundImageKey: image])
     }
 
-    func sample(_ image: CIImage) -> (bright: Float, clipping: Float, bins: [Float]) {
+    func sample(_ image: CIImage, protectionEV: Float) -> (bright: Float, clipping: Float, bins: [Float]) {
         let size = 48
         let thumbnail = image.transformed(by: CGAffineTransform(
             scaleX: CGFloat(size) / image.extent.width, y: CGFloat(size) / image.extent.height))
@@ -152,14 +152,24 @@ final class Imaging {
                            bounds: CGRect(x: 0, y: 0, width: size, height: size),
                            format: .RGBA8, colorSpace: Self.display)
         }
+        // Use thresholds in the estimated exposure before our own protection bias.
+        // Preserve stability when feedback has already reduced the device exposure.
+        func threshold(_ code: Double) -> Int {
+            let value = code / 255
+            let linear = pow((value + 0.055) / 1.055, 2.4) * exp2(-Double(protectionEV))
+            return Int((255 * (1.055 * pow(linear, 1 / 2.4) - 0.055)).rounded())
+        }
+        let brightCode = threshold(224)
+        let clippingLuma = threshold(212)
+        let clippingChannel = threshold(250)
         var bright: Float = 0
         var clipping: Float = 0
         var bins = [Float](repeating: 0, count: 32)
         for i in stride(from: 0, to: pixels.count, by: 4) {
             let r = Int(pixels[i]), g = Int(pixels[i + 1]), b = Int(pixels[i + 2])
             let gray = (54 * r + 183 * g + 19 * b) >> 8
-            if gray >= 224 { bright += 1 }
-            if gray >= 212 && max(r, max(g, b)) >= 250 { clipping += 1 }
+            if gray >= brightCode { bright += 1 }
+            if gray >= clippingLuma && max(r, max(g, b)) >= clippingChannel { clipping += 1 }
             bins[gray >> 3] += 1
         }
         let peak = bins.max() ?? 1

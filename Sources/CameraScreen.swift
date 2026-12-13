@@ -62,7 +62,7 @@ final class CameraModel: ObservableObject {
         reloadLUTs()
         refreshPhotos()
         if let old = defaults.string(forKey: "selectedStyleID"),
-           let entry = entries.first(where: { $0.id == old || "lut:" + $0.fileName == old }) {
+           let entry = entries.first(where: { $0.id == old || Self.legacyID($0) == old }) {
             selectStyle(entry)
         }
     }
@@ -221,11 +221,30 @@ final class CameraModel: ObservableObject {
         } catch { status = error.localizedDescription }
     }
 
+    private static func legacyID(_ entry: LUTEntry) -> String {
+        entry.id.hasPrefix("bundle:") ? "bundle:/" + entry.fileName : "import:" + entry.id
+    }
+
+    private struct LegacyLook: Decodable {
+        var strength: Double?
+        var grain: Double?
+        var bloom: Double?
+        var halation: Double?
+    }
+
     private func apply(id: String, name: String, cube: Cube?) {
         selected = id
         let defaults = UserDefaults.standard
+        let legacyID = entries.first(where: { $0.id == id }).map(Self.legacyID) ?? id
+        let old = defaults.data(forKey: "styleAdjustments.v1")
+            .flatMap { try? JSONDecoder().decode([String: LegacyLook].self, from: $0) }?[legacyID]
+        var migrated = LookSettings()
+        migrated.strength = min(1, max(0, old?.strength ?? 1))
+        migrated.grain = min(1, max(0, old?.grain ?? 0))
+        migrated.bloom = min(1, max(0, old?.bloom ?? 0))
+        migrated.halation = min(1, max(0, old?.halation ?? 0))
         let controls = defaults.data(forKey: "look.v2." + id)
-            .flatMap { try? JSONDecoder().decode(LookSettings.self, from: $0) } ?? LookSettings()
+            .flatMap { try? JSONDecoder().decode(LookSettings.self, from: $0) } ?? migrated
         settings.look = Look(name: name, cube: cube, settings: controls)
         defaults.set(id, forKey: "selectedStyleID")
     }
