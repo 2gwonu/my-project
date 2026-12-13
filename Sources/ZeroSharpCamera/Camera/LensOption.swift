@@ -19,6 +19,15 @@ enum LensKind: String, CaseIterable, Identifiable, Codable {
         }
     }
 
+    static func forDevice(_ device: AVCaptureDevice) -> LensKind {
+        if device.position == .front { return .front }
+        switch device.deviceType {
+        case .builtInUltraWideCamera: return .ultraWide
+        case .builtInTelephotoCamera: return .tele
+        default: return .wide
+        }
+    }
+
     var position: AVCaptureDevice.Position { self == .front ? .front : .back }
 
     /// 2x = 主摄中心裁切
@@ -46,4 +55,16 @@ struct LensOption: Identifiable, Hashable {
     /// 相对主摄的倍率（0.5 / 1 / 2 / 3 或 5）
     let zoom: CGFloat
     var id: String { kind.rawValue }
+
+    // 三摄设备以超广角为起点，双摄长焦设备以主摄为起点。
+    static func teleZoom(triple: [Double], dual: [Double]) -> Double {
+        let ratio: Double
+        if triple.count >= 2, triple[0] > 0 {
+            ratio = triple[1] / triple[0]
+        } else {
+            ratio = dual.first ?? 3
+        }
+        guard ratio.isFinite, ratio > 1, ratio < 20 else { return 3 }
+        return abs(ratio - ratio.rounded()) < 0.08 ? ratio.rounded() : (ratio * 10).rounded() / 10
+    }
 }

@@ -407,6 +407,8 @@ final class CameraViewModel: ObservableObject {
                         // 前置拍不了 RAW：控制器已经给出专门的提示；倍率回到切换前
                         self.zoom = self.backZoom
                     } else {
+                        self.macroActive = false
+                        self.zoom = self.baseZoom(self.currentLens)
                         self.showToast("切换镜头失败")
                     }
                 } else if let next = self.pendingLens {
@@ -652,6 +654,7 @@ final class CameraViewModel: ObservableObject {
         updateFilmHeadroom()
         if drawerOpen { scheduleSampleRender() }
         let state = PreviewState(
+            lens: currentLens.physical,
             look: look(for: selectedStyle, adjustments: adjustments),
             biasEV: pipelineBias,
             crop: crop,
@@ -875,7 +878,7 @@ final class CameraViewModel: ObservableObject {
     /// 改倍率。interactive = 正在双指缩放：只要当前镜头还能裁出这个倍率就先不换镜头（画面连续不卡），
     /// 松手后再换到最合适的镜头；当前镜头裁不出来（往广角缩）时立刻换。
     func setZoom(_ z: CGFloat, interactive: Bool) {
-        guard !isFront else { return }    // 前置只有一颗镜头，不变焦
+        guard !isFront, !flippingToFront else { return }    // 前置只有一颗镜头，不变焦
         let clamped = min(max(z, minZoom), maxZoom)
         guard abs(clamped - zoom) > 0.0005 || !interactive else { return }
         // 用户自己变焦：退出微距（下面会换回这个倍率最合适的镜头）
@@ -883,7 +886,10 @@ final class CameraViewModel: ObservableObject {
         let from = displayedZoom
         zoom = clamped
         let best = bestLens(for: clamped)
-        if clamped < baseZoom(currentLens) - 0.001 || (!interactive && best != currentLens) {
+        if lensSwitching && !interactive {
+            // 即使点回当前镜头，也要覆盖尚未完成的切换请求。
+            pendingLens = best
+        } else if clamped < baseZoom(currentLens) - 0.001 || (!interactive && best != currentLens) {
             requestLens(best, from: from)
         } else if !interactive && !lensSwitching && abs(displayedZoom - from) > 0.01 {
             // 同一颗镜头换倍率（例如 1× → 2×）：取景画面平滑缩放过去，不再一下跳过去
@@ -904,7 +910,8 @@ final class CameraViewModel: ObservableObject {
     func endZoomGesture() {
         guard !isFront else { return }
         let best = bestLens(for: zoom)
-        if best != currentLens { requestLens(best) }
+        if lensSwitching && !flippingToFront { pendingLens = best }
+        else if !flippingToFront && best != currentLens { requestLens(best) }
     }
 
     private func requestLens(_ kind: LensKind, from: CGFloat? = nil) {

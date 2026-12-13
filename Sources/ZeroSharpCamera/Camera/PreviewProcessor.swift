@@ -4,6 +4,7 @@ import Foundation
 
 /// 取景框当前的处理状态（由界面推送，视频线程读取）
 struct PreviewState {
+    var lens: LensKind = .wide
     var look = LookParameters()
     var biasEV: Float = 0
     var crop: CGFloat = 1
@@ -119,7 +120,7 @@ final class PreviewProcessor {
     private var needsEVReset = false
     private var latestStats: ImageStats?
     private var publishedWB = SIMD3<Float>(1, 1, 1)
-    private var sceneKelvin: Float?
+    private var sceneKelvin: (lens: LensKind, value: Float)?
     private var captureOffset: Float = 0
 
     // 以下只在视频队列访问
@@ -139,6 +140,9 @@ final class PreviewProcessor {
 
     func update(_ newState: PreviewState) {
         lock.lock()
+        if state.lens != newState.lens {
+            resetLocked()
+        }
         if state.aspect != newState.aspect || state.crop != newState.crop {
             latestStats = nil
             if state.aspect != newState.aspect { needsEVReset = true }
@@ -148,9 +152,9 @@ final class PreviewProcessor {
     }
 
     /// 系统自动白平衡当前测得的光源色温（任意线程调用）
-    func setSceneKelvin(_ k: Float) {
+    func setSceneKelvin(_ k: Float, lens: LensKind) {
         lock.lock()
-        sceneKelvin = k
+        sceneKelvin = (lens, k)
         lock.unlock()
     }
 
@@ -163,8 +167,15 @@ final class PreviewProcessor {
 
     func resetAutoExposure() {
         lock.lock()
-        needsEVReset = true
+        resetLocked()
         lock.unlock()
+    }
+
+    private func resetLocked() {
+        needsEVReset = true
+        latestExposureKey = nil
+        latestStats = nil
+        publishedWB = SIMD3(repeating: 1)
     }
 
     /// 取景框当前正在用的白平衡校正（“锁定”时把它一起锁住）
@@ -206,16 +217,29 @@ final class PreviewProcessor {
     ///   - frameExposure: 这一帧的 ISO × 快门时间（秒）；没有时按不变处理
     ///   - frameEV100: 这一帧的 EV100（快门、ISO、光圈）；自动亮度用它判断场景本来有多亮
     func process(pixelBuffer: CVPixelBuffer, exposureKey: Float? = nil, frameExposure: Float? = nil,
-                 frameEV100: Float? = nil, frameISO: Float? = nil, source: Int = 0, upright: Bool = false) {
+                 frameEV100: Float? = nil, frameISO: Float? = nil, source: Int = 0, upright: Bool = false, lens: LensKind? = nil) {
         lock.lock()
         let st = state
+        // 设备与界面切换异步完成。不能把旧镜头的帧套上新镜头的色彩矩阵或计入校准。
+        if let lens, lens != st.lens {
+            lock.unlock()
+            return
+        }
         let reset = needsEVReset
-        let kelvin = sceneKelvin
+        let kelvin = sceneKelvin?.lens == st.lens ? sceneKelvin?.value : nil
         let offset = captureOffset
         needsEVReset = false
         if let exposureKey { latestExposureKey = exposureKey }
         lock.unlock()
-        if reset { hasEV = false }
+        if reset {
+            hasEV = false
+            lastFrameISO = nil
+            lastFrameLogE = nil
+            smoothedOffset = 0
+            smoothedWB = SIMD3(repeating: 1)
+            smoothedSceneEV = 0
+            autoMix = st.autoBrightness ? 1 : 0
+        }
         // 取景框被设置页完全挡住时不处理（相机仍在运行，回来时立刻有画面）
         if st.paused { return }
 
@@ -292,7 +316,7 @@ final class PreviewProcessor {
             smoothedWB = SIMD3<Float>(1, 1, 1)
         }
         lock.lock()
-        publishedWB = smoothedWB
+        if state.lens == st.lens && !needsEVReset { publishedWB = smoothedWB }
         lock.unlock()
 
         // 暗处曝光修正（平滑过渡，光线变化时取景框不会跳）
@@ -351,7 +375,9 @@ final class PreviewProcessor {
                                     colorSpace: ColorSpaces.sRGB) {
             let s = ImageStats.compute(rgba8: pre.bytes, width: pre.width, height: pre.height)
             lock.lock()
-            if state.aspect == st.aspect && state.crop == st.crop { latestStats = s }
+            if !needsEVReset && state.lens == st.lens && state.aspect == st.aspect && state.crop == st.crop {
+                latestStats = s
+            }
             lock.unlock()
         }
         if st.showHistogram, let onHistogram,

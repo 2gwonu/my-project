@@ -347,6 +347,10 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             onError?("相机初始化失败。")
             return
         }
+        // 真正的 2× 长焦可用时，不再同时展示同倍率的主摄数码裁切。
+        if options.contains(where: { $0.kind == .tele && $0.zoom == 2 }) {
+            options.removeAll { $0.kind == .wide2x }
+        }
         activeLens = startKind
         isConfigured = true
         addSessionObservers()
@@ -360,17 +364,13 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         return lo < hi ? lo...hi : -2...2
     }
 
-    /// 长焦是 3x 还是 5x：用三摄虚拟设备的切换倍率推算
     private static func teleLabel() -> String {
-        if let triple = AVCaptureDevice.default(.builtInTripleCamera, for: .video, position: .back) {
-            let f = triple.virtualDeviceSwitchOverVideoZoomFactors.map { $0.doubleValue }
-            if f.count >= 2, f[0] > 0 {
-                let r = f[1] / f[0]
-                if abs(r - r.rounded()) < 0.08 { return "\(Int(r.rounded()))" }
-                return String(format: "%.1f", r)
-            }
+        func factors(_ type: AVCaptureDevice.DeviceType) -> [Double] {
+            AVCaptureDevice.default(type, for: .video, position: .back)?
+                .virtualDeviceSwitchOverVideoZoomFactors.map { $0.doubleValue } ?? []
         }
-        return "3"
+        let z = LensOption.teleZoom(triple: factors(.builtInTripleCamera), dual: factors(.builtInDualCamera))
+        return z == z.rounded() ? String(Int(z)) : String(format: "%.1f", locale: Locale(identifier: "en_US_POSIX"), z)
     }
 
     // MARK: - 设备与格式
@@ -574,6 +574,11 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         if f.supportedColorSpaces.contains(.sRGB), device.activeColorSpace != .sRGB {
             device.activeColorSpace = .sRGB   // 不使用 P3 / HLG / Apple Log
         }
+        // 视频取景优先使用设备的几何校正。RAW 只由 CIRAWFilter 按文件标定校正一次。
+        if device.deviceType == .builtInUltraWideCamera, device.isGeometricDistortionCorrectionSupported,
+           !device.isGeometricDistortionCorrectionEnabled {
+            device.isGeometricDistortionCorrectionEnabled = true
+        }
         // 必须先关掉“自动调整”，才能手动设置 isVideoHDREnabled，否则会抛异常
         if device.automaticallyAdjustsVideoHDREnabled { device.automaticallyAdjustsVideoHDREnabled = false }
         if f.isVideoHDRSupported, device.isVideoHDREnabled {
@@ -591,17 +596,14 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
            CMTimeCompare(device.activeVideoMinFrameDuration, thirty) != 0 {
             device.activeVideoMinFrameDuration = thirty
         }
-        if device.isFocusModeSupported(.continuousAutoFocus), device.focusMode != .continuousAutoFocus {
-            device.focusMode = .continuousAutoFocus
-        }
-        if device.isExposureModeSupported(.continuousAutoExposure), device.exposureMode != .continuousAutoExposure {
-            device.exposureMode = .continuousAutoExposure
-        }
         // 手动对焦不跨镜头保留；手动 ISO / 快门保留（按新镜头的范围限幅）
         if manualFocus != nil {
             manualFocus = nil
             onManualFocusReset?()
         }
+        // 物理设备会保留上次点按的位置。重新接入时联动复位位置、模式和区域监听。
+        setFocusExposure(device, point: CGPoint(x: 0.5, y: 0.5), focus: .continuousAutoFocus,
+                         exposure: .continuousAutoExposure, monitorSubjectAreaChange: false)
         applyExposureMode(device)
         applyWhiteBalance(to: device, switchingLens: true)
         spotActive = false
@@ -1135,7 +1137,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             let tt = dev.currentTemperatureAndTint
             guard tt.temperature.isFinite && tt.tint.isFinite else { return }
             // 自动白平衡去偏色要知道系统测得的光源色温（决定往哪个方向校正、校正多少）
-            if dev.whiteBalanceMode != .locked { self.preview.setSceneKelvin(tt.temperature) }
+            if dev.whiteBalanceMode != .locked { self.preview.setSceneKelvin(tt.temperature, lens: LensKind.forDevice(dev)) }
             guard let cb = self.onWhiteBalanceInfo else { return }
             // 增益每帧都可能微调：色温变化超过 25K 才通知界面，避免主线程被频繁唤醒
             self.wbReportLock.lock()
@@ -1445,7 +1447,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         let upright = abs(connection.videoRotationAngle - 90) < 1
         preview.process(pixelBuffer: pixelBuffer, exposureKey: key, frameExposure: frameExposure,
                         frameEV100: frameEV100, frameISO: frameISO > 0 ? frameISO : nil, source: device.map { ObjectIdentifier($0).hashValue } ?? 0,
-                        upright: upright)
+                        upright: upright, lens: device.map { LensKind.forDevice($0) })
 
         let now = ProcessInfo.processInfo.systemUptime
         if now - lastMeterTick >= 0.2 {
