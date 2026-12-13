@@ -27,6 +27,11 @@ enum PhotoKernels {
     }
 }
 
+enum ImageTone {
+    case sceneLinear
+    case displayReferred
+}
+
 final class Imaging {
     static let linear = CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!
     static let display = CGColorSpace(name: CGColorSpace.sRGB)!
@@ -69,7 +74,8 @@ final class Imaging {
         return source.cropped(to: roi).transformed(by: CGAffineTransform(translationX: -roi.minX, y: -roi.minY))
     }
 
-    func render(_ frame: CIImage, look: Look, preview: Bool = false, seed: Float = 0) -> CIImage {
+    func render(_ frame: CIImage, look: Look, tone: ImageTone = .sceneLinear,
+                skipGrain: Bool = false, seed: Float = 0) -> CIImage {
         let bounds = frame.extent
         let style = look.settings
         let strength = min(1, max(0, style.strength))
@@ -97,7 +103,10 @@ final class Imaging {
                 result = add(fringe, to: result, amount: style.halation * strength, bounds: bounds)
             }
         }
-        result = PhotoKernels.shoulder?.apply(extent: bounds, arguments: [result]) ?? result
+        // SDR video and processed photos already carry an output tone curve.
+        if tone == .sceneLinear {
+            result = PhotoKernels.shoulder?.apply(extent: bounds, arguments: [result]) ?? result
+        }
         if let cube = look.cube, strength > 0 {
             let range = cube.maximum - cube.minimum
             let encoded = result.applyingFilter("CILinearToSRGBToneCurve")
@@ -114,7 +123,7 @@ final class Imaging {
             ]).applyingFilter("CISRGBToneCurveToLinear")
             result = mix(result, mapped, amount: strength)
         }
-        if style.grain > 0, strength > 0, !preview,
+        if style.grain > 0, strength > 0, !skipGrain,
            let textured = PhotoKernels.grain?.apply(extent: bounds, arguments: [
                 result, style.grain * strength * 0.11, max(1, scale * 1.6), seed
            ]) {

@@ -347,7 +347,10 @@ final class CameraSession: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     }
 
     private func setMeter(_ mode: MeterMode, ev: Float) {
-        if mode != meter { correction = HighlightMeter() }
+        if mode != meter {
+            correction = HighlightMeter()
+            effectiveBias = nil
+        }
         meter = mode
         self.ev = ev
         withDevice(applyMeter)
@@ -422,8 +425,8 @@ final class CameraSession: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             else { point = CGPoint(x: 0.5, y: 0.5) }
             if device.isExposurePointOfInterestSupported { device.exposurePointOfInterest = point }
             if device.isExposureModeSupported(.continuousAutoExposure) { device.exposureMode = .continuousAutoExposure }
-            applyBias(device)
             setEpoch()
+            applyBias(device)
         case .locked:
             if device.isExposureModeSupported(.locked) { device.exposureMode = .locked }
         case let .manual(iso, seconds):
@@ -470,19 +473,25 @@ final class CameraSession: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         let nativeFrame = CIImage(cvPixelBuffer: pixel)
         let source = nativeFrame.extent.width > nativeFrame.extent.height ? nativeFrame.oriented(.right) : nativeFrame
         let cropped = imaging.crop(source, settings: settings)
+        var frame = imaging.render(cropped, look: settings.look, tone: .displayReferred, skipGrain: throttled)
         if seconds - lastSample >= 0.22 {
             lastSample = seconds
             let stats = imaging.sample(cropped, protectionEV: correction.reserve)
             let readable = String(format: "ISO %.0f  ·  %@  ·  ƒ/%.1f",
                                   device.iso, Self.shutterLabel(device.exposureDuration.seconds), device.lensAperture)
-            DispatchQueue.main.async { [weak self] in self?.onStats?(stats.bins, readable) }
+            let bins: [Float]
+            if settings.histogram {
+                bins = imaging.sample(frame, protectionEV: 0).bins
+            } else {
+                bins = []
+            }
+            DispatchQueue.main.async { [weak self] in self?.onStats?(bins, readable) }
             let elapsed = meteringApplyTime.isValid ? CMTimeSubtract(timestamp, meteringApplyTime).seconds : 1
             if meter == .continuous, captures.isEmpty, elapsed > 0.30, !device.isAdjustingExposure,
                correction.update(brightFraction: stats.bright, clippingFraction: stats.clipping) {
                 withDevice(applyBias)
             }
         }
-        var frame = imaging.render(cropped, look: settings.look, preview: throttled)
         if settings.zebra || settings.peaking {
             frame = previewOverlay(frame, diagnosticInput: cropped)
         }
@@ -591,14 +600,18 @@ final class CameraSession: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
                 guard let decoded = CIImage(data: capture.bytes, options: [.applyOrientationProperty: true]) else {
                     throw CameraError.decode
                 }
-                picture = imaging.render(imaging.crop(decoded, settings: render), look: render.look)
+                picture = imaging.render(imaging.crop(decoded, settings: render), look: render.look, tone: .displayReferred)
             }
             let encoded = try imaging.encode(picture, metadata: capture.metadata, settings: render)
             let saved = try CaptureVault.save(encoded, dng: capture.raw && render.keepRAW ? capture.bytes : nil,
                                               metadata: capture.metadata, settings: render)
             deliver(.success(saved))
-            CaptureVault.export(saved) { [weak self] exported in
-                if !exported { self?.report(CameraError.save.localizedDescription) }
+            CaptureVault.export(saved) { [weak self] outcome in
+                switch outcome {
+                case .saved: break
+                case .photoOnly: self?.report("成片已存到系统相册，DNG 可在拍摄记录中查看")
+                case .localOnly: self?.report(CameraError.save.localizedDescription)
+                }
             }
         } catch { deliver(.failure(error)) }
     }

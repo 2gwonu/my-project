@@ -57,6 +57,18 @@ final class ImagingTests: XCTestCase {
         XCTAssertLessThan(hiOutput, 1.0)
     }
 
+    func testSDRPreviewKeepsWhiteAndBrightMidtones() {
+        let imaging = Imaging()
+        let extent = CGRect(x: 0, y: 0, width: 8, height: 8)
+        let levels: [CGFloat] = [0.18, 0.80, 1.0]
+        for level in levels {
+            let source = CIImage(color: CIColor(red: level, green: level, blue: level, alpha: 1,
+                                               colorSpace: Imaging.linear)!).cropped(to: extent)
+            let preview = imaging.render(source, look: Look(), tone: .displayReferred)
+            XCTAssertEqual(sample(preview, x: 2, context: imaging.context), Float(level), accuracy: 0.002)
+        }
+    }
+
     func testSyntheticDNGRenderAndExport() throws {
         guard let directory = ProcessInfo.processInfo.environment["ZS_FIXTURE_DIR"] else {
             throw XCTSkip("需要工作流生成的 RGGB DNG")

@@ -357,6 +357,7 @@ struct CameraScreen: View {
     @State private var startingZoom: CGFloat?
     @State private var importingLUT = false
     @State private var importingRAW = false
+    @State private var importDNGOnDismiss = false
     @State private var renaming: LUTEntry?
     @State private var name = ""
     @State private var developmentEV: Float = 0
@@ -412,7 +413,11 @@ struct CameraScreen: View {
             if value == .background { model.stop() }
         }
         .onChange(of: level) { _, enabled in model.setLevelEnabled(enabled && phase == .active) }
-        .sheet(item: $sheet) { item in panel(item) }
+        .sheet(item: $sheet, onDismiss: {
+            guard importDNGOnDismiss else { return }
+            importDNGOnDismiss = false
+            importingRAW = true
+        }) { item in panel(item) }
         .fileImporter(isPresented: $importingLUT, allowedContentTypes: [.item]) { result in
             switch result {
             case let .success(url): model.importLUT(url)
@@ -706,13 +711,19 @@ struct CameraScreen: View {
 
     private func panel(_ item: Panel) -> some View {
         NavigationStack {
-            Form {
-                switch item {
-                case .exposure: exposurePanel
-                case .white: whitePanel
-                case .style: stylePanel
-                case .settings: settingsPanel
-                case .album: albumPanel
+            Group {
+                if item == .album {
+                    albumPanel
+                } else {
+                    Form {
+                        switch item {
+                        case .exposure: exposurePanel
+                        case .white: whitePanel
+                        case .style: stylePanel
+                        case .settings: settingsPanel
+                        case .album: EmptyView()
+                        }
+                    }
                 }
             }
             .tint(accent)
@@ -874,50 +885,15 @@ struct CameraScreen: View {
     }
 
     private var albumPanel: some View {
-        Group {
-            Section("重新冲洗") {
-                LabeledContent("冲洗曝光", value: String(format: "%+.1f EV", developmentEV))
-                Slider(value: $developmentEV, in: -3...3, step: 0.1)
-                Button("从文件打开 DNG") { sheet = nil; importingRAW = true }
-            }
-            if !model.legacyPhotos.isEmpty {
-                Section("旧版本拍摄记录") {
-                    ForEach(model.legacyPhotos) { photo in
-                        NavigationLink {
-                            LegacyPhotoView(photo: photo) { model.develop(photo, ev: developmentEV) }
-                        } label: {
-                            Text(photo.title.isEmpty ? "旧版照片" : photo.title)
-                        }
-                    }
-                }
-            }
-            Section("本机拍摄") {
-                if model.photos.isEmpty { Text("暂无照片").foregroundStyle(.secondary) }
-                ForEach(model.photos) { capture in
-                    NavigationLink {
-                        ScrollView {
-                            if let image = capture.thumbnail(maxSize: 1800) {
-                                Image(uiImage: image).resizable().scaledToFit()
-                            }
-                            Text(capture.note).font(.caption).padding()
-                            ShareLink(item: capture.image) { Label("分享照片", systemImage: "square.and.arrow.up") }
-                            if let raw = capture.raw {
-                                Button("以当前风格重新冲洗") {
-                                    model.develop(raw, ev: developmentEV, crop: capture.framing.zoom, shape: capture.framing.shape)
-                                }.padding()
-                                ShareLink(item: raw) { Label("分享 DNG", systemImage: "square.and.arrow.up") }
-                            }
-                        }
-                    } label: {
-                        HStack {
-                            if let image = capture.thumbnail(maxSize: 104) {
-                                Image(uiImage: image).resizable().scaledToFill().frame(width: 52, height: 52).clipped()
-                            }
-                            Text(capture.note).font(.caption).lineLimit(3)
-                        }
-                    }
-                }
-            }
-        }
+        CaptureGallery(captures: model.photos, legacyPhotos: model.legacyPhotos,
+                       developmentEV: $developmentEV,
+                       importDNG: { importDNGOnDismiss = true; sheet = nil },
+                       develop: { capture in
+                           if let raw = capture.raw {
+                               let framing = capture.framing
+                               model.develop(raw, ev: developmentEV, crop: framing.zoom, shape: framing.shape)
+                           }
+                       },
+                       developLegacy: { model.develop($0, ev: developmentEV) })
     }
 }
