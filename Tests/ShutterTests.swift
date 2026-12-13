@@ -4,6 +4,27 @@ import XCTest
 @testable import ZeroSharpCamera
 
 final class ShutterTests: XCTestCase {
+    func testAutomaticMeteringAcrossBrightTableEdges() throws {
+        func exposure(_ count: Int, _ high: Float, protect: Bool = true) throws -> Float {
+            var pixels = [Float]()
+            for i in 0..<10_000 {
+                let y: Float = i < count ? high : 0.04
+                pixels += [y, y * 0.86, y * 0.67, 1]
+            }
+            return try XCTUnwrap(AutoExposure.compute(rgba: pixels, width: 100, height: 100,
+                whiteLevel: 1, contrast: 1.25, frameEV100: 10, protectBrightAreas: protect))
+        }
+        for protect in [true, false] {
+            let before = try exposure(4990, 0.5, protect: protect)
+            let after = try exposure(5010, 0.5, protect: protect)
+            XCTAssertEqual(before, after, accuracy: 0.12)
+        }
+        let below = try exposure(2000, 0.969)
+        let above = try exposure(2000, 0.971)
+        XCTAssertEqual(below, above, accuracy: 0.1)
+        XCTAssertLessThan(above, try exposure(0, 0.971) - 1)
+    }
+
     func testBrightTableWithDarkForeground() throws {
         func reading(_ dark: UInt8, count: Int, rgb: [UInt8]) throws -> HighlightMeasurement {
             let pixels = Array(repeating: [dark, dark, dark, 255], count: 100 - count)

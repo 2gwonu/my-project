@@ -13,7 +13,7 @@ import Foundation
 ///     所以中灰目标按绝对亮度偏移：偏移 = −0.5 + 0.14 × 绝对亮度（档），限制在 −2.4 … +1.5。
 ///     iPhone 和单反的 RAW 数据刻度经 raw.pixls.us 的 iPhone 原片核对，基本一致（相差约 0.1 档）。
 ///     没有曝光参数时（比如导入的参考图）退回旧办法：只按画面亮度判断暗场景。
-///  2. 中间调测光：亮度中位数落在（偏移后的）18% 中灰；
+///  2. 中间调测光：亮度中位数附近的对数均值落在（偏移后的）18% 中灰；
 ///  3. 胶片相机的中央重点平均测光（中央约 60% 直径的圆占 60% 权重，线性亮度平均，标定 12%）：
 ///     平均值会被白墙、天空拉高，深色衣服占满画面时也不会被提成灰色。只往暗的方向折中（权重 0.8）；
 ///     到顶的光源（灯管、投影、窗户）不算，每个像素最多按“中位数 + 3.5 档”计；
@@ -23,7 +23,7 @@ import Foundation
 ///  · 让（没到顶的）第 99.5 百分位落在约 90% 白；
 ///  · 小亮点最多为它压暗 0.8 档，大面积亮区（占 3% 起、20% 完全生效）最多 2.5 档；
 ///  · 最多比中间调正好亮 0.3 档；
-///  · 高光已被传感器截断（> 0.3%）时以中间调为准，只有还没到顶的大面积亮区才允许压暗；
+///  · 零星截断的光源逐渐退出测光，大面积接近白点的表面仍参与测光；
 ///    但暗场景（绝对亮度 3 档以下）逐渐改回按到顶值照样保护高光（0 档以下完全保护），
 ///    免得同一个场景因为拍摄时高光刚好到顶而亮一档（暗室拍屏幕）。
 /// 白色锚定（见 WhiteAnchor）：画面里有大片平整、接近中性的白色表面（白墙、白柜门）、并且是被灯光或日光照亮的，
@@ -83,39 +83,46 @@ enum AutoExposure {
         var unclippedLum = [Float]()      // 没到顶的像素（到顶的地方数据已经没了，压暗也救不回来）
         lum.reserveCapacity(n)
         unclippedLum.reserveCapacity(n)
-        var clipped = 0
+        var nearWhite = 0
+        var clippedMeter = [Float]()
         let clipThreshold = whiteLevel * 0.97
         for i in 0..<n {
             let r = rgba[4 * i], g = rgba[4 * i + 1], b = rgba[4 * i + 2]
             let y = max(0.2289746 * r + 0.6917385 * g + 0.0792869 * b, 1e-6)
-            if max(r, max(g, b)) >= clipThreshold {
-                clipped += 1
-            } else {
-                unclippedLum.append(y)
-            }
+            if y >= whiteLevel * 0.75 { nearWhite += 1 }
             lum.append(y)
             // 中央重点：画面中央的椭圆（直径约 60%）
+            var inCenter = false
+            if useCenter {
+                let px = (Float(i % width) + 0.5) / Float(width) * 2 - 1
+                let py = (Float(i / width) + 0.5) / Float(height) * 2 - 1
+                inCenter = px * px + py * py <= 0.36
+            }
+            let signed = inCenter ? -y : y
             if max(r, max(g, b)) < clipThreshold {
-                var inCenter = false
-                if useCenter {
-                    let px = (Float(i % width) + 0.5) / Float(width) * 2 - 1
-                    let py = (Float(i / width) + 0.5) / Float(height) * 2 - 1
-                    inCenter = px * px + py * py <= 0.36
-                }
-                meterY.append(inCenter ? -y : y)
+                meterY.append(signed)
+                unclippedLum.append(y)
+            } else {
+                clippedMeter.append(signed)
             }
         }
         lum.sort()
         unclippedLum.sort()
 
-        func percentile(_ list: [Float], _ p: Float) -> Float {
-            guard !list.isEmpty else { return 1e-6 }
-            let idx = Int((p * Float(list.count - 1)).rounded())
-            return list[min(max(idx, 0), list.count - 1)]
+        // 在档数域对分位点附近的小段取平均，避免构图微移时从黑碗突然跳到亮桌面。
+        func band(_ list: [Float], _ lo: Float, _ hi: Float) -> Float {
+            guard !list.isEmpty else { return whiteLevel }
+            let start = min(list.count - 1, Int(Float(list.count) * lo))
+            let end = min(list.count, max(start + 1, Int((Float(list.count) * hi).rounded())))
+            var sum: Double = 0
+            for i in start..<end { sum += Double(log2f(list[i])) }
+            return exp2f(Float(sum / Double(end - start)))
         }
-
-        let median = percentile(lum, 0.5)
-        let isClipped = Float(clipped) / Float(n) > 0.003
+        let median = band(lum, 0.45, 0.55)
+        // 大块白色表面刚好跨过截断线时不能从统计里消失。零星灯点仍排除。
+        let surface = ColorMath.smoothstep(0.01, 0.04, Float(nearWhite) / Float(n))
+        let clipMix = ColorMath.smoothstep(0.002, 0.005, Float(clippedMeter.count) / Float(n))
+            * (protectBrightAreas ? 1 - surface : 1)
 
         // 中央重点平均（光源不算，每个像素最多按中位数 + 3.5 档）
         let cap = median * exp2f(filmMeterCapStops)
@@ -123,6 +130,12 @@ enum AutoExposure {
         var outerSum: Float = 0, outerCount: Float = 0
         for v in meterY {
             if v < 0 { centerSum += min(-v, cap); centerCount += 1 } else { outerSum += min(v, cap); outerCount += 1 }
+        }
+        if surface > 0 {
+            for v in clippedMeter {
+                if v < 0 { centerSum += surface * min(-v, cap); centerCount += surface }
+                else { outerSum += surface * min(v, cap); outerCount += surface }
+            }
         }
         let centerWeighted: Float
         if centerCount > 0 && outerCount > 0 {
@@ -170,7 +183,9 @@ enum AutoExposure {
             }
             return 8
         }
-        let evHi = evFor(percentile(isClipped ? unclippedLum : lum, 0.995))
+        let fullHi = evFor(band(lum, 0.993, 0.997))
+        let clearHi = clipMix > 0 ? evFor(band(unclippedLum, 0.993, 0.997)) : fullHi
+        let evHi = fullHi + clipMix * (clearHi - fullHi)
 
         // 没截断时的高光上限：小亮点最多压暗 0.8 档，大面积亮区最多 2.5 档，最多比中间调亮 0.3 档
         func openHighlight(evHi: Float, largeBright: Float) -> Float {
@@ -185,23 +200,12 @@ enum AutoExposure {
 
         var ev: Float
         if !protectBrightAreas {
-            // 亮处保护关：以中间调为准，不往暗的方向折中；没有亮处时照旧最多亮 0.3 档
-            ev = isClipped ? evMid : min(max(evHi, evMid), evMid + maxAboveMid)
-        } else if isClipped {
-            // 已有到顶的地方：以中间调为准；只有大面积“还没到顶的亮区”才允许压暗
-            ev = finish(min(max(evHi, evMid - largeHighlightStops * largeBright), evMid))
-            // 暗场景（夜景、暗室里拍屏幕）例外：到顶的像素按到顶值算进去，和没截断时同一个公式照样保护高光。
-            // 否则同一个场景，拍摄时高光刚好到顶 / 没到顶，冲出来会差约 1 档（暗室拍屏幕：屏幕的黑被提成发紫的灰）。
-            // 模拟暗室拍屏幕（白字到顶 / 没到顶）：两张相差 1.0 档 → 0.2 档。
-            // FiveK 312 张检验（Tools/calibration/darkclip.py）：绝对亮度 0 档以下完全照样保护、3 档以上不变，
-            // 总误差 0.483 → 0.481 档，暗场景里有截断的 19 张 0.45 → 0.43 档；5 折交叉验证 0.483 → 0.485（在误差范围内，
-            // 不算改善）。所以依据是“同一场景结果要稳定”，FiveK 只说明不会变差。
-            if let w = darkClipProtect, w > 0.001 {
-                let protect = finish(openHighlight(evHi: evFor(percentile(lum, 0.995)), largeBright: brightShare(lum)))
-                ev += w * (protect - ev)
-            }
+            ev = evMid + (1 - clipMix) * min(max(fullHi - evMid, 0), maxAboveMid)
         } else {
-            ev = finish(openHighlight(evHi: evHi, largeBright: largeBright))
+            let full = finish(openHighlight(evHi: fullHi, largeBright: brightShare(lum)))
+            let clear = finish(min(max(clearHi, evMid - largeHighlightStops * largeBright), evMid))
+            // 暗室屏幕仍按全幅保护，避免白字刚到顶时背景突然发灰。
+            ev = full + clipMix * (1 - (darkClipProtect ?? 0)) * (clear - full)
         }
         // 白色锚定：大片白色表面（白墙、白柜门）拍成白的，不是灰的（见 WhiteAnchor）
         // （亮处保护关时，白墙提亮也不再为了亮处让步，只受“最多提亮 1.5 档”限制）
