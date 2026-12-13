@@ -9,8 +9,12 @@ permissions:
 
 jobs:
   verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [simulator, device]
     runs-on: macos-15
-    timeout-minutes: 40
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - name: Generate project
@@ -27,20 +31,46 @@ jobs:
       - name: Verify LUTs
         run: python3 Tools/imaging-tests/fixtures.py --verify-luts
       - name: Make synthetic Bayer fixtures
+        if: matrix.platform == 'simulator'
         run: python3 Tools/imaging-tests/fixtures.py "$RUNNER_TEMP/imaging"
-      - name: Run simulator tests
+      - name: Boot test simulator
+        if: matrix.platform == 'simulator'
+        timeout-minutes: 8
         run: |
-          set -o pipefail
           UDID=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; print(next(x["udid"] for k in sorted(d,reverse=True) if "iOS" in k for x in d[k] if x["name"].startswith("iPhone")))')
-          TEST_RUNNER_ZS_FIXTURE_DIR="$RUNNER_TEMP/imaging" xcodebuild test -scheme ZeroSharpCamera             -destination "platform=iOS Simulator,id=$UDID" -parallel-testing-enabled NO             -resultBundlePath "$RUNNER_TEMP/imaging/tests.xcresult" CODE_SIGNING_ALLOWED=NO             2>&1 | tee "$RUNNER_TEMP/imaging/simulator.log"
-      - name: Assemble imaging comparison
-        if: always()
-        run: python3 Tools/imaging-tests/gallery.py "$RUNNER_TEMP/imaging"
-      - name: Build unsigned iOS application
+          echo "UDID=$UDID" >> "$GITHUB_ENV"
+          xcrun simctl bootstatus "$UDID" -b
+      - name: Run simulator tests
+        if: matrix.platform == 'simulator'
+        timeout-minutes: 12
         run: |
           set -o pipefail
-          xcodebuild build -scheme ZeroSharpCamera -configuration Release             -destination 'generic/platform=iOS' -derivedDataPath build             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""             2>&1 | tee "$RUNNER_TEMP/imaging/device-build.log"
+          TEST_RUNNER_ZS_FIXTURE_DIR="$RUNNER_TEMP/imaging" xcodebuild test \
+            -scheme ZeroSharpCamera -destination "platform=iOS Simulator,id=$UDID" \
+            -parallel-testing-enabled NO -test-timeouts-enabled YES \
+            -default-test-execution-time-allowance 180 \
+            -resultBundlePath "$RUNNER_TEMP/imaging/tests.xcresult" CODE_SIGNING_ALLOWED=NO \
+            2>&1 | tee "$RUNNER_TEMP/imaging/simulator.log"
+      - name: Assemble imaging comparison
+        if: always() && matrix.platform == 'simulator'
+        run: |
+          mkdir -p "$RUNNER_TEMP/imaging"
+          python3 Tools/imaging-tests/gallery.py "$RUNNER_TEMP/imaging"
+      - uses: actions/upload-artifact@v4
+        if: always() && matrix.platform == 'simulator'
+        with:
+          name: imaging-report
+          path: ${{ runner.temp }}/imaging
+      - name: Build unsigned iOS application
+        if: matrix.platform == 'device'
+        run: |
+          set -o pipefail
+          xcodebuild build -scheme ZeroSharpCamera -configuration Release \
+            -destination 'generic/platform=iOS' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            2>&1 | tee device-build.log
       - name: Package IPA
+        if: matrix.platform == 'device'
         run: |
           mkdir Payload
           cp -R build/Build/Products/Release-iphoneos/ZeroSharpCamera.app Payload/
@@ -48,12 +78,14 @@ jobs:
           test "$(find Payload/ZeroSharpCamera.app/LUTs -name '*.cube' | wc -l | tr -d ' ')" = 17
           zip -qry ZeroSharpCamera.ipa Payload
       - uses: actions/upload-artifact@v4
+        if: matrix.platform == 'device'
         with:
           name: ZeroSharpCamera-ipa
           path: ZeroSharpCamera.ipa
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: always() && matrix.platform == 'device'
         with:
-          name: imaging-report
-          path: ${{ runner.temp }}/imaging
+          name: device-build-log
+          path: device-build.log
+          if-no-files-found: ignore
