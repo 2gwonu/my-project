@@ -1,5 +1,6 @@
 import CoreMotion
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 @main
@@ -74,8 +75,9 @@ final class CameraModel: ObservableObject {
             self.notice("正在冲洗…", seconds: 6)
         }
         camera.onStats = { [weak self] bins, line in
-            self?.histogram = bins
-            self?.telemetry = line
+            guard let self else { return }
+            if self.settings.histogram { self.histogram = bins }
+            if self.telemetry != line { self.telemetry = line }
         }
         camera.onResult = { [weak self] result in
             guard let self else { return }
@@ -99,12 +101,16 @@ final class CameraModel: ObservableObject {
 
     func start() {
         camera.start()
-        if motion.isAccelerometerAvailable {
-            motion.accelerometerUpdateInterval = 1 / 12
-            motion.startAccelerometerUpdates(to: .main) { [weak self] sample, _ in
-                guard let acceleration = sample?.acceleration else { return }
-                self?.roll = atan2(acceleration.x, -acceleration.y)
-            }
+        setLevelEnabled(UserDefaults.standard.bool(forKey: "showLevel"))
+    }
+
+    func setLevelEnabled(_ enabled: Bool) {
+        if !enabled { motion.stopAccelerometerUpdates(); return }
+        guard motion.isAccelerometerAvailable, !motion.isAccelerometerActive else { return }
+        motion.accelerometerUpdateInterval = 1 / 12
+        motion.startAccelerometerUpdates(to: .main) { [weak self] sample, _ in
+            guard let acceleration = sample?.acceleration else { return }
+            self?.roll = atan2(acceleration.x, -acceleration.y)
         }
     }
 
@@ -405,6 +411,7 @@ struct CameraScreen: View {
             if value == .active { model.start() }
             if value == .background { model.stop() }
         }
+        .onChange(of: level) { _, enabled in model.setLevelEnabled(enabled && phase == .active) }
         .sheet(item: $sheet) { item in panel(item) }
         .fileImporter(isPresented: $importingLUT, allowedContentTypes: [.item]) { result in
             switch result {
@@ -422,9 +429,10 @@ struct CameraScreen: View {
 
     private var finder: some View {
         GeometryReader { geo in
-            Finder(surface: model.camera.preview, shutter: {
-                if sheet == nil && phase == .active && !importingLUT && !importingRAW { model.shoot(timer: timer) }
-            }, tap: model.focus, hold: { model.setMeter(.spot($0)) })
+            Finder(surface: model.camera.preview,
+                   hardwareShutterEnabled: sheet == nil && phase == .active && !importingLUT && !importingRAW,
+                   shutter: { model.shoot(timer: timer) },
+                   tap: model.focus, hold: { model.setMeter(.spot($0)) })
             .gesture(MagnifyGesture().onChanged { value in
                 if startingZoom == nil { startingZoom = model.settings.zoom }
                 model.zoom((startingZoom ?? 1) * value.magnification)

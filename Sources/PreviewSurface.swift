@@ -32,6 +32,7 @@ final class PreviewSurface {
 
 struct Finder: UIViewRepresentable {
     let surface: PreviewSurface
+    let hardwareShutterEnabled: Bool
     let shutter: () -> Void
     let tap: (CGPoint) -> Void
     let hold: (CGPoint) -> Void
@@ -54,9 +55,11 @@ struct Finder: UIViewRepresentable {
         view.addGestureRecognizer(focus)
         view.addGestureRecognizer(meter)
         if #available(iOS 17.2, *) {
-            view.addInteraction(AVCaptureEventInteraction { event in
-                if event.phase == .ended { renderer.shutter() }
-            })
+            let interaction = AVCaptureEventInteraction { [weak renderer] event in
+                if event.phase == .ended { renderer?.shutter() }
+            }
+            interaction.isEnabled = hardwareShutterEnabled
+            view.addInteraction(interaction)
         }
         return view
     }
@@ -65,6 +68,9 @@ struct Finder: UIViewRepresentable {
         context.coordinator.shutter = shutter
         context.coordinator.tap = tap
         context.coordinator.hold = hold
+        if #available(iOS 17.2, *) {
+            view.interactions.compactMap { $0 as? AVCaptureEventInteraction }.first?.isEnabled = hardwareShutterEnabled
+        }
     }
 
     final class Display: NSObject, MTKViewDelegate {

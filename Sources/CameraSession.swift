@@ -24,6 +24,7 @@ final class CameraSession: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     private var captures: [Int64: PhotoRequest] = [:]
     private var developing = 0
     private var proRAW = false
+    private var triedBayerFormat = false
     private var standardFormats: [String: AVCaptureDevice.Format] = [:]
     private var meteringApplyTime: CMTime = .invalid
     private var epochStart: CMTime = .invalid
@@ -38,7 +39,8 @@ final class CameraSession: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     var onStats: (([Float], String) -> Void)?
     var onResult: ((Result<SavedCapture, Error>) -> Void)?
 
-    var lenses: [Lens] { Lens.allCases.filter { Self.device(for: $0) != nil } }
+    private static let availableLenses = Lens.allCases.filter { device(for: $0) != nil }
+    var lenses: [Lens] { Self.availableLenses }
 
     private static func device(for lens: Lens) -> AVCaptureDevice? {
         AVCaptureDevice.default(lens.kind, for: .video, position: lens.position)
@@ -95,8 +97,10 @@ final class CameraSession: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         guard desiredRunning else { return }
         do {
             if input == nil { try configure(.wide) }
-            if !session.isRunning { session.startRunning() }
-            setEpoch()
+            if !session.isRunning {
+                session.startRunning()
+                setEpoch()
+            }
             announceFormat()
         } catch { report(error.localizedDescription) }
     }
@@ -230,8 +234,6 @@ final class CameraSession: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
 
     // The photo preset may select a video format that exposes no Bayer RAW
     // on a physical rear camera. Look for a compatible 4:3 format once per attach.
-    private var triedBayerFormat = false
-
     private func resolveBayerFormat() -> OSType? {
         if let raw = rawType() { return raw }
         guard !photo.isAppleProRAWEnabled, lens != .front, !triedBayerFormat, let device = input?.device else {
@@ -535,15 +537,7 @@ final class CameraSession: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
                 DispatchQueue.main.async { self?.onShutter?() }
             }) { result in
                 self.queue.async {
-                    self.captures.removeValue(forKey: id)
-                    if let pending = self.pendingMeter {
-                        self.pendingMeter = nil
-                        self.setMeter(pending.0, ev: pending.1)
-                    }
-                    if self.whiteBalanceDirty {
-                        self.whiteBalanceDirty = false
-                        self.withDevice(self.applyWhiteBalance)
-                    }
+                    guard self.finishRequest(id) else { return }
                     switch result {
                     case let .failure(error): self.deliver(.failure(error))
                     case let .success(photo):
@@ -557,7 +551,29 @@ final class CameraSession: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             }
             self.captures[id] = delegate
             self.photo.capturePhoto(with: request, delegate: delegate)
+            self.queue.asyncAfter(deadline: .now() + 15) {
+                guard self.captures[id] != nil else { return }
+                // Reset the stalled output before admitting another photo. Ignore
+                // late delegate completion for this request after the restart.
+                self.session.stopRunning()
+                guard self.finishRequest(id) else { return }
+                self.deliver(.failure(CameraError.captureTimeout))
+                self.resume()
+            }
         }
+    }
+
+    private func finishRequest(_ id: Int64) -> Bool {
+        guard captures.removeValue(forKey: id) != nil else { return false }
+        if let pending = pendingMeter {
+            pendingMeter = nil
+            setMeter(pending.0, ev: pending.1)
+        }
+        if whiteBalanceDirty {
+            whiteBalanceDirty = false
+            withDevice(applyWhiteBalance)
+        }
+        return true
     }
 
     func redevelop(_ data: Data, settings: RenderSettings) {
