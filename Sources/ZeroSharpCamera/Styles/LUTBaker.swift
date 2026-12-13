@@ -37,8 +37,19 @@ final class BakedLUT {
 /// - 强度混合在 sRGB 编码空间进行（与 LUT 本身的空间一致），对三线性插值来说是精确的；
 /// - 保护权重都是输入颜色的平滑函数，所以烘焙后的 LUT 依然平滑，不会出现色块。
 enum LUTBaker {
+    /// 保留 6s / 7 实测中间调。只在暗部及高光恢复部分输入层次，
+    /// 由三个通道共用一条权重曲线，避免分别截断引发色偏。
+    static func earlyPhone(input: SIMD3<Float>, fitted: SIMD3<Float>) -> SIMD3<Float> {
+        let luma = ColorMath.dot3(input, ColorMath.luma709)
+        let toe = 1 - ColorMath.smoothstep(0.04, 0.22, luma)
+        let shoulder = ColorMath.smoothstep(0.75, 0.97, luma)
+        let nearBlack = 0.20 * toe
+        let nearWhite = 0.55 * shoulder
+        return ColorMath.mix3(fitted, input, nearBlack + nearWhite)
+    }
+
     static func bake(_ lut: CubeLUT, key: String, strength: Float,
-                     skinProtect: Float, neutralProtect: Float, allowProtection: Bool) -> BakedLUT {
+                     skinProtect: Float, neutralProtect: Float, allowProtection: Bool, earlyPhone: Bool = false) -> BakedLUT {
         let n = lut.size
         let count = n * n * n
         let s = ColorMath.clamp01(strength)
@@ -59,7 +70,8 @@ enum LUTBaker {
                                                      dmin.y + span.y * Float(g) * inv,
                                                      dmin.z + span.z * Float(b) * inv)
                             let l = SIMD3<Float>(src[3 * idx], src[3 * idx + 1], src[3 * idx + 2])
-                            var o = input + (l - input) * s
+                            let mapped = earlyPhone ? Self.earlyPhone(input: input, fitted: l) : l
+                            var o = input + (mapped - input) * s
                             if skin > 0 || neutral > 0 {
                                 o = protect(input: input, output: o, skin: skin, neutral: neutral)
                             }
@@ -348,8 +360,14 @@ final class LUTStore {
         func q(_ v: Float) -> Int { Int((v * 100).rounded()) }
         let allow = style.allowsProtection
         let native = useNative ? style.native : nil
+        let earlyPhone: Bool
+        if case .bundled(let url) = style.source, style.category == .digital {
+            earlyPhone = url.deletingPathExtension().lastPathComponent.lowercased() == "early iphone"
+        } else {
+            earlyPhone = false
+        }
         let key = "\(style.id)|\(q(a.strength))|\(allow ? q(a.skinProtect) : 0)|\(allow ? q(a.neutralProtect) : 0)"
-            + (native == nil ? "" : "|native")
+            + (native == nil ? "" : "|native") + (earlyPhone ? "|earlyPhone" : "")
 
         lock.lock()
         if let hit = baked[key] {
@@ -374,7 +392,7 @@ final class LUTStore {
                                    strength: Float(q(a.strength)) / 100,
                                    skinProtect: Float(q(a.skinProtect)) / 100,
                                    neutralProtect: Float(q(a.neutralProtect)) / 100,
-                                   allowProtection: allow)
+                                   allowProtection: allow, earlyPhone: earlyPhone)
         }
         lock.lock()
         defer { lock.unlock() }

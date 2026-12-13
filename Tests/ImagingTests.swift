@@ -73,6 +73,40 @@ final class ImagingTests: XCTestCase {
     }
 
     @MainActor
+    func testEarlyPhoneToneRange() throws {
+        let store = LUTStore()
+        let styles = StyleLibrary.loadAll(store: store).styles
+        let phone = try XCTUnwrap(styles.first { $0.category == .digital && $0.name == "Early iPhone" })
+        let lut = try XCTUnwrap(store.lut(for: phone.id))
+        func grey(_ style: FilmStyle, strength: Float) throws -> [Float] {
+            var a = phone.defaults
+            a.strength = strength
+            let b = try XCTUnwrap(store.baked(for: style, adjustments: a, useNative: true))
+            XCTAssertNil(b.logDomain)
+            return b.data.withUnsafeBytes { bytes in
+                let data = bytes.bindMemory(to: Float.self)
+                let stride = 4 * (1 + lut.size + lut.size * lut.size)
+                return (0..<lut.size).map { data[$0 * stride + 1] }
+            }
+        }
+        let phoneGrey = try grey(phone, strength: 1)
+        let off = try grey(phone, strength: 0)
+        let url = URL(fileURLWithPath: "/Early iPhone.cube")
+        let imported = FilmStyle(id: "import:test", name: phone.name, category: .imported,
+                                 source: .imported(url), defaults: phone.defaults)
+        store.set(lut, for: imported.id)
+        let source = try grey(imported, strength: 1)
+        for i in 0..<lut.size {
+            XCTAssertEqual(off[i], Float(i) / Float(lut.size - 1), accuracy: 0.00001)
+            if i > 0 { XCTAssertGreaterThan(phoneGrey[i], phoneGrey[i - 1]) }
+        }
+        XCTAssertGreaterThan(phoneGrey[2], source[2])
+        XCTAssertEqual(phoneGrey[lut.size / 2], source[lut.size / 2], accuracy: 0.00001)
+        XCTAssertLessThan(phoneGrey[lut.size - 2], source[lut.size - 2])
+        XCTAssertEqual(phoneGrey.last, 1)
+    }
+
+    @MainActor
     func testDevelopReferenceScenes() throws {
         let (inDir, outDir) = try dirs()
         let truthData = try Data(contentsOf: inDir.appendingPathComponent("truth.json"))
@@ -226,7 +260,7 @@ final class ImagingTests: XCTestCase {
             }
         }
 
-        let realStyles = styles.filter { [FilmStyle.original.id].contains($0.id) || ["Portra 400", "Velvia 50", "Tri-X 400"].contains($0.name) }
+        let realStyles = styles.filter { [FilmStyle.original.id].contains($0.id) || ["Portra 400", "Velvia 50", "Tri-X 400", "Early iPhone"].contains($0.name) }
         for file in extra {
             let name = "real_" + (file as NSString).deletingPathExtension
             let dng = try Data(contentsOf: inDir.appendingPathComponent(file))
