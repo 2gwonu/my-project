@@ -222,6 +222,7 @@ enum AutoExposure {
             // 暗室屏幕仍按全幅保护，避免白字刚到顶时背景突然发灰。
             ev = full + clipMix * (1 - (darkClipProtect ?? 0)) * (clear - full)
         }
+        let beforeWhite = ev
         // 白色锚定：大片白色表面（白墙、白柜门）拍成白的，不是灰的（见 WhiteAnchor）
         // （亮处保护关时，白墙提亮也不再为了亮处让步，只受“最多提亮 1.5 档”限制）
         ev = WhiteAnchor.lifted(ev: ev, evHi: protectBrightAreas ? evHi : 8,
@@ -230,6 +231,24 @@ enum AutoExposure {
                                 frameEV100: frameEV100, normalEV: normalEV)
         // 暗处保持暗：噪点大（等效 ISO 超过上限）时不硬拉亮度
         ev = LowLight.limited(ev: ev, iso: iso, normalEV: normalEV)
+        // 在自动冲洗末端回收中间调，取景与 RAW 共用。单独保留用户的 EV 补偿。
+        // 按预计输出的线性亮度判断，避免把拍摄时的高光预留再扣一次。
+        let gain = exp2f(ev)
+        let mid = median * gain
+        let strength = ColorMath.smoothstep(0.05, 0.16, mid)
+            * (1 - ColorMath.smoothstep(0.32, 0.55, mid))
+        // 深阴影多、强逆光或传感器已有大片截断时，优先保留主体亮度。
+        // 对暗部占比做软计数，避免黑衣、黑碗刚好跨过阈值时亮度跳变。
+        var shadows: Float = 0
+        for y in lum {
+            let level = y * gain
+            if level >= 0.025 { break }
+            shadows += 1 - ColorMath.smoothstep(0.005, 0.025, level)
+        }
+        let shadowGuard = ColorMath.smoothstep(0.02, 0.12, shadows / Float(n))
+        let clipGuard = ColorMath.smoothstep(0.03, 0.10, Float(clippedMeter.count) / Float(n))
+        let whiteGuard = ColorMath.smoothstep(0, 0.5, ev - beforeWhite)
+        ev -= strength * (1 - max(shadowGuard, clipGuard)) * (1 - 0.8 * whiteGuard) / 3
         return min(max(ev, -3), 5)
     }
 }

@@ -4,6 +4,27 @@ import XCTest
 @testable import ZeroSharpCamera
 
 final class ShutterTests: XCTestCase {
+    func testNaturalAutoBrightness() throws {
+        // 固定线性输入，对照 e602d2f 的自动曝光。普通光线最多回收 1/3 档。
+        func exposure(_ level: Float, _ high: Float, _ rows: Int, _ ev100: Float,
+                      protect: Bool = true) throws -> Float {
+            var pixels = [Float]()
+            for i in 0..<10_000 {
+                let y = i < rows * 100 ? high : level
+                pixels += [y, y, y * (rows == 0 ? 1 : 0.68), 1]
+            }
+            return try XCTUnwrap(AutoExposure.compute(rgba: pixels, width: 100, height: 100,
+                whiteLevel: 1, contrast: 1.25, frameEV100: ev100, protectBrightAreas: protect))
+        }
+        XCTAssertEqual(try exposure(0.12, 0.32, 20, 7), 0.269 - 0.31, accuracy: 0.03)
+        XCTAssertEqual(try exposure(0.12, 0.32, 20, 7, protect: false), 0.412 - 0.33, accuracy: 0.03)
+        XCTAssertEqual(try exposure(0.13, 0.36, 20, 12), 0.869 - 0.33, accuracy: 0.03)
+        XCTAssertEqual(try exposure(0.08, 0.24, 22, 4), 0.352 - 0.14, accuracy: 0.03)
+        XCTAssertEqual(try exposure(0.015, 0.055, 20, 1), 2.009, accuracy: 0.03)
+        XCTAssertEqual(try exposure(0.025, 0.95, 18, 10), 0.600, accuracy: 0.03)
+        XCTAssertEqual(try exposure(0.4, 0.4, 0, 15), 0.938, accuracy: 0.03)
+    }
+
     func testAutomaticMeteringAcrossBrightTableEdges() throws {
         func exposure(_ count: Int, _ high: Float, protect: Bool = true) throws -> Float {
             var pixels = [Float]()
