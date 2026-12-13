@@ -83,12 +83,17 @@ struct HighlightMeter {
     private(set) var reserve: Float = 0
     private var filtered: Float = 0
 
-    mutating func update(brightFraction: Float, clippingFraction: Float) -> Bool {
+    mutating func update(brightFraction: Float, clippingFraction: Float,
+                         middleFraction: Float = 0, meteredEV100: Float = 12) -> Bool {
         guard brightFraction.isFinite, clippingFraction.isFinite else { return false }
         // Require a broad bright region before trading subject exposure for highlights.
         let area = min(1, max(0, (brightFraction - 0.18) / 0.32))
         let clipping = min(1, max(0, (clippingFraction - 0.015) / 0.20))
-        let target = 0.65 * area * clipping
+        // At low measured light levels, avoid rendering a mostly lifted frame
+        // as bright as daylight. Do not reduce exposure for an already dark frame.
+        let dim = min(1, max(0, (9 - meteredEV100) / 3))
+        let lifted = min(1, max(0, (middleFraction - 0.45) / 0.38))
+        let target = max(0.65 * area * clipping, 0.38 * dim * lifted)
         filtered += (target - filtered) * (target > filtered ? 0.27 : 0.13)
         let step = (filtered * 8).rounded() / 8
         guard abs(step - reserve) >= 0.24 || (step == 0 && reserve != 0) else { return false }

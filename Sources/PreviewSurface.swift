@@ -6,6 +6,7 @@ import SwiftUI
 final class PreviewSurface {
     private let lock = NSLock()
     private var latest: CIImage?
+    private var unstyled: CIImage?
     private var sensor = CGRect(x: 0, y: 0, width: 3, height: 4)
 
     var sensorExtent: CGRect {
@@ -14,11 +15,18 @@ final class PreviewSurface {
         return sensor
     }
 
-    func submit(_ frame: CIImage, sensor: CGRect) {
+    func submit(_ frame: CIImage, sensor: CGRect, unstyled: CIImage) {
         lock.lock()
         latest = frame
+        self.unstyled = unstyled
         self.sensor = sensor
         lock.unlock()
+    }
+
+    func comparisonFrame() -> CIImage? {
+        lock.lock()
+        defer { lock.unlock() }
+        return unstyled
     }
 
     func take() -> CIImage? {

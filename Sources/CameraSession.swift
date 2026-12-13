@@ -514,14 +514,23 @@ final class CameraSession: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             DispatchQueue.main.async { [weak self] in self?.onStats?(bins, readable) }
             let elapsed = meteringApplyTime.isValid ? CMTimeSubtract(timestamp, meteringApplyTime).seconds : 1
             if meter == .continuous, captures.isEmpty, elapsed > 0.30, !device.isAdjustingExposure,
-               correction.update(brightFraction: stats.bright, clippingFraction: stats.clipping) {
+               correction.update(brightFraction: stats.bright, clippingFraction: stats.clipping,
+                                 middleFraction: stats.middle, meteredEV100: meteredEV100(device)) {
                 withDevice(applyBias)
             }
         }
         if settings.zebra || settings.peaking {
             frame = previewOverlay(frame, diagnosticInput: cropped)
         }
-        preview.submit(frame, sensor: source.extent)
+        preview.submit(frame, sensor: source.extent, unstyled: cropped)
+    }
+
+    private func meteredEV100(_ device: AVCaptureDevice) -> Float {
+        let exposureTime = device.exposureDuration.seconds
+        let f = Double(device.lensAperture)
+        let iso = Double(device.iso)
+        guard exposureTime.isFinite, exposureTime > 0, f > 0, iso > 0 else { return 12 }
+        return Float(log2(f * f / exposureTime * 100 / iso)) + (effectiveBias ?? 0)
     }
 
     private static func shutterLabel(_ seconds: Double) -> String {

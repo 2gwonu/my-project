@@ -20,6 +20,7 @@ struct ZeroSharpCameraApp: App {
 final class CameraModel: ObservableObject {
     let camera = CameraSession()
     let library = LUTLibrary()
+    let filmPreviewRenderer = FilmPreviewRenderer()
     @Published var settings = RenderSettings() { didSet { camera.update(settings) } }
     @Published var lens = Lens.wide
     @Published var switching = false
@@ -291,6 +292,11 @@ final class CameraModel: ObservableObject {
 
     private func apply(id: String, name: String, cube: Cube?) {
         selected = id
+        settings.look = Look(name: name, cube: cube, settings: lookSettings(id))
+        UserDefaults.standard.set(id, forKey: "selectedStyleID")
+    }
+
+    func lookSettings(_ id: String) -> LookSettings {
         let defaults = UserDefaults.standard
         let legacyID = entries.first(where: { $0.id == id }).map(Self.legacyID) ?? id
         let old = defaults.data(forKey: "styleAdjustments.v1")
@@ -300,11 +306,8 @@ final class CameraModel: ObservableObject {
         migrated.grain = min(1, max(0, old?.grain ?? 0))
         migrated.bloom = min(1, max(0, old?.bloom ?? 0))
         migrated.halation = min(1, max(0, old?.halation ?? 0))
-        let controls = defaults.data(forKey: "look.v2." + id)
+        return defaults.data(forKey: "look.v2." + id)
             .flatMap { try? JSONDecoder().decode(LookSettings.self, from: $0) } ?? migrated
-        settings.look = Look(name: name, cube: cube, settings: controls,
-                             protectLUTHighlights: id == "bundle:Early iPhone.cube")
-        defaults.set(id, forKey: "selectedStyleID")
     }
 
     func persistLook() {
@@ -385,7 +388,7 @@ struct CameraScreen: View {
 
     var body: some View {
         GeometryReader { geometry in
-            let available = max(120, geometry.size.height - 198)
+            let available = max(120, geometry.size.height - (quick == .looks ? 257 : 198))
             let height = min(available, geometry.size.width / model.settings.shape.ratio)
             VStack(spacing: 0) {
                 header
@@ -637,17 +640,10 @@ struct CameraScreen: View {
                 .padding(.horizontal, 18)
                 .tint(accent)
             case .looks:
-                ScrollView(.horizontal) {
-                    HStack(spacing: 8) {
-                        lookChip("原片", selected: model.selected == "original") { model.selectStyle(nil) }
-                        ForEach(model.entries) { entry in
-                            lookChip(entry.name, selected: model.selected == entry.id) { model.selectStyle(entry) }
-                        }
-                        lookChip("管理", selected: false) { sheet = .style }
-                    }
-                    .padding(.horizontal, 14)
-                }
-                .scrollIndicators(.hidden)
+                FilmPreviewStrip(surface: model.camera.preview, renderer: model.filmPreviewRenderer,
+                                 entries: model.entries, selected: model.selected, accent: accent,
+                                 url: model.library.url, adjustments: model.lookSettings,
+                                 select: model.selectStyle, manage: { sheet = .style })
             case nil:
                 if model.selected != "original" {
                     Button { quick = .looks } label: {
@@ -658,17 +654,7 @@ struct CameraScreen: View {
                 }
             }
         }
-        .frame(height: 28)
-    }
-
-    private func lookChip(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title).font(.caption2.weight(selected ? .semibold : .medium))
-                .padding(.horizontal, 10).frame(height: 26)
-                .background(selected ? accent : .white.opacity(0.1), in: Capsule())
-                .foregroundStyle(selected ? .black : .white)
-        }
-        .buttonStyle(.plain)
+        .frame(height: quick == .looks ? 87 : 28)
     }
 
     private var albumButton: some View {

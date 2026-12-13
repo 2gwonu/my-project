@@ -45,6 +45,23 @@ final class ImagingTests: XCTestCase {
         XCTAssertEqual(meter.reserve, 0)
     }
 
+    func testAutoMeterOnlyTamesLiftedMidtonesInDimLight() {
+        var indoor = HighlightMeter()
+        var outdoor = HighlightMeter()
+        var darkSubject = HighlightMeter()
+        for _ in 0..<12 {
+            _ = indoor.update(brightFraction: 0.1, clippingFraction: 0,
+                              middleFraction: 0.9, meteredEV100: 6)
+            _ = outdoor.update(brightFraction: 0.1, clippingFraction: 0,
+                               middleFraction: 0.9, meteredEV100: 12)
+            _ = darkSubject.update(brightFraction: 0.1, clippingFraction: 0,
+                                   middleFraction: 0.2, meteredEV100: 6)
+        }
+        XCTAssertGreaterThan(indoor.reserve, 0)
+        XCTAssertEqual(outdoor.reserve, 0)
+        XCTAssertEqual(darkSubject.reserve, 0)
+    }
+
     func testShoulderKeepsMidtonesAndCompressesExtendedHighlights() {
         let imaging = Imaging()
         let extent = CGRect(x: 0, y: 0, width: 8, height: 8)
@@ -70,23 +87,26 @@ final class ImagingTests: XCTestCase {
         }
     }
 
-    func testEarlyIPhoneRetainsSeparationBetweenVeryBrightSDRTones() throws {
+    func testMultipleLUTsRetainSeparationBetweenVeryBrightSDRTones() throws {
         let library = LUTLibrary()
-        let entry = try XCTUnwrap(library.bundled.first { $0.name == "Early iPhone" })
-        let cube = try Cube.read(XCTUnwrap(library.url(entry)))
-        let look = Look(name: entry.name, cube: cube, protectLUTHighlights: true)
         let imaging = Imaging()
         let bounds = CGRect(x: 0, y: 0, width: 8, height: 8)
-        let inputs: [CGFloat] = [0.86, 0.92, 1]
-        let values = inputs.map { brightness in
-            let source = CIImage(color: CIColor(red: brightness, green: brightness, blue: brightness,
-                                               alpha: 1, colorSpace: Imaging.linear)!).cropped(to: bounds)
-            return sample(imaging.render(source, look: look, tone: .displayReferred), x: 2,
-                          context: imaging.context)
+        let inputs: [CGFloat] = [0.82, 0.90, 1]
+        for name in ["Early iPhone", "Provia 100F", "Tri-X 400"] {
+            let entry = try XCTUnwrap(library.bundled.first { $0.name == name })
+            let cube = try Cube.read(XCTUnwrap(library.url(entry)))
+            XCTAssertNotNil(cube.highlightCeiling, name)
+            let look = Look(name: name, cube: cube)
+            let values = inputs.map { brightness in
+                let source = CIImage(color: CIColor(red: brightness, green: brightness, blue: brightness,
+                                                   alpha: 1, colorSpace: Imaging.linear)!).cropped(to: bounds)
+                return sample(imaging.render(source, look: look, tone: .displayReferred), x: 2,
+                              context: imaging.context)
+            }
+            XCTAssertGreaterThan(values[1] - values[0], 0.005, name)
+            XCTAssertGreaterThan(values[2] - values[1], 0.005, name)
+            XCTAssertLessThan(values[2], 0.995, name)
         }
-        XCTAssertGreaterThan(values[1] - values[0], 0.005)
-        XCTAssertGreaterThan(values[2] - values[1], 0.005)
-        XCTAssertLessThan(values[2], 0.995)
     }
 
     func testSyntheticDNGRenderAndExport() throws {
@@ -106,7 +126,7 @@ final class ImagingTests: XCTestCase {
             guard let entry = LUTLibrary().bundled.first(where: { $0.name == "Early iPhone" }),
                   let url = LUTLibrary().url(entry) else { XCTFail("缺少 Early iPhone"); return }
             var styled = RenderSettings()
-            styled.look = Look(name: entry.name, cube: try Cube.read(url), protectLUTHighlights: true)
+            styled.look = Look(name: entry.name, cube: try Cube.read(url))
             let early = try imaging.developed(data, settings: styled, seed: 0)
             let jpeg = try imaging.encode(early, metadata: [:], settings: styled)
             try jpeg.write(to: folder.appendingPathComponent(name + "-early-iphone.jpg"))

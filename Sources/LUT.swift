@@ -6,6 +6,7 @@ struct Cube {
     let values: Data
     let minimum: SIMD3<Float>
     let maximum: SIMD3<Float>
+    let highlightCeiling: Float?
 
     static func read(_ url: URL) throws -> Cube {
         guard let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize,
@@ -19,21 +20,21 @@ struct Cube {
         var values: [Float] = []
         var minimum = SIMD3<Float>(repeating: 0)
         var maximum = SIMD3<Float>(repeating: 1)
-        for rawLine in source.split(whereSeparator: \.isNewline) {
-            let line = rawLine.prefix { $0 != "#" }
-            let parts = line.split(whereSeparator: \.isWhitespace)
-            guard let keyword = parts.first else { continue }
-            switch keyword {
+        for rawLine in source.utf8.split(whereSeparator: { $0 == 10 || $0 == 13 }) {
+            let line = rawLine.prefix { $0 != 35 }
+            let parts = line.split { $0 == 32 || $0 == 9 || $0 == 13 }
+            guard let first = parts.first else { continue }
+            switch String(decoding: first, as: UTF8.self) {
             case "TITLE": continue
             case "LUT_3D_SIZE":
-                guard dimension == 0, parts.count == 2, let n = Int(parts[1]), (2...64).contains(n) else {
+                guard dimension == 0, parts.count == 2, let n = Int(String(decoding: parts[1], as: UTF8.self)), (2...64).contains(n) else {
                     throw CameraError.invalidLUT
                 }
                 dimension = n
                 values.reserveCapacity(n * n * n * 4)
             case "DOMAIN_MIN", "DOMAIN_MAX":
                 let vector = try triplet(parts.dropFirst())
-                if keyword == "DOMAIN_MIN" { minimum = vector } else { maximum = vector }
+                if first.elementsEqual("DOMAIN_MIN".utf8) { minimum = vector } else { maximum = vector }
             default:
                 guard dimension > 0, values.count < dimension * dimension * dimension * 4 else {
                     throw CameraError.invalidLUT
@@ -46,12 +47,38 @@ struct Cube {
         guard dimension > 0, values.count == dimension * dimension * dimension * 4,
               range.x.isFinite, range.y.isFinite, range.z.isFinite,
               range.x > 0, range.y > 0, range.z > 0 else { throw CameraError.invalidLUT }
+        let ceiling = minimum == SIMD3<Float>(repeating: 0) && maximum == SIMD3<Float>(repeating: 1)
+            ? neutralHighlightCeiling(values, size: dimension) : nil
         return Cube(dimension: dimension, values: values.withUnsafeBytes { Data($0) },
-                    minimum: minimum, maximum: maximum)
+                    minimum: minimum, maximum: maximum, highlightCeiling: ceiling)
     }
 
-    private static func triplet(_ parts: ArraySlice<Substring>) throws -> SIMD3<Float> {
-        let numbers = parts.compactMap { Float($0) }
+    // Measure where the top of the neutral ramp starts to run out of headroom.
+    // Give a normally encoded identity ramp its original white point.
+    private static func neutralHighlightCeiling(_ values: [Float], size: Int) -> Float? {
+        guard size >= 8 else { return nil }
+        let diagonalStride = (1 + size + size * size) * 4
+        func peak(_ i: Int) -> Float {
+            let start = i * diagonalStride
+            return max(values[start], max(values[start + 1], values[start + 2]))
+        }
+        let white = peak(size - 1)
+        guard white >= 0.97 else { return nil }
+        let threshold = min(0.985, white - 0.002)
+        for i in 1..<size {
+            let previous = peak(i - 1)
+            let current = peak(i)
+            guard previous < threshold, current >= threshold else { continue }
+            let crossing = (Float(i - 1) + (threshold - previous) / (current - previous)) / Float(size - 1)
+            guard crossing < threshold - 0.015 else { return nil }
+            let encoded = max(0.85, crossing - 0.028)
+            return pow((encoded + 0.055) / 1.055, 2.4)
+        }
+        return nil
+    }
+
+    private static func triplet(_ parts: ArraySlice<String.UTF8View.SubSequence>) throws -> SIMD3<Float> {
+        let numbers = parts.compactMap { Float(String(decoding: $0, as: UTF8.self)) }
         guard parts.count == 3, numbers.count == 3, numbers.allSatisfy(\.isFinite) else {
             throw CameraError.invalidLUT
         }
@@ -71,7 +98,6 @@ struct Look {
     var name = "原片"
     var cube: Cube?
     var settings = LookSettings()
-    var protectLUTHighlights = false
 }
 
 struct LUTEntry: Identifiable, Codable {
