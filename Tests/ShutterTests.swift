@@ -177,7 +177,7 @@ final class ShutterTests: XCTestCase {
         for lens in [LensKind.wide, .ultraWide, .tele] {
             state.lens = lens
             preview.setMetering(CameraMetering(lens: lens, mode: .continuous,
-                                               userEV: 0, reserve: -0.7, protect: true, calibration: true))
+                                               userEV: 0, reserve: -0.7, protect: true))
             preview.update(state)
             XCTAssertNil(preview.currentExposureKey)
             preview.process(pixelBuffer: buffer, exposureKey: 7, lens: lens)
@@ -185,7 +185,7 @@ final class ShutterTests: XCTestCase {
             preview.process(pixelBuffer: buffer, exposureKey: 2, lens: lens == .wide ? .tele : .wide)
             XCTAssertEqual(preview.currentExposureKey, 7)
             let spot = CameraMetering(lens: lens, mode: .spot,
-                                       userEV: 1, reserve: -0.7, protect: true, calibration: true)
+                                       userEV: 1, reserve: -0.7, protect: true)
             XCTAssertEqual(spot.reserve, 0)
             XCTAssertFalse(spot.protect)
             preview.setMetering(spot)

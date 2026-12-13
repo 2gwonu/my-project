@@ -112,11 +112,10 @@ final class PreviewProcessor {
     private let lock = NSLock()
     private var state = PreviewState()
     private var needsEVReset = false
-    private var latestStats: ImageStats?
+    private var calibrationFrame: PreviewCalibrationSample?
     private var publishedWB = SIMD3<Float>(1, 1, 1)
     private var sceneKelvin: (lens: LensKind, value: Float)?
     private var metering: CameraMetering?
-    private var statsKey: Float?
 
     // 以下只在视频队列访问
     private var frameIndex: UInt64 = 0
@@ -138,7 +137,7 @@ final class PreviewProcessor {
             resetLocked()
         }
         if state.aspect != newState.aspect || state.crop != newState.crop {
-            latestStats = nil
+            calibrationFrame = nil
             if state.aspect != newState.aspect { needsEVReset = true }
         }
         state = newState
@@ -156,11 +155,12 @@ final class PreviewProcessor {
         lock.lock()
         defer { lock.unlock() }
         guard metering != next else { return }
-        if metering?.lens != next.lens || metering?.mode != next.mode {
+        if metering?.lens != next.lens {
             resetLocked()
+        } else if metering?.mode != next.mode {
+            latestExposureKey = nil
         }
-        latestStats = nil
-        statsKey = nil
+        calibrationFrame = nil
         metering = next
     }
 
@@ -173,7 +173,7 @@ final class PreviewProcessor {
     private func resetLocked() {
         needsEVReset = true
         latestExposureKey = nil
-        latestStats = nil
+        calibrationFrame = nil
         publishedWB = SIMD3(repeating: 1)
     }
 
@@ -185,12 +185,13 @@ final class PreviewProcessor {
     }
 
     /// 校准统计和光线档位必须来自同一分析帧。
-    func calibrationSample(for meter: CameraMetering, crop: CGFloat, aspect: FrameAspect) -> (ImageStats?, Float?) {
+    func calibrationSample(for meter: CameraMetering, crop: CGFloat, aspect: FrameAspect) -> PreviewCalibrationSample? {
         lock.lock()
         defer { lock.unlock() }
         guard !needsEVReset, metering == meter, state.lens == meter.lens,
-              state.crop == crop, state.aspect == aspect, let latestStats else { return (nil, nil) }
-        return (latestStats, statsKey)
+              state.crop == crop, state.aspect == aspect, let calibrationFrame,
+              ProcessInfo.processInfo.systemUptime - calibrationFrame.observedAt <= 0.35 else { return nil }
+        return calibrationFrame
     }
 
     private var latestExposureKey: Float?
@@ -298,13 +299,13 @@ final class PreviewProcessor {
         let targetOffset = exposureKey.flatMap { st.exposureOffsets?.value(at: $0) } ?? 0
         smoothedOffset += 0.15 * (targetOffset - smoothedOffset)
         // 传感器曝光已经反映在视频帧里。这里只修正视频与 RAW 的响应差异。
-        var frame = FrameParameters(autoEV: meter.automatic ? smoothedOffset : 0,
+        var frame = FrameParameters(autoEV: smoothedOffset,
                                     whiteLevel: ToneCurve.previewWhiteLevel,
                                     outputGamut: .sRGB,
                                     grainEnabled: st.grainEnabled,
                                     seed: 37, // 静止画面不让颗粒和抖动每帧闪动，成片仍逐张随机
                                     dither: true,
-                                    calibration: meter.automatic ? st.calibration : nil,
+                                    calibration: st.calibration,
                                     wbGains: smoothedWB)
         // 很暗处颜色淡出：和成片同一规则（按这一帧的 ISO）
         if let iso = frameISO ?? lastFrameISO { frame.darkChromaFade = LowLight.fade(iso: iso); lastFrameISO = iso }
@@ -352,8 +353,9 @@ final class PreviewProcessor {
             let s = ImageStats.compute(rgba8: pre.bytes, width: pre.width, height: pre.height)
             lock.lock()
             if !needsEVReset && metering == meter && state.lens == st.lens && state.aspect == st.aspect && state.crop == st.crop {
-                latestStats = s
-                statsKey = exposureKey
+                calibrationFrame = meteringSample.map {
+                    PreviewCalibrationSample(stats: s, exposureKey: exposureKey, exposure: $0, observedAt: now)
+                }
             }
             lock.unlock()
         }

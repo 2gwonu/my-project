@@ -1,6 +1,14 @@
 import AVFoundation
 import CoreLocation
 import Foundation
+import ImageIO
+
+struct PreviewCalibrationSample {
+    let stats: ImageStats
+    let exposureKey: Float?
+    let exposure: MeteringSample
+    let observedAt: TimeInterval
+}
 
 /// 拍摄那一刻的全部上下文：风格、曝光补偿、镜头、取景帧统计（用于自动校准）、保存设置。
 struct CaptureContext {
@@ -12,9 +20,9 @@ struct CaptureContext {
     let lens: LensKind
     /// 中心裁切倍数（连续变焦）
     let crop: CGFloat
-    var previewStats: ImageStats? = nil
-    /// 按快门那一刻的光线档位（取景框暗处曝光修正用）
-    var exposureKey: Float? = nil
+    var calibrationSample: PreviewCalibrationSample? = nil
+    var previewStats: ImageStats? { calibrationSample?.stats }
+    var exposureKey: Float? { calibrationSample?.exposureKey }
     var settings: ProcessingSettings
     let isMonochrome: Bool
     /// 拍摄地点（设置里打开“记录拍摄地点”且有可靠定位时才有）
@@ -43,7 +51,7 @@ enum CaptureError: LocalizedError {
 }
 
 final class PhotoCaptureDelegate: NSObject, AVCapturePhotoCaptureDelegate {
-    private let context: CaptureContext
+    private var context: CaptureContext
     private let willCapture: () -> Void
     private let completion: (Result<CapturedRAW, Error>) -> Void
     /// 拍完后报告实际得到的 RAW 尺寸（用于判断 ProRAW 少处理模式是否拿到了 4800 万）
@@ -71,6 +79,15 @@ final class PhotoCaptureDelegate: NSObject, AVCapturePhotoCaptureDelegate {
         }
         if photo.isRawPhoto, let data = photo.fileDataRepresentation() {
             dng = data
+            if let sample = context.calibrationSample {
+                let exif = photo.metadata[kCGImagePropertyExifDictionary as String] as? [String: Any]
+                let iso = (exif?[kCGImagePropertyExifISOSpeedRatings as String] as? [NSNumber])?.first?.floatValue
+                let seconds = (exif?[kCGImagePropertyExifExposureTime as String] as? NSNumber)?.doubleValue
+                if !sample.exposure.matches(iso: iso ?? 0, seconds: seconds ?? 0) ||
+                    ProcessInfo.processInfo.systemUptime - sample.observedAt > 2 {
+                    context.calibrationSample = nil
+                }
+            }
         }
         // 用“光学防抖包围曝光”拍的照片，系统会报告这一张光学防抖实际有没有工作
         if photo.bracketSettings != nil {

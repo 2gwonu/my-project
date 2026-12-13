@@ -63,14 +63,14 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     private let highlightGuard = HighlightGuard()
     private var highlightProtect = false
     /// 是否允许自动曝光控制留出高光与胶片余量
-    private var captureReserve = false
+    private var exposureProtectionEnabled = false
     /// 点按测光中（高光保护暂停）
     private var meteringMode: CameraMetering.Mode = .continuous
     private var spotActive: Bool { meteringMode == .spot }
     private var meteringGeneration = 0
     private var pendingBias: Float?
     private var biasCommand = 0
-    /// 胶片宽容度预留（EV，≥ 0）：负片 / 黑白负片风格拍摄时额外少曝光这么多，冲洗时自动亮度补回
+    /// 负片 / 黑白负片希望留出的设备曝光余量（EV，≥ 0）
     private var filmHeadroom: Float = 0
     /// 上一次实际加到设备上的额外补偿（高光保护 + 宽容度预留）
     private var metering: CameraMetering?
@@ -180,8 +180,8 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     /// 自动曝光保护总开关。
     func setCaptureReserve(_ on: Bool) {
         sessionQueue.async { [self] in
-            guard captureReserve != on else { return }
-            captureReserve = on
+            guard exposureProtectionEnabled != on else { return }
+            exposureProtectionEnabled = on
             applyTotalBias()
         }
     }
@@ -205,10 +205,10 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     /// 额外曝光补偿（≤ 0）= 高光保护 + 宽容度预留，按 ISO 限幅：
     /// 光线好时（ISO < 400）合计最多少曝光 2 档（低 ISO 下补回 2 档的噪点很少），越暗允许得越少，避免暗部噪点太多。
     private func extraBias(iso: Float, device: AVCaptureDevice) -> Float {
-        guard captureReserve, meteringMode == .continuous else { return 0 }
+        guard exposureProtectionEnabled, meteringMode == .continuous else { return 0 }
         let floor: Float = iso >= 3200 ? -0.3 : (iso >= 1600 ? -0.5 : (iso >= 800 ? -1.0 : (iso >= 400 ? -1.5 : -2.0)))
         let guardBias = highlightProtect ? highlightGuard.bias : 0
-        let requested = min(max(guardBias - filmHeadroom, min(floor, guardBias)), 0)
+        let requested = min(guardBias, max(-filmHeadroom, floor))
         return LiveMetering.effectiveReserve(userEV: currentBias, requested: requested,
                                               range: device.minExposureTargetBias...device.maxExposureTargetBias)
     }
@@ -244,7 +244,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         }
         let next = CameraMetering(lens: LensKind.forDevice(device), mode: meteringMode,
                                   userEV: currentBias, reserve: extra, protect: highlightProtect,
-                                  calibration: captureReserve, generation: generation)
+                                  generation: generation)
         metering = next
         preview.setMetering(next)
         onHighlightBias?(next.reserve)
@@ -1168,7 +1168,6 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
                 }
                 device.isSubjectAreaChangeMonitoringEnabled = false
                 device.unlockForConfiguration()
-
             }
         })
     }
@@ -1399,12 +1398,12 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             var context = requested
             context.settings.autoBrightness = false
             context.settings.hardwareExposure = true
-            context.settings.cameraMetered = meter.automatic
+            context.settings.cameraMetered = meter.learnsCalibration
             context.settings.protectBrightAreas = meter.protect
             context.settings.captureOffset = meter.reserve
             context.biasEV = meter.userEV
-            if context.chartCalibration || meter.automatic {
-                (context.previewStats, context.exposureKey) = preview.calibrationSample(
+            if pendingBias == nil, context.chartCalibration || meter.learnsCalibration {
+                context.calibrationSample = preview.calibrationSample(
                     for: meter, crop: context.crop, aspect: context.settings.aspect)
             }
             // Bayer 模式：只拍单帧 Bayer RAW，不请求处理后的照片，因此不会触发 Deep Fusion / Smart HDR 等多帧合成。

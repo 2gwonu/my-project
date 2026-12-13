@@ -30,7 +30,7 @@ struct ReadoutBar: View {
     @ObservedObject var readout: LiveReadout
     let spotMetering: Bool
     let highlightBias: Float
-    /// 高光保护在宽容度预留之外又压暗了（橙色）；只是胶片宽容度预留时用普通颜色
+    /// 高光保护要求的余量大于胶片风格（橙色）；只是胶片宽容度预留时用普通颜色
     let guardActive: Bool
     /// 有手动对焦 / 手动曝光（读数显示黄色，前面带 M）
     var manual = false

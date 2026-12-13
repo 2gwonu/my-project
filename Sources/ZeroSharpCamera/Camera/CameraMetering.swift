@@ -11,18 +11,18 @@ struct CameraMetering: Equatable, Sendable {
     let userEV: Float
     let reserve: Float
     let protect: Bool
-    let automatic: Bool
+    let learnsCalibration: Bool
     let generation: Int
 
     init(lens: LensKind, mode: Mode, userEV: Float, reserve: Float, protect: Bool,
-         calibration: Bool, generation: Int = 0) {
+         generation: Int = 0) {
         self.lens = lens.physical
         self.mode = mode
         self.userEV = userEV
         self.generation = generation
         self.reserve = mode == .continuous || mode == .locked ? min(reserve, 0) : 0
         self.protect = mode == .continuous && protect
-        automatic = mode == .continuous && calibration
+        learnsCalibration = mode == .continuous
     }
 }
 

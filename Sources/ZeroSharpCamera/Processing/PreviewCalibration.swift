@@ -165,9 +165,9 @@ struct ExposureOffsetTable: Codable, Equatable {
 }
 
 final class CalibrationStore {
-    // 旧版混入了点测光与手动曝光的亮度曲线，保留颜色校准，分镜头重学亮度。
-    private let key = "previewCalibration.v3"
-    private let exposureKey = "previewExposureOffsets.v3"
+    // 旧亮度模型包含冲洗时的场景增益。保留分镜头颜色模型，从视频和 RAW 的新响应重学亮度。
+    private let key = "previewCalibration.v4"
+    private let exposureKey = "previewExposureOffsets.v4"
     private var map: [String: CalibrationCurve] = [:]
     private var exposure: [String: ExposureOffsetTable] = [:]
 
@@ -175,7 +175,8 @@ final class CalibrationStore {
         if let data = UserDefaults.standard.data(forKey: key),
            let decoded = try? JSONDecoder().decode([String: CalibrationCurve].self, from: data) {
             map = decoded
-        } else if let data = UserDefaults.standard.data(forKey: "previewCalibration.v2"),
+        } else if let data = (UserDefaults.standard.data(forKey: "previewCalibration.v3")
+                    ?? UserDefaults.standard.data(forKey: "previewCalibration.v2")),
                   let old = try? JSONDecoder().decode([String: CalibrationCurve].self, from: data) {
             map = old.mapValues { saved in
                 var fresh = saved
@@ -211,6 +212,7 @@ final class CalibrationStore {
     /// 记录曝光差。返回 true 表示这次是“曝光不一致”，调用方不要再用它更新校准曲线。
     @discardableResult
     func updateExposure(lensKey: String, exposureKey key: Float, delta: Float) -> Bool {
+        guard key.isFinite, abs(key) < 32, delta.isFinite else { return true }
         var table = exposureTable(for: lensKey)
         let big = abs(delta) >= Self.exposureMismatchEV
         // 只有“取景框比成片亮”才新建记录；已有记录的档位可以双向微调（但不会超过 0）。

@@ -347,6 +347,16 @@ final class ImagingTests: XCTestCase {
                     try writePNG(result.image, to: outDir.appendingPathComponent("\(name)__live_\(suffix).png"))
                 }
             }
+            let hardwareSettings: ProcessingSettings = {
+                var config = settings
+                config.hardwareExposure = true
+                return config
+            }()
+            if let original = realStyles.first(where: { $0.id == FilmStyle.original.id }) {
+                let result = try developer.develop(dng: dng, look: look(original, store: store, grain: false),
+                    biasEV: 0, crop: 1, settings: hardwareSettings, scale: 0.5, encode: false)
+                try writePNG(result.image, to: outDir.appendingPathComponent("\(name)__live_hardware.png"))
+            }
             for style in realStyles {
                 // 原片和 Portra 400 全尺寸（检查 1200 万像素大图的渲染），其他半尺寸（模拟器里全尺寸一张约 2 分钟）
                 let full = style.id == FilmStyle.original.id || style.name == "Portra 400"

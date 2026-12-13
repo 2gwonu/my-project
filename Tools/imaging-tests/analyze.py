@@ -400,9 +400,9 @@ if reals:
             flag('问题', f"{o['scene']} {o['style']}：纯白面积 {100 * w:.0f}%，原片只有 {100 * base:.0f}%（高光丢层次）")
     P('')
 
-    P('同一份公开 RAW 的冲洗对照。两种现场模式共用原始曝光，无法模拟选择不同测光点后的硬件变化。')
+    P('同一份公开 RAW 的冲洗对照。normal 与 spot 为旧版路径，hardware 为本分支现场路径。三者共用原始曝光。')
     for scene in sorted(set(o['scene'] for o in reals)):
-        for mode in ['normal', 'spot']:
+        for mode in ['normal', 'spot', 'hardware']:
             path = os.path.join(OUT, f'{scene}__live_{mode}.png')
             if os.path.isfile(path):
                 im = np.asarray(Image.open(path).convert('RGB'))
@@ -440,9 +440,9 @@ scs = [s for s in ['chart_D65', 'chart_D65_iso800', 'chart_D65_iso3200', 'chart_
 sheet([out_for(s)['file'] for s in scs], scs, 'sheet_scenes_original.jpg')
 if reals:
     for scene in sorted(set(o['scene'] for o in reals)):
-        files = [scene + '__' + suffix + '.png' for suffix in ['original', 'live_normal', 'live_spot']]
+        files = [scene + '__' + suffix + '.png' for suffix in ['original', 'live_normal', 'live_spot', 'live_hardware']]
         if all(os.path.isfile(os.path.join(OUT, f)) for f in files):
-            sheet(files, ['Standard RAW', 'Camera AE', 'Spot (same RAW)'], 'sheet_meter_' + scene + '.jpg', cols=3, w=440)
+            sheet(files, ['Standard RAW', 'Legacy continuous AE', 'Legacy spot AE', 'Hardware exposure'], 'sheet_meter_' + scene + '.jpg', cols=2, w=440)
     sheet([o['file'] for o in reals], [o['scene'] + ' ' + o['style'] for o in reals], 'sheet_real.jpg', cols=3, w=520)
     # 局部放大（房子、红车和下半片天空），看颜色细节：按相对位置裁切，原尺寸和半尺寸的成片裁到同一块
     crops = []

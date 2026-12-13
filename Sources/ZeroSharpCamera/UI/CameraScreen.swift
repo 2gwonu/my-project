@@ -262,7 +262,7 @@ struct CameraScreen: View {
                         .onChanged { value in
                             // 在取景框上下滑动调整曝光补偿（双指缩放时不调）
                             // 全手动曝光时补偿不起作用
-                            guard pinchStartZoom == nil, !(model.manualISO != nil && model.manualShutter != nil) else { return }
+                            guard pinchStartZoom == nil, !model.exposureLocked, !(model.manualISO != nil && model.manualShutter != nil) else { return }
                             if dragStartBias == nil { dragStartBias = model.exposureBias }
                             let start = dragStartBias ?? 0
                             let delta = Float(-value.translation.height / 220)
@@ -344,7 +344,7 @@ struct CameraScreen: View {
                 Spacer()
                 Group {
                     switch panel {
-                    case .some(.exposure): ExposurePanel(model: model)
+                    case .some(.exposure): ExposurePanel(model: model).disabled(model.exposureLocked)
                     case .some(.whiteBalance): WhiteBalancePanel(model: model, settings: settings)
                     case .some(.manual): ManualPanel(model: model, settings: settings)
                     case .none: EmptyView()
