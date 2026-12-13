@@ -20,6 +20,8 @@ targets:
       path: Support/Info.plist
       properties:
         CFBundleDisplayName: 零锐化相机
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         CFBundleDevelopmentRegion: zh-Hans
         UILaunchScreen: {}
         UIRequiresFullScreen: true
