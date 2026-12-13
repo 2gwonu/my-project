@@ -3,12 +3,12 @@ import CoreGraphics
 import Foundation
 
 enum CameraError: LocalizedError {
-    case noCamera, denied, rawUnavailable, busy, invalidLUT, decode, encode, save, lens, proRAW
+    case noCamera, denied, notReady, busy, invalidLUT, decode, encode, save, lens, proRAW
     var errorDescription: String? {
         switch self {
         case .noCamera: return "此设备无法启动相机。"
         case .denied: return "请在系统设置中允许使用相机。"
-        case .rawUnavailable: return "当前镜头没有可用的 Bayer RAW 格式。"
+        case .notReady: return "相机尚未就绪，请稍候再拍。"
         case .busy: return "正在切换镜头或处理照片，请稍候。"
         case .invalidLUT: return "需要有效的 2–64 阶三维 .cube 文件。"
         case .decode: return "无法解码 RAW。"

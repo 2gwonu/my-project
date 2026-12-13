@@ -36,7 +36,7 @@ struct Finder: UIViewRepresentable {
     let tap: (CGPoint) -> Void
     let hold: (CGPoint) -> Void
 
-    func makeCoordinator() -> Display { Display(surface: surface, tap: tap, hold: hold) }
+    func makeCoordinator() -> Display { Display(surface: surface, shutter: shutter, tap: tap, hold: hold) }
 
     func makeUIView(context: Context) -> MTKView {
         let renderer = context.coordinator
@@ -55,13 +55,14 @@ struct Finder: UIViewRepresentable {
         view.addGestureRecognizer(meter)
         if #available(iOS 17.2, *) {
             view.addInteraction(AVCaptureEventInteraction { event in
-                if event.phase == .ended { shutter() }
+                if event.phase == .ended { renderer.shutter() }
             })
         }
         return view
     }
 
     func updateUIView(_ view: MTKView, context: Context) {
+        context.coordinator.shutter = shutter
         context.coordinator.tap = tap
         context.coordinator.hold = hold
     }
@@ -72,11 +73,13 @@ struct Finder: UIViewRepresentable {
         private lazy var commands = device?.makeCommandQueue()
         private let surface: PreviewSurface
         private let inFlight = DispatchSemaphore(value: 2)
+        var shutter: () -> Void
         var tap: (CGPoint) -> Void
         var hold: (CGPoint) -> Void
 
-        init(surface: PreviewSurface, tap: @escaping (CGPoint) -> Void, hold: @escaping (CGPoint) -> Void) {
+        init(surface: PreviewSurface, shutter: @escaping () -> Void, tap: @escaping (CGPoint) -> Void, hold: @escaping (CGPoint) -> Void) {
             self.surface = surface
+            self.shutter = shutter
             self.tap = tap
             self.hold = hold
         }

@@ -32,7 +32,7 @@ final class CameraModel: ObservableObject {
     @Published var tint: Float = 0
     @Published var pro = false
     @Published var countdown = 0
-    @Published var status = "正在连接相机"
+    @Published var status = ""
     @Published var telemetry = "—"
     @Published var histogram: [Float] = []
     @Published var marker: CGPoint?
@@ -41,7 +41,12 @@ final class CameraModel: ObservableObject {
     @Published var entries: [LUTEntry] = []
     @Published var selected = "original"
     @Published var roll = 0.0
-    @Published var ready = false
+    @Published var format = "连接相机"
+    @Published var shutterPending = false
+    @Published var flash = false
+    @Published var thumbnail: UIImage?
+    private var noticeTask: Task<Void, Never>?
+    private var flashTask: Task<Void, Never>?
     private var countdownTask: Task<Void, Never>?
     private var selectionToken = UUID()
     private let motion = CMMotionManager()
@@ -56,16 +61,31 @@ final class CameraModel: ObservableObject {
         settings.histogram = defaults.bool(forKey: "showHistogram")
         settings.zebra = defaults.bool(forKey: "zebra")
         camera.update(settings)
-        camera.onStatus = { [weak self] value in self?.status = value }
+        camera.onFormat = { [weak self] value in self?.format = value }
+        camera.onStatus = { [weak self] value in self?.notice(value, seconds: 5) }
+        camera.onShutter = { [weak self] in
+            guard let self else { return }
+            self.flashTask?.cancel()
+            self.flash = true
+            self.flashTask = Task {
+                do { try await Task.sleep(for: .milliseconds(90)) } catch { return }
+                self.flash = false
+            }
+            self.notice("正在冲洗…", seconds: 6)
+        }
         camera.onStats = { [weak self] bins, line in
             self?.histogram = bins
             self?.telemetry = line
-            self?.ready = true
         }
         camera.onResult = { [weak self] result in
+            guard let self else { return }
+            self.shutterPending = false
             switch result {
-            case .success: self?.refreshPhotos()
-            case let .failure(error): self?.status = error.localizedDescription
+            case .success:
+                self.refreshPhotos()
+                self.notice("已保存到拍摄记录")
+            case let .failure(error):
+                self.notice(error.localizedDescription, seconds: 5)
             }
         }
         reloadLUTs()
@@ -90,7 +110,7 @@ final class CameraModel: ObservableObject {
 
     func stop() {
         cancelTimer()
-        ready = false
+        format = "相机暂停"
         motion.stopAccelerometerUpdates()
         camera.stop()
     }
@@ -152,17 +172,36 @@ final class CameraModel: ObservableObject {
     }
 
     func shoot(timer: Int) {
-        guard ready, !switching else { return }
         if countdown > 0 { cancelTimer(); return }
-        guard timer > 0 else { camera.shoot(); return }
+        guard !switching, !shutterPending else {
+            notice(switching ? "正在切换镜头…" : "正在拍摄或冲洗…")
+            return
+        }
+        guard timer > 0 else { fire(); return }
         countdown = timer
         countdownTask = Task {
             while countdown > 0 {
                 do { try await Task.sleep(for: .seconds(1)) } catch { return }
                 countdown -= 1
             }
-            guard ready, !switching else { return }
-            camera.shoot()
+            guard !switching else { notice("镜头仍在切换，请重新拍摄"); return }
+            fire()
+        }
+    }
+
+    private func fire() {
+        shutterPending = true
+        notice("正在拍摄…", seconds: 8)
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        camera.shoot()
+    }
+
+    func notice(_ message: String, seconds: Int = 3) {
+        noticeTask?.cancel()
+        status = message
+        noticeTask = Task {
+            do { try await Task.sleep(for: .seconds(seconds)) } catch { return }
+            if status == message { status = "" }
         }
     }
 
@@ -265,6 +304,7 @@ final class CameraModel: ObservableObject {
 
     func refreshPhotos() {
         photos = CaptureVault.list()
+        thumbnail = photos.first?.thumbnail(maxSize: 130)
     }
 
     func develop(_ photo: LegacyPhoto, ev: Float) {
@@ -304,6 +344,10 @@ struct CameraScreen: View {
     @AppStorage("showLevel") private var level = false
     @AppStorage("selfTimer") private var timer = 0
     @State private var sheet: Panel?
+    @State private var quick: Quick?
+    @State private var lastRear = Lens.wide
+
+    private enum Quick { case exposure, looks }
     @State private var startingZoom: CGFloat?
     @State private var importingLUT = false
     @State private var importingRAW = false
@@ -329,23 +373,27 @@ struct CameraScreen: View {
 
     var body: some View {
         GeometryReader { geometry in
-            let available = max(100, geometry.size.height - 195)
+            let available = max(120, geometry.size.height - 198)
             let height = min(available, geometry.size.width / model.settings.shape.ratio)
             VStack(spacing: 0) {
-                HStack {
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text("零锐化相机").font(.headline)
-                        Text(model.status).font(.caption2.monospaced()).foregroundStyle(accent).lineLimit(2)
+                header
+                Spacer(minLength: 0)
+                finder
+                    .frame(width: height * model.settings.shape.ratio, height: height)
+                    .overlay(alignment: .bottom) { lensStrip.padding(.bottom, 10) }
+                    .overlay(alignment: .top) {
+                        if !model.status.isEmpty {
+                            Text(model.status)
+                                .font(.caption.weight(.medium))
+                                .multilineTextAlignment(.center)
+                                .padding(.horizontal, 12).padding(.vertical, 7)
+                                .background(.black.opacity(0.8), in: Capsule())
+                                .padding(8)
+                                .allowsHitTesting(false)
+                        }
                     }
-                    Spacer()
-                    button("slider.horizontal.3", "设置") { sheet = .settings }
-                }
-                .padding(.horizontal, 18)
-                .frame(height: 52)
                 Spacer(minLength: 0)
-                finder.frame(width: height * model.settings.shape.ratio, height: height)
-                Spacer(minLength: 0)
-                controls.padding(.horizontal, 16)
+                controls
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -354,7 +402,8 @@ struct CameraScreen: View {
         .preferredColorScheme(.dark)
         .task { if phase == .active { model.start() } }
         .onChange(of: phase) { _, value in
-            if value == .active { model.start() } else { model.stop() }
+            if value == .active { model.start() }
+            if value == .background { model.stop() }
         }
         .sheet(item: $sheet) { item in panel(item) }
         .fileImporter(isPresented: $importingLUT, allowedContentTypes: [.item]) { result in
@@ -374,7 +423,7 @@ struct CameraScreen: View {
     private var finder: some View {
         GeometryReader { geo in
             Finder(surface: model.camera.preview, shutter: {
-                if sheet == nil && phase == .active { model.shoot(timer: timer) }
+                if sheet == nil && phase == .active && !importingLUT && !importingRAW { model.shoot(timer: timer) }
             }, tap: model.focus, hold: { model.setMeter(.spot($0)) })
             .gesture(MagnifyGesture().onChanged { value in
                 if startingZoom == nil { startingZoom = model.settings.zoom }
@@ -420,55 +469,225 @@ struct CameraScreen: View {
                     .allowsHitTesting(false)
                 }
             }
+            .overlay { Color.black.opacity(model.flash ? 0.68 : 0).allowsHitTesting(false) }
             .clipped()
             .border(.white.opacity(0.13), width: 1)
         }
     }
 
-    private var controls: some View {
-        VStack(spacing: 7) {
-            HStack {
-                Text(model.telemetry).font(.caption2.monospaced()).foregroundStyle(.secondary)
-                Spacer()
-                if case .spot = model.meter {
-                    Button("取消点测光") { model.setMeter(.continuous) }
-                        .font(.caption).foregroundStyle(accent)
-                } else if model.meter == .locked {
-                    Button("解除曝光锁") { model.setMeter(.continuous) }
-                        .font(.caption).foregroundStyle(accent)
+    private var header: some View {
+        HStack(spacing: 12) {
+            Text(model.format == "Bayer RAW · 单帧" ? "RAW" : model.format)
+                .font(.system(.caption2, design: .monospaced).weight(.semibold))
+                .lineLimit(1)
+                .padding(.horizontal, 9).padding(.vertical, 6)
+                .background(Color.white.opacity(0.11), in: RoundedRectangle(cornerRadius: 5))
+            Spacer()
+            Menu {
+                Picker("画幅", selection: $model.settings.shape) {
+                    ForEach(FrameShape.allCases) { Text($0.rawValue).tag($0) }
                 }
-                if model.settings.zoom != 1 && model.lens != .crop {
-                    Text(String(format: "%.1f×", Double(model.settings.zoom))).font(.caption2.monospaced())
+                Picker("自拍计时", selection: $timer) {
+                    Text("关闭计时").tag(0)
+                    Text("3 秒").tag(3)
+                    Text("10 秒").tag(10)
                 }
+                Toggle("网格", isOn: $grid)
+                Toggle("水平仪", isOn: $level)
+            } label: {
+                Text(timer == 0 ? model.settings.shape.rawValue : "\(model.settings.shape.rawValue)  ·  \(timer)s")
+                    .font(.system(.caption, design: .monospaced))
+                    .frame(minWidth: 48, minHeight: 44)
             }
-            HStack(spacing: 8) {
-                ForEach(model.camera.lenses) { lens in
-                    Button(lens.title) { model.selectLens(lens) }
-                        .font(.system(.caption, design: .monospaced).weight(.medium))
-                        .padding(.horizontal, 12).frame(minHeight: 34)
-                        .background(model.lens == lens ? accent : Color.white.opacity(0.09), in: Capsule())
-                        .foregroundStyle(model.lens == lens ? Color.black : .white)
-                        .disabled(model.switching)
-                }
-            }
-            HStack {
-                button("photo.on.rectangle", "拍摄记录") { sheet = .album }
-                button("plusminus", "曝光与对焦") { sheet = .exposure }
-                Spacer(minLength: 6)
-                Button { model.shoot(timer: timer) } label: {
-                    ZStack {
-                        Circle().strokeBorder(accent, lineWidth: 1.5).frame(width: 64, height: 64)
-                        Circle().fill(.white).frame(width: 52, height: 52)
-                    }
-                }
-                .accessibilityLabel("快门").disabled(!model.ready || model.switching)
-                Spacer(minLength: 6)
-                button("sun.max", "白平衡") { sheet = .white }
-                button("circle.lefthalf.filled", "成像风格") { sheet = .style }
-            }
-            .frame(height: 75)
+            .accessibilityLabel("画幅与计时")
+            button("slider.horizontal.3", "设置") { sheet = .settings }
         }
-        .padding(.bottom, 4)
+        .padding(.horizontal, 14)
+        .frame(height: 46)
+        .onChange(of: model.settings.shape) { _, value in
+            UserDefaults.standard.set(value.rawValue, forKey: "frameAspect")
+        }
+    }
+
+    private var lensStrip: some View {
+        HStack(spacing: 2) {
+            let lenses = model.camera.lenses.filter { $0 != .front }
+            ForEach(lenses) { lens in
+                let selected = model.lens == lens
+                Button {
+                    lastRear = lens
+                    model.selectLens(lens)
+                } label: {
+                    Text(lens.title)
+                        .font(.system(.caption, design: .monospaced).weight(selected ? .bold : .medium))
+                        .frame(width: 44, height: 44)
+                        .background {
+                            if selected { Circle().fill(accent).frame(width: 36, height: 36) }
+                        }
+                        .foregroundStyle(selected ? .black : .white)
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+        .padding(.horizontal, 3)
+        .background(.black.opacity(0.74), in: Capsule())
+        .opacity(model.lens == .front ? 0 : 1)
+        .allowsHitTesting(model.lens != .front && !model.switching)
+        .accessibilityHidden(model.lens == .front)
+    }
+
+    private var controls: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                Button { sheet = .exposure } label: {
+                    Text(model.telemetry).font(.caption2.monospaced()).lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                }
+                Button {
+                    if model.meter == .locked { model.setMeter(.continuous) }
+                    else if case .spot = model.meter { model.setMeter(.continuous) }
+                    else { quick = quick == .exposure ? nil : .exposure }
+                } label: {
+                    Text(exposureLabel)
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(quick == .exposure ? accent : .white)
+                        .padding(.horizontal, 6).frame(minWidth: 48, minHeight: 44)
+                }
+                whiteBalanceMenu
+                Button { quick = quick == .looks ? nil : .looks } label: {
+                    Image(systemName: "camera.filters").font(.system(size: 15))
+                        .foregroundStyle(quick == .looks || model.selected != "original" ? accent : .white)
+                        .frame(width: 44, height: 44)
+                }
+                .accessibilityLabel("滤镜")
+            }
+            .buttonStyle(.plain)
+            .padding(.horizontal, 18)
+            quickBar
+            HStack(spacing: 0) {
+                albumButton.frame(maxWidth: .infinity, alignment: .center)
+                shutterButton
+                button("camera.rotate", "切换前后摄像头") {
+                    if model.lens != .front { lastRear = model.lens }
+                    model.selectLens(model.lens == .front ? lastRear : .front)
+                }
+                .frame(maxWidth: .infinity)
+                .opacity(model.camera.lenses.contains(.front) ? 1 : 0)
+                .disabled(!model.camera.lenses.contains(.front))
+            }
+            .frame(height: 79)
+        }
+        .padding(.bottom, 2)
+        .background(Color(white: 0.065))
+    }
+
+    private var exposureLabel: String {
+        if model.meter == .locked { return "AE-L" }
+        if case .spot = model.meter { return "点测光" }
+        if case .manual = model.meter { return "M" }
+        return String(format: "%+.1f EV", model.ev)
+    }
+
+    private var whiteBalanceMenu: some View {
+        Menu {
+            Button("自动") { model.settings.whiteBalance = .automatic }
+            Button("锁定") { model.settings.whiteBalance = .locked }
+            Button("日光 · 5500 K") { model.settings.whiteBalance = .manual(5500, 0) }
+            Button("暖光 · 3000 K") { model.settings.whiteBalance = .manual(3000, 0) }
+            Button("色温及色调…") { sheet = .white }
+        } label: {
+            Text("WB").font(.caption2.monospaced()).frame(width: 44, height: 44)
+        }
+        .accessibilityLabel("白平衡")
+    }
+
+    private var quickBar: some View {
+        Group {
+            switch quick {
+            case .exposure:
+                HStack(spacing: 10) {
+                    Button("AE-L") { model.setMeter(.locked); quick = nil }
+                    Slider(value: Binding(get: { model.ev }, set: model.bias), in: -3...3, step: 0.1)
+                        .accessibilityLabel("曝光补偿")
+                        .disabled(isManual)
+                    Button("0") { model.bias(0) }
+                }
+                .font(.caption.monospaced())
+                .padding(.horizontal, 18)
+                .tint(accent)
+            case .looks:
+                ScrollView(.horizontal) {
+                    HStack(spacing: 8) {
+                        lookChip("原片", selected: model.selected == "original") { model.selectStyle(nil) }
+                        ForEach(model.entries) { entry in
+                            lookChip(entry.name, selected: model.selected == entry.id) { model.selectStyle(entry) }
+                        }
+                        lookChip("管理", selected: false) { sheet = .style }
+                    }
+                    .padding(.horizontal, 14)
+                }
+                .scrollIndicators(.hidden)
+            case nil:
+                if model.selected != "original" {
+                    Button { quick = .looks } label: {
+                        Label(model.settings.look.name, systemImage: "camera.filters")
+                            .font(.caption2).foregroundStyle(accent)
+                    }
+                    .padding(.top, 3)
+                }
+            }
+        }
+        .frame(height: 28)
+    }
+
+    private func lookChip(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title).font(.caption2.weight(selected ? .semibold : .medium))
+                .padding(.horizontal, 10).frame(height: 26)
+                .background(selected ? accent : .white.opacity(0.1), in: Capsule())
+                .foregroundStyle(selected ? .black : .white)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var albumButton: some View {
+        Button { sheet = .album } label: {
+            Group {
+                if let thumbnail = model.thumbnail {
+                    Image(uiImage: thumbnail).resizable().scaledToFill()
+                } else {
+                    Image(systemName: "photo.on.rectangle")
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            }
+            .frame(width: 44, height: 44)
+            .background(.white.opacity(0.08))
+            .clipShape(RoundedRectangle(cornerRadius: 10))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("拍摄记录")
+    }
+
+    private var shutterButton: some View {
+        Button { model.shoot(timer: timer) } label: {
+            ZStack {
+                Circle().strokeBorder(.white.opacity(0.68), lineWidth: 2).frame(width: 68, height: 68)
+                if model.shutterPending {
+                    ProgressView().tint(.white)
+                } else if model.countdown > 0 {
+                    Image(systemName: "stop.fill").font(.system(size: 27))
+                } else {
+                    Circle().fill(.white).frame(width: 55, height: 55)
+                }
+            }
+            .frame(width: 76, height: 76)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(model.countdown > 0 ? "取消自拍" : "快门")
+        .accessibilityValue(model.shutterPending ? "正在拍摄" : "")
     }
 
     private func button(_ symbol: String, _ label: String, action: @escaping () -> Void) -> some View {

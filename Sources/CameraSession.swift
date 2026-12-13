@@ -32,6 +32,8 @@ final class CameraSession: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     private var lastPoint = CGPoint(x: 0.5, y: 0.5)
     private var desiredRunning = false
     private var observations: [NSObjectProtocol] = []
+    var onFormat: ((String) -> Void)?
+    var onShutter: (() -> Void)?
     var onStatus: ((String) -> Void)?
     var onStats: (([Float], String) -> Void)?
     var onResult: ((Result<SavedCapture, Error>) -> Void)?
@@ -95,7 +97,7 @@ final class CameraSession: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             if input == nil { try configure(.wide) }
             if !session.isRunning { session.startRunning() }
             setEpoch()
-            report(formatLabel())
+            announceFormat()
         } catch { report(error.localizedDescription) }
     }
 
@@ -104,7 +106,7 @@ final class CameraSession: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             do {
                 guard self.captures.isEmpty, self.desiredRunning else { throw CameraError.busy }
                 try self.configure(newLens)
-                self.report(self.formatLabel())
+                self.announceFormat()
                 DispatchQueue.main.async { completion(true) }
             } catch {
                 self.report(error.localizedDescription)
@@ -146,13 +148,13 @@ final class CameraSession: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             video.setSampleBufferDelegate(self, queue: queue)
         }
         input = next
+        triedBayerFormat = false
         lens = target
         settings.zoom = target == .crop ? 2 : 1
         if case .spot = meter { meter = .continuous }
         if case .locked = meter { meter = .continuous }
         correction = HighlightMeter()
         effectiveBias = nil
-        report("正在准备 " + target.title + " 镜头")
         withDevice { device in
             if let cached = self.standardFormats[device.uniqueID], !self.proRAW || target != .wide {
                 device.activeFormat = cached
@@ -198,7 +200,7 @@ final class CameraSession: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         let dimensions = device.activeFormat.supportedMaxPhotoDimensions
         let high = dimensions.max { Self.area($0) < Self.area($1) }
         let usePro = proRAW && lens == .wide && (high.map(Self.area) ?? 0) >= 40_000_000 && photo.isAppleProRAWSupported
-        photo.isAppleProRAWEnabled = usePro
+        if photo.isAppleProRAWEnabled != usePro { photo.isAppleProRAWEnabled = usePro }
         photo.maxPhotoQualityPrioritization = usePro ? .quality : .speed
         if photo.isZeroShutterLagSupported { photo.isZeroShutterLagEnabled = false }
         let standard = dimensions.min { abs(Self.area($0) - 12_000_000) < abs(Self.area($1) - 12_000_000) }
@@ -218,7 +220,54 @@ final class CameraSession: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     private func formatLabel() -> String {
         if photo.isAppleProRAWEnabled, rawType() != nil { return "Apple ProRAW · 48MP 请求" }
         if rawType() != nil { return "Bayer RAW · 单帧" }
-        return lens == .front ? "前置 · 系统图像" : "Bayer RAW 暂不可用"
+        return "系统图像"
+    }
+
+    private func announceFormat() {
+        let label = formatLabel()
+        DispatchQueue.main.async { [weak self] in self?.onFormat?(label) }
+    }
+
+    // The photo preset may select a video format that exposes no Bayer RAW
+    // on a physical rear camera. Look for a compatible 4:3 format once per attach.
+    private var triedBayerFormat = false
+
+    private func resolveBayerFormat() -> OSType? {
+        if let raw = rawType() { return raw }
+        guard !photo.isAppleProRAWEnabled, lens != .front, !triedBayerFormat, let device = input?.device else {
+            return nil
+        }
+        triedBayerFormat = true
+        let original = device.activeFormat
+        let formats = device.formats.filter { format in
+            let dimensions = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+            return format !== original && dimensions.width * 3 == dimensions.height * 4 &&
+                format.supportedColorSpaces.contains(.sRGB) &&
+                format.supportedMaxPhotoDimensions.contains { Self.area($0) >= 11_000_000 } &&
+                format.videoSupportedFrameRateRanges.contains { $0.minFrameRate <= 30 && $0.maxFrameRate >= 30 }
+        }.sorted {
+            let a = CMVideoFormatDescriptionGetDimensions($0.formatDescription)
+            let b = CMVideoFormatDescriptionGetDimensions($1.formatDescription)
+            return abs(Int(a.width) - 1920) < abs(Int(b.width) - 1920)
+        }
+
+        for format in formats.prefix(2) {
+            changeFormat(format)
+            if let raw = rawType() {
+                standardFormats[device.uniqueID] = format
+                return raw
+            }
+        }
+        if device.activeFormat !== original { changeFormat(original) }
+        return rawType()
+    }
+
+    private func changeFormat(_ format: AVCaptureDevice.Format) {
+        session.beginConfiguration()
+        withDevice { device in device.activeFormat = format }
+        configureOutput()
+        session.commitConfiguration()
+        setEpoch()
     }
 
     func setProRAW(_ enabled: Bool, completion: @escaping (Bool) -> Void) {
@@ -255,7 +304,8 @@ final class CameraSession: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
                 self.configureOutput()
                 self.session.commitConfiguration()
             }
-            self.report(supported ? self.formatLabel() : CameraError.proRAW.localizedDescription)
+            self.announceFormat()
+            if !supported { self.report(CameraError.proRAW.localizedDescription) }
             DispatchQueue.main.async { completion(supported) }
         }
     }
@@ -387,8 +437,13 @@ final class CameraSession: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         }
     }
 
+    private func sessionTime() -> CMTime {
+        guard let clock = session.synchronizationClock else { return .invalid }
+        return CMClockGetTime(clock)
+    }
+
     private func setEpoch() {
-        epochStart = CMClockGetTime(CMClockGetHostTimeClock())
+        epochStart = sessionTime()
         meteringApplyTime = .invalid
         lastSample = -.infinity
         lastFrame = -.infinity
@@ -398,7 +453,7 @@ final class CameraSession: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         let bias = min(device.maxExposureTargetBias, max(device.minExposureTargetBias, ev - correction.reserve))
         guard effectiveBias != bias else { return }
         effectiveBias = bias
-        meteringApplyTime = CMClockGetTime(CMClockGetHostTimeClock())
+        meteringApplyTime = sessionTime()
         device.setExposureTargetBias(bias, completionHandler: nil)
     }
 
@@ -449,17 +504,25 @@ final class CameraSession: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
 
     func shoot() {
         queue.async {
-            guard self.session.isRunning, self.captures.isEmpty,
-                  self.developing < (self.photo.isAppleProRAWEnabled ? 1 : 2) else {
-                self.report(CameraError.busy.localizedDescription)
+            guard self.session.isRunning, self.desiredRunning,
+                  self.photo.connection(with: .video)?.isActive == true else {
+                let error: CameraError = AVCaptureDevice.authorizationStatus(for: .video) == .denied ? .denied : .notReady
+                self.deliver(.failure(error))
                 return
             }
-            let raw = self.rawType()
-            guard raw != nil || (self.lens == .front && !self.photo.isAppleProRAWEnabled) else {
-                self.report(CameraError.rawUnavailable.localizedDescription)
+            guard self.captures.isEmpty,
+                  self.developing < (self.photo.isAppleProRAWEnabled ? 1 : 2) else {
+                self.deliver(.failure(CameraError.busy))
+                return
+            }
+            let raw = self.resolveBayerFormat()
+            if raw == nil, self.photo.isAppleProRAWEnabled {
+                self.deliver(.failure(CameraError.proRAW))
                 return
             }
             let request = raw.map { AVCapturePhotoSettings(rawPixelFormatType: $0) } ?? AVCapturePhotoSettings()
+            self.announceFormat()
+            if raw == nil { self.report("当前镜头使用系统图像拍摄") }
             request.photoQualityPrioritization = self.photo.isAppleProRAWEnabled ? .quality : .speed
             let size = self.photo.maxPhotoDimensions
             if size.width > 0, size.height > 0 { request.maxPhotoDimensions = size }
@@ -468,7 +531,9 @@ final class CameraSession: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             // Manual WB has already been requested from the camera. The capture
             // uses the resulting DNG neutral, the same reference used for automatic WB.
             render.whiteBalance = .automatic
-            let delegate = PhotoRequest { result in
+            let delegate = PhotoRequest(willCapture: { [weak self] in
+                DispatchQueue.main.async { self?.onShutter?() }
+            }) { result in
                 self.queue.async {
                     self.captures.removeValue(forKey: id)
                     if let pending = self.pendingMeter {
@@ -515,9 +580,9 @@ final class CameraSession: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             let encoded = try imaging.encode(picture, metadata: capture.metadata, settings: render)
             let saved = try CaptureVault.save(encoded, dng: capture.raw && render.keepRAW ? capture.bytes : nil,
                                               metadata: capture.metadata, settings: render)
+            deliver(.success(saved))
             CaptureVault.export(saved) { [weak self] exported in
                 if !exported { self?.report(CameraError.save.localizedDescription) }
-                self?.deliver(.success(saved))
             }
         } catch { deliver(.failure(error)) }
     }
@@ -545,9 +610,17 @@ struct CapturedData {
 
 private final class PhotoRequest: NSObject, AVCapturePhotoCaptureDelegate {
     private var result: Result<CapturedData, Error>?
+    private let willCapture: () -> Void
     private let completion: (Result<CapturedData, Error>) -> Void
 
-    init(completion: @escaping (Result<CapturedData, Error>) -> Void) { self.completion = completion }
+    init(willCapture: @escaping () -> Void, completion: @escaping (Result<CapturedData, Error>) -> Void) {
+        self.willCapture = willCapture
+        self.completion = completion
+    }
+
+    func photoOutput(_ output: AVCapturePhotoOutput, willCapturePhotoFor resolvedSettings: AVCaptureResolvedPhotoSettings) {
+        willCapture()
+    }
 
     func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto, error: Error?) {
         if let error { result = .failure(error) }
