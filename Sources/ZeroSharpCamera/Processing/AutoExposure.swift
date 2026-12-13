@@ -84,12 +84,15 @@ enum AutoExposure {
         lum.reserveCapacity(n)
         unclippedLum.reserveCapacity(n)
         var nearWhite = 0
+        var vivid = 0
         var clippedMeter = [Float]()
         let clipThreshold = whiteLevel * 0.97
         for i in 0..<n {
             let r = rgba[4 * i], g = rgba[4 * i + 1], b = rgba[4 * i + 2]
             let y = max(0.2289746 * r + 0.6917385 * g + 0.0792869 * b, 1e-6)
-            if y >= whiteLevel * 0.75 { nearWhite += 1 }
+            let peak = max(r, g, b)
+            if min(r, g, b) < 0.55 * peak { vivid += 1 }
+            else if y >= whiteLevel * 0.75 { nearWhite += 1 }
             lum.append(y)
             // 中央重点：画面中央的椭圆（直径约 60%）
             var inCenter = false
@@ -99,7 +102,7 @@ enum AutoExposure {
                 inCenter = px * px + py * py <= 0.36
             }
             let signed = inCenter ? -y : y
-            if max(r, max(g, b)) < clipThreshold {
+            if peak < clipThreshold {
                 meterY.append(signed)
                 unclippedLum.append(y)
             } else {
@@ -118,9 +121,21 @@ enum AutoExposure {
             for i in start..<end { sum += Double(log2f(list[i])) }
             return exp2f(Float(sum / Double(end - start)))
         }
-        let median = band(lum, 0.45, 0.55)
+        func percentile(_ list: [Float], _ p: Float) -> Float {
+            guard !list.isEmpty else { return 1e-6 }
+            return list[Int((p * Float(list.count - 1)).rounded())]
+        }
+        // 连续的明暗渐变仍用标定的中位数。中间两组明暗明显分开时才展宽采样。
+        let split = ColorMath.smoothstep(1.3, 2, log2f(percentile(lum, 0.55) / percentile(lum, 0.45)))
+        var median = percentile(lum, 0.5)
+        if split > 0 {
+            median *= exp2f(split * log2f(band(lum, 0.45, 0.55) / median))
+        }
         // 大块白色表面刚好跨过截断线时不能从统计里消失。零星灯点仍排除。
-        let surface = ColorMath.smoothstep(0.01, 0.04, Float(nearWhite) / Float(n))
+        // 暗室的发光屏幕和高饱和场景的单通道溢出不能按反光白桌面测光。
+        let ambient = frameEV100.flatMap { $0.isFinite ? $0 : nil }.map { ColorMath.smoothstep(0, 3, log2f(median / whiteLevel) + $0) } ?? 1
+        let neutral = 1 - ColorMath.smoothstep(0.30, 0.45, Float(vivid) / Float(n))
+        let surface = ambient * neutral * ColorMath.smoothstep(0.01, 0.04, Float(nearWhite) / Float(n))
         let clipMix = ColorMath.smoothstep(0.002, 0.005, Float(clippedMeter.count) / Float(n))
             * (protectBrightAreas ? 1 - surface : 1)
 
@@ -183,8 +198,8 @@ enum AutoExposure {
             }
             return 8
         }
-        let fullHi = evFor(band(lum, 0.993, 0.997))
-        let clearHi = clipMix > 0 ? evFor(band(unclippedLum, 0.993, 0.997)) : fullHi
+        let fullHi = evFor(percentile(lum, 0.995))
+        let clearHi = clipMix > 0 ? evFor(percentile(unclippedLum, 0.995)) : fullHi
         let evHi = fullHi + clipMix * (clearHi - fullHi)
 
         // 没截断时的高光上限：小亮点最多压暗 0.8 档，大面积亮区最多 2.5 档，最多比中间调亮 0.3 档
