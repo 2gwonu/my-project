@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        platform: [simulator, device]
+        platform: [simulator, device, macos]
     runs-on: macos-15
     timeout-minutes: 25
     steps:
@@ -31,7 +31,7 @@ jobs:
       - name: Verify LUTs
         run: python3 Tools/imaging-tests/fixtures.py --verify-luts
       - name: Make synthetic Bayer fixtures
-        if: matrix.platform == 'simulator'
+        if: matrix.platform != 'device'
         run: python3 Tools/imaging-tests/fixtures.py "$RUNNER_TEMP/imaging"
       - name: Boot test simulator
         if: matrix.platform == 'simulator'
@@ -61,6 +61,27 @@ jobs:
         if: always() && matrix.platform == 'simulator'
         with:
           name: imaging-report
+          path: ${{ runner.temp }}/imaging
+      - name: Render synthetic RAW with macOS Core Image
+        if: matrix.platform == 'macos'
+        run: |
+          set -o pipefail
+          mkdir -p "$RUNNER_TEMP/render-tool"
+          xcrun -sdk macosx metal -fcikernel -c Sources/PhotoKernels.metal -o "$RUNNER_TEMP/render-tool/PhotoKernels.air"
+          xcrun -sdk macosx metallib -fcikernel "$RUNNER_TEMP/render-tool/PhotoKernels.air" -o "$RUNNER_TEMP/render-tool/default.metallib"
+          xcrun -sdk macosx swiftc -O Sources/CameraTypes.swift Sources/LUT.swift Sources/Imaging.swift \
+            Tools/imaging-tests/RenderFixtures.swift -o "$RUNNER_TEMP/render-tool/render"
+          "$RUNNER_TEMP/render-tool/render" "$RUNNER_TEMP/imaging" "LUTs/Early iPhone.cube" \
+            2>&1 | tee "$RUNNER_TEMP/imaging/macos-render.log"
+      - name: Assemble macOS imaging comparison
+        if: always() && matrix.platform == 'macos'
+        run: |
+          mkdir -p "$RUNNER_TEMP/imaging"
+          python3 Tools/imaging-tests/gallery.py "$RUNNER_TEMP/imaging" "macOS Core Image"
+      - uses: actions/upload-artifact@v4
+        if: always() && matrix.platform == 'macos'
+        with:
+          name: macos-imaging-report
           path: ${{ runner.temp }}/imaging
       - name: Build unsigned iOS application
         if: matrix.platform == 'device'

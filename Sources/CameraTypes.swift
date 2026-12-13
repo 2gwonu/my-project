@@ -20,6 +20,7 @@ enum CameraError: LocalizedError {
     }
 }
 
+#if os(iOS)
 enum Lens: String, CaseIterable, Identifiable {
     case ultra, wide, crop, tele, front
     var id: String { rawValue }
@@ -42,6 +43,8 @@ enum Lens: String, CaseIterable, Identifiable {
         }
     }
 }
+
+#endif
 
 enum MeterMode: Equatable {
     case continuous, spot(CGPoint), locked, manual(iso: Float, seconds: Double)

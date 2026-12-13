@@ -4,7 +4,15 @@ import UniformTypeIdentifiers
 
 @main
 struct ZeroSharpCameraApp: App {
-    var body: some Scene { WindowGroup { CameraScreen() } }
+    var body: some Scene {
+        WindowGroup {
+            if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil {
+                Color.black
+            } else {
+                CameraScreen()
+            }
+        }
+    }
 }
 
 @MainActor

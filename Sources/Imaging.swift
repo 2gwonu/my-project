@@ -4,8 +4,17 @@ import Metal
 import UniformTypeIdentifiers
 
 enum PhotoKernels {
-    private static let library = Bundle.main.url(forResource: "default", withExtension: "metallib")
-        .flatMap { try? Data(contentsOf: $0) }
+    private static let library: Data? = {
+        let bundled = Bundle.main.url(forResource: "default", withExtension: "metallib")
+        #if os(macOS)
+        let toolResource = URL(fileURLWithPath: CommandLine.arguments[0])
+            .deletingLastPathComponent().appendingPathComponent("default.metallib")
+        let path = bundled ?? toolResource
+        return try? Data(contentsOf: path)
+        #else
+        return bundled.flatMap { try? Data(contentsOf: $0) }
+        #endif
+    }()
     static let shoulder = color("photoShoulder")
     static let opticalLight = color("opticalLight")
     static let grain = color("photoGrain")
