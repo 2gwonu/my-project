@@ -1,170 +1,49 @@
-name: Build IPA
-
-# 每次推送代码或在 Actions 页面手动点 “Run workflow” 都会编译。
+name: Build IPA and imaging tests
 on:
   push:
+    branches: [rewrite/zero-sharpening-v2]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
-  build:
+  verify:
     runs-on: macos-15
-    timeout-minutes: 90
-
+    timeout-minutes: 40
     steps:
-      - name: 检出代码
-        uses: actions/checkout@v4
-
-      - name: 显示 Xcode 版本
+      - uses: actions/checkout@v4
+      - name: Generate project
         run: |
-          xcodebuild -version
-          ls /Applications | grep -i xcode || true
-
-      # Xcode 26 起 Metal 编译器是单独下载的组件，没有它 .metal 文件会编译失败。
-      # 旧版 Xcode 不认识这个参数，失败也无所谓，所以加了 || true。
-      - name: 准备 Metal 工具链（Xcode 26+ 需要）
-        run: |
-          xcodebuild -downloadComponent MetalToolchain || echo "当前 Xcode 不需要单独下载 Metal 工具链"
-
-      - name: 安装 XcodeGen
-        run: brew install xcodegen
-
-      - name: 生成 Xcode 工程
-        run: |
+          brew install xcodegen
           xcodegen generate
-          echo "打包进 App 的 LUT 文件："
-          find LUTs -iname "*.cube" | sort || true
-
-      - name: 编译（不签名）
+          xcodebuild -version
+      - name: Verify LUTs
+        run: python3 Tools/imaging-tests/fixtures.py --verify-luts
+      - name: Make synthetic Bayer fixtures
+        run: python3 Tools/imaging-tests/fixtures.py "$RUNNER_TEMP/imaging"
+      - name: Run simulator tests
         run: |
           set -o pipefail
-          xcodebuild \
-            -project ZeroSharpCamera.xcodeproj \
-            -scheme ZeroSharpCamera \
-            -configuration Release \
-            -sdk iphoneos \
-            -destination 'generic/platform=iOS' \
-            -derivedDataPath build \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY="" \
-            build 2>&1 | tee build.log
-
-      - name: 编译失败时列出错误
-        if: failure()
+          UDID=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; print(next(x["udid"] for k in sorted(d,reverse=True) if "iOS" in k for x in d[k] if x["name"].startswith("iPhone")))')
+          TEST_RUNNER_ZS_FIXTURE_DIR="$RUNNER_TEMP/imaging" xcodebuild test -scheme ZeroSharpCamera             -destination "platform=iOS Simulator,id=$UDID" -parallel-testing-enabled NO             -resultBundlePath "$RUNNER_TEMP/imaging/tests.xcresult" CODE_SIGNING_ALLOWED=NO             2>&1 | tee "$RUNNER_TEMP/imaging/simulator.log"
+      - name: Build unsigned iOS application
         run: |
-          echo "================ 编译错误（把下面这些发给 Claude） ================"
-          grep -E "error:|fatal error" build.log | sort -u | head -80 || true
-
-      - name: 上传编译日志
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: build-log
-          path: build.log
-          if-no-files-found: ignore
-
-      - name: 打包 IPA
+          set -o pipefail
+          xcodebuild build -scheme ZeroSharpCamera -configuration Release             -destination 'generic/platform=iOS' -derivedDataPath build             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""             2>&1 | tee "$RUNNER_TEMP/imaging/device-build.log"
+      - name: Package IPA
         run: |
-          APP_PATH="build/Build/Products/Release-iphoneos/ZeroSharpCamera.app"
-          test -d "$APP_PATH"
-          test -f "$APP_PATH/default.metallib" && echo "Metal 内核已打包" || echo "警告：没有找到 default.metallib"
-          rm -rf Payload ZeroSharpCamera.ipa
           mkdir Payload
-          cp -R "$APP_PATH" Payload/
+          cp -R build/Build/Products/Release-iphoneos/ZeroSharpCamera.app Payload/
+          test "$(find Payload/ZeroSharpCamera.app/LUTs -name '*.cube' | wc -l | tr -d ' ')" = 17
           zip -qry ZeroSharpCamera.ipa Payload
-          ls -lh ZeroSharpCamera.ipa
-
-      - name: 上传 IPA
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
           name: ZeroSharpCamera-ipa
           path: ZeroSharpCamera.ipa
-
-      # ───────── 成像测试（不影响上面的 IPA；失败也照样出报告）─────────
-      - name: 成像测试：准备 Python
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
         if: always()
-        run: |
-          python3 -m venv .venv
-          .venv/bin/pip install -q numpy pillow
-
-      - name: 成像测试：生成已知正确答案的测试 DNG
-        if: always()
-        run: .venv/bin/python Tools/imaging-tests/make_dngs.py "$RUNNER_TEMP/zs-dngs"
-
-      - name: 成像测试：下载公开的真实 iPhone 样片
-        if: always()
-        continue-on-error: true
-        run: |
-          # iPhone 15 Pro Max（5 倍长焦）Bayer DNG，公开在 LightCraft 问题 #548 里用来复现“过曝发粉”：
-          # 文件写的白点 4095，传感器实际到 3567 就满了。检查苹果解码器 + 本 App 怎么处理。不存进仓库。
-          curl -sSL -m 180 -o "$RUNNER_TEMP/zs-dngs/iphone15promax_tele.dng" \
-            "https://drive.google.com/uc?export=download&id=1vYZ2fAz445EZsUC0gw1TskyBiExoyier" || rm -f "$RUNNER_TEMP/zs-dngs/iphone15promax_tele.dng"
-          ls -la "$RUNNER_TEMP/zs-dngs" | tail -3
-
-      - name: 成像测试：在模拟器里用 App 真实代码冲洗
-        if: always()
-        run: |
-          set -o pipefail
-          UDID=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print(next(x['udid'] for k,v in sorted(d.items(), reverse=True) if 'iOS' in k for x in v if x['name'].startswith('iPhone')))")
-          echo "模拟器：$UDID"
-          mkdir -p "$RUNNER_TEMP/zs-out"
-          # compare-set/ 是用户拍的对比集（见 docs/shooting-list.md），有就一起用这一版代码重新冲洗
-          TEST_RUNNER_ZS_TEST_DNG_DIR="$RUNNER_TEMP/zs-dngs" TEST_RUNNER_ZS_TEST_OUT_DIR="$RUNNER_TEMP/zs-out" \
-          TEST_RUNNER_ZS_COMPARE_DIR="$PWD/compare-set" \
-          xcodebuild test \
-            -project ZeroSharpCamera.xcodeproj \
-            -scheme ZeroSharpCamera \
-            -destination "id=$UDID" \
-            -derivedDataPath build-sim \
-            -only-testing:ZeroSharpCameraTests \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGN_IDENTITY="" \
-            2>&1 | tee test.log | grep -E "error:|Test Case|passed|failed|Executed" | head -100
-
-      - name: 成像测试：出报告
-        if: always()
-        run: |
-          .venv/bin/python Tools/imaging-tests/analyze.py "$RUNNER_TEMP/zs-dngs" "$RUNNER_TEMP/zs-out" || true
-          cp test.log "$RUNNER_TEMP/zs-out/" 2>/dev/null || true
-          test -f "$RUNNER_TEMP/zs-out/report.md" && cat "$RUNNER_TEMP/zs-out/report.md" >> "$GITHUB_STEP_SUMMARY" || true
-          # 报告和拼图也打进日志（下载产物不方便时，从日志里也能取回）
-          echo "=====REPORT-BEGIN====="; cat "$RUNNER_TEMP/zs-out/report.md" 2>/dev/null || true; echo "=====REPORT-END====="
-          for f in "$RUNNER_TEMP"/zs-out/sheet_*.jpg; do
-            [ -f "$f" ] || continue
-            echo "=====B64-BEGIN $(basename "$f")====="; base64 -i "$f" | fold -w 2000; echo "=====B64-END====="
-          done
-          grep -E "error:|Test Case|Executed|XCTAssert|failed" test.log | head -60 || true
-
-      - name: 成像测试：客观指标 + 和上一版比较
-        id: metrics
-        if: always()
-        run: |
-          .venv/bin/python Tools/imaging-tests/metrics.py "$RUNNER_TEMP/zs-dngs" "$RUNNER_TEMP/zs-out" || echo "指标脚本出错" >> "$RUNNER_TEMP/zs-out/metrics-error.txt"
-          # 指标原样打进日志：要更新基准时，把这段存成 Tools/imaging-tests/baseline.json 提交
-          echo "=====METRICS-BEGIN====="; cat "$RUNNER_TEMP/zs-out/metrics.json" 2>/dev/null || true; echo; echo "=====METRICS-END====="
-          set +e
-          .venv/bin/python Tools/imaging-tests/compare.py Tools/imaging-tests/baseline.json "$RUNNER_TEMP/zs-out/metrics.json" "$RUNNER_TEMP/zs-out/compare.md"
-          code=$?
-          set -e
-          cat "$RUNNER_TEMP/zs-out/compare.md" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
-          echo "=====COMPARE-BEGIN====="; cat "$RUNNER_TEMP/zs-out/compare.md" 2>/dev/null || true; echo; echo "=====COMPARE-END====="
-          echo "regressed=$code" >> "$GITHUB_OUTPUT"
-
-      - name: 成像测试：上传报告和全部成片
-        if: always()
-        uses: actions/upload-artifact@v4
         with:
           name: imaging-report
-          path: ${{ runner.temp }}/zs-out
-          if-no-files-found: warn
-
-      # 放在最后：报告和成片都已经上传，再按“指标退步”判失败（失败的提交不能合并）
-      - name: 成像测试：指标有退步就判失败
-        if: always()
-        run: |
-          r="${{ steps.metrics.outputs.regressed }}"
-          if [ "$r" != "0" ]; then
-            echo "客观指标和上一版比有退步（或缺了必须有的指标），见上面“和上一版比较”的表。"
-            echo "如果是有意的改变（并且有依据），把这次日志里 METRICS 段存成 Tools/imaging-tests/baseline.json 一起提交。"
-            exit 1
-          fi
-          echo "指标没有退步。"
+          path: ${{ runner.temp }}/imaging
