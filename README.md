@@ -33,3 +33,10 @@
 GitHub Actions 使用 macOS/Xcode，生成工程后运行模拟器测试、编译设备 Release、打包未签名 IPA。构建产物中的 IPA 需要由侧载工具签名。成像产物保留输入 DNG、测试日志、输出 JPEG 和报告。
 
 本地资源检查可使用 `python3 Tools/imaging-tests/fixtures.py --verify-luts`。生成的 DNG 是确定性的合成信号。模拟器中成功冲洗合成 DNG 与真实样片冲洗、真机采集是三种不同的验证。当前仓库没有 iPhone 15 Pro 三摄真机数据。
+
+## 公开技术对照
+
+- Halide 的 Process Zero 公开说明使用单帧及其独立冲洗方向。这里通过 Apple 的 RAW 捕获接口实现单帧路径，处理细节由本工程定义。 [Process Zero](https://www.lux.camera/introducing-process-zero-for-iphone/)
+- Apple 将 Bayer RAW 与 Apple ProRAW 分列描述。App 通过运行时格式能力决定可用模式。CIRAWFilter 的曝光、基准曝光、阴影曲线、对比度、去噪、细节增强、色域映射和镜头校正各自独立。这里显式关闭可控的锐化、结构和局部色调增强，保留系统的输入 profile、DNG 白平衡及基准曝光。 [RAW / ProRAW](https://developer.apple.com/documentation/avfoundation/capturing-photos-in-raw-and-apple-proraw-formats) · [CIRAWFilter](https://developer.apple.com/documentation/coreimage/cirawfilter)
+- Lightroom 的相机公开资料提供自动模式和专业参数的交互参照。ProCamera 与 NOMO 的公开产品页分别提供专业手动操作与胶片模拟的产品参照。 [Lightroom](https://helpx.adobe.com/lightroom/mobile/add-and-capture-photos/capture-photos/capture-photos-in-auto-mode.html) · [ProCamera](https://apps.apple.com/us/app/procamera-raw-manual-camera/id694647259) · [NOMO CAM](https://apps.apple.com/us/app/nomo-cam-point-and-shoot/id1362548649)
+- 检查的公开 RAW 索引中未找到标明 iPhone 15 Pro 的三摄组合。合成 DNG 夹具单独标识。 [raw.pixls.us](https://raw.pixls.us/)

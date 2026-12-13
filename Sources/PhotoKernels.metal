@@ -1,0 +1,52 @@
+#include <metal_stdlib>
+#include <CoreImage/CoreImage.h>
+using namespace metal;
+
+extern "C" {
+namespace coreimage {
+    float4 photoShoulder(sample_t source) {
+        float3 rgb = max(source.rgb, 0.0f);
+        float peak = max(rgb.r, max(rgb.g, rgb.b));
+        float above = max(0.0f, peak - 0.64f);
+        float mapped = 0.64f + 0.36f * above / (0.36f + above);
+        return float4(rgb * (peak > 0.64f ? mapped / peak : 1.0f), source.a);
+    }
+
+    float4 opticalLight(sample_t source) {
+        float luminance = dot(max(source.rgb, 0.0f), float3(0.2126f, 0.7152f, 0.0722f));
+        return float4(source.rgb * (smoothstep(0.48f, 1.0f, luminance) * 0.4f), 1.0f);
+    }
+
+    static inline uint grainHash(uint2 cell, uint seed) {
+        uint value = cell.x * 0x9e3779b9u ^ cell.y * 0x85ebca6bu ^ seed;
+        value ^= value >> 16;
+        value *= 0x7feb352du;
+        value ^= value >> 15;
+        value *= 0x846ca68bu;
+        return value ^ (value >> 16);
+    }
+
+    float4 photoGrain(sample_t source, float amount, float scale, float seed, destination pixel) {
+        uint2 cell = uint2(floor(pixel.coord() / scale));
+        uint hash = grainHash(cell, uint(seed));
+        float noise = float(hash & 0xffffu) / 65535.0f + float(hash >> 16) / 65535.0f - 1.0f;
+        float luminance = dot(max(source.rgb, 0.0f), float3(0.2126f, 0.7152f, 0.0722f));
+        float response = sqrt(min(1.0f, luminance)) * (1.0f - smoothstep(0.4f, 1.0f, luminance));
+        return float4(max(0.0f, source.rgb + noise * amount * response), source.a);
+    }
+
+    float4 finderZebra(sample_t source, sample_t frame, destination pixel) {
+        float peak = max(source.r, max(source.g, source.b));
+        float2 point = pixel.coord();
+        if (peak >= 0.95f && fmod(point.x + point.y, 16.0f) < 7.0f) {
+            return float4(1.0f, 0.35f, 0.03f, 1.0f);
+        }
+        return frame;
+    }
+
+    float4 finderPeaks(sample_t edges, sample_t frame) {
+        float edge = max(edges.r, max(edges.g, edges.b));
+        return edge > 0.19f ? float4(0.04f, 1.0f, 0.43f, 1.0f) : frame;
+    }
+}
+}

@@ -18,6 +18,12 @@ jobs:
           brew install xcodegen
           xcodegen generate
           xcodebuild -version
+      - name: Prepare Metal Toolchain
+        run: |
+          if ! xcrun metal --version; then
+            xcodebuild -downloadComponent MetalToolchain
+          fi
+          xcrun metal --version
       - name: Verify LUTs
         run: python3 Tools/imaging-tests/fixtures.py --verify-luts
       - name: Make synthetic Bayer fixtures
@@ -35,6 +41,7 @@ jobs:
         run: |
           mkdir Payload
           cp -R build/Build/Products/Release-iphoneos/ZeroSharpCamera.app Payload/
+          test -f Payload/ZeroSharpCamera.app/default.metallib
           test "$(find Payload/ZeroSharpCamera.app/LUTs -name '*.cube' | wc -l | tr -d ' ')" = 17
           zip -qry ZeroSharpCamera.ipa Payload
       - uses: actions/upload-artifact@v4

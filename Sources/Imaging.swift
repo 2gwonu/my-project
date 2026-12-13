@@ -3,6 +3,21 @@ import ImageIO
 import Metal
 import UniformTypeIdentifiers
 
+enum PhotoKernels {
+    private static let library = Bundle.main.url(forResource: "default", withExtension: "metallib")
+        .flatMap { try? Data(contentsOf: $0) }
+    static let shoulder = color("photoShoulder")
+    static let opticalLight = color("opticalLight")
+    static let grain = color("photoGrain")
+    static let zebra = color("finderZebra")
+    static let peaking = color("finderPeaks")
+
+    private static func color(_ name: String) -> CIColorKernel? {
+        guard let library else { return nil }
+        return try? CIColorKernel(functionName: name, fromMetalLibraryData: library)
+    }
+}
+
 final class Imaging {
     static let linear = CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!
     static let display = CGColorSpace(name: CGColorSpace.sRGB)!
@@ -15,36 +30,6 @@ final class Imaging {
         ]
         context = device.map { CIContext(mtlDevice: $0, options: options) } ?? CIContext(options: options)
     }
-
-    // Scale all positive channels together to keep the hue through the shoulder.
-    private static let shoulder = CIColorKernel(source: """
-        kernel vec4 shoulder(__sample image) {
-            vec3 rgb = max(image.rgb, vec3(0.0));
-            float m = max(rgb.r, max(rgb.g, rgb.b));
-            float x = max(0.0, m - 0.64);
-            float y = 0.64 + 0.36 * x / (0.36 + x);
-            return vec4(rgb * (m > 0.64 ? y / m : 1.0), image.a);
-        }
-        """)
-
-    private static let highlights = CIColorKernel(source: """
-        kernel vec4 highlights(__sample image) {
-            float y = dot(max(image.rgb, vec3(0.0)), vec3(0.2126, 0.7152, 0.0722));
-            return vec4(image.rgb * (smoothstep(0.48, 1.0, y) * 0.4), 1.0);
-        }
-        """)
-
-    private static let grain = CIColorKernel(source: """
-        kernel vec4 grain(__sample image, float amount, float scale, float seed) {
-            vec2 cell = floor(destCoord() / scale);
-            vec2 key = mod(cell, 127.0) + mod(floor(cell / 127.0), 127.0) * 1.613 + seed;
-            float a = fract(sin(dot(key, vec2(12.9898, 78.233))) * 43758.5453);
-            float b = fract(sin(dot(key, vec2(39.3467, 11.135))) * 27463.4911);
-            float y = dot(max(image.rgb, vec3(0.0)), vec3(0.2126, 0.7152, 0.0722));
-            float response = sqrt(min(1.0, y)) * (1.0 - smoothstep(0.40, 1.0, y));
-            return vec4(max(vec3(0.0), image.rgb + (a + b - 1.0) * amount * response), image.a);
-        }
-        """)
 
     func raw(_ data: Data, whiteBalance: WhiteBalance, adjustment: Float = 0) throws -> CIImage {
         guard let decoder = CIRAWFilter(imageData: data, identifierHint: "com.adobe.raw-image") else {
@@ -82,7 +67,7 @@ final class Imaging {
         var result = frame
         let scale = max(bounds.width, bounds.height) / 3000
         if strength > 0, style.bloom > 0 || style.halation > 0 || style.diffusion > 0,
-           let light = Self.highlights?.apply(extent: bounds, arguments: [frame]) {
+           let light = PhotoKernels.opticalLight?.apply(extent: bounds, arguments: [frame]) {
             if style.diffusion > 0 {
                 let soft = frame.clampedToExtent().applyingGaussianBlur(sigma: max(0.5, scale * 2.2))
                     .cropped(to: bounds)
@@ -103,7 +88,7 @@ final class Imaging {
                 result = add(fringe, to: result, amount: style.halation * strength, bounds: bounds)
             }
         }
-        result = Self.shoulder?.apply(extent: bounds, arguments: [result]) ?? result
+        result = PhotoKernels.shoulder?.apply(extent: bounds, arguments: [result]) ?? result
         if let cube = look.cube, strength > 0 {
             let range = cube.maximum - cube.minimum
             let encoded = result.applyingFilter("CILinearToSRGBToneCurve")
@@ -121,7 +106,7 @@ final class Imaging {
             result = mix(result, mapped, amount: strength)
         }
         if style.grain > 0, strength > 0, !preview,
-           let textured = Self.grain?.apply(extent: bounds, arguments: [
+           let textured = PhotoKernels.grain?.apply(extent: bounds, arguments: [
                 result, style.grain * strength * 0.11, max(1, scale * 1.6), seed
            ]) {
             result = textured

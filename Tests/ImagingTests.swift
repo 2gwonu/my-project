@@ -19,6 +19,14 @@ final class ImagingTests: XCTestCase {
         }
     }
 
+    func testMetalKernelsArePackaged() {
+        XCTAssertNotNil(PhotoKernels.shoulder)
+        XCTAssertNotNil(PhotoKernels.opticalLight)
+        XCTAssertNotNil(PhotoKernels.grain)
+        XCTAssertNotNil(PhotoKernels.zebra)
+        XCTAssertNotNil(PhotoKernels.peaking)
+    }
+
     func testFramingIsCentered() {
         let sensor = CGRect(x: 0, y: 0, width: 3024, height: 4032)
         XCTAssertEqual(FrameShape.native.rect(in: sensor, zoom: 2), CGRect(x: 756, y: 1008, width: 1512, height: 2016))

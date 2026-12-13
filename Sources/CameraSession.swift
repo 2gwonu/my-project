@@ -44,6 +44,7 @@ final class CameraSession: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
 
     override init() {
         super.init()
+        session.automaticallyConfiguresCaptureDeviceForWideColor = false
         let center = NotificationCenter.default
         observations = [
             center.addObserver(forName: AVCaptureSession.wasInterruptedNotification, object: session, queue: nil) { [weak self] _ in
@@ -139,6 +140,8 @@ final class CameraSession: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             }
             session.addOutput(photo)
             session.addOutput(video)
+            video.automaticallyConfiguresOutputBufferDimensions = false
+            video.deliversPreviewSizedOutputBuffers = true
             video.alwaysDiscardsLateVideoFrames = true
             video.setSampleBufferDelegate(self, queue: queue)
         }
@@ -407,7 +410,8 @@ final class CameraSession: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         let throttled = ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue
         guard seconds - lastFrame >= (throttled ? 1 / 18.0 : 1 / 31.0) else { return }
         lastFrame = seconds
-        let source = CIImage(cvPixelBuffer: pixel)
+        let nativeFrame = CIImage(cvPixelBuffer: pixel)
+        let source = nativeFrame.extent.width > nativeFrame.extent.height ? nativeFrame.oriented(.right) : nativeFrame
         let cropped = imaging.crop(source, settings: settings)
         if seconds - lastSample >= 0.22 {
             lastSample = seconds
@@ -421,7 +425,7 @@ final class CameraSession: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
                 withDevice(applyBias)
             }
         }
-        var frame = imaging.render(cropped, look: settings.look, preview: true)
+        var frame = imaging.render(cropped, look: settings.look, preview: throttled)
         if settings.zebra || settings.peaking {
             frame = previewOverlay(frame, diagnosticInput: cropped)
         }
@@ -433,25 +437,12 @@ final class CameraSession: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         return seconds >= 0.5 ? String(format: "%.2fs", seconds) : "1/\(Int((1 / seconds).rounded()))s"
     }
 
-    private static let zebra = CIColorKernel(source: """
-        kernel vec4 zebra(__sample src, __sample frame) {
-            vec2 p = destCoord();
-            float m = max(src.r, max(src.g, src.b));
-            return m >= 0.95 && mod(p.x + p.y, 16.0) < 7.0 ? vec4(1.0, 0.35, 0.03, 1.0) : frame;
-        }
-        """)
-    private static let peaks = CIColorKernel(source: """
-        kernel vec4 peak(__sample edges, __sample frame) {
-            return max(edges.r, max(edges.g, edges.b)) > 0.19 ? vec4(0.04, 1.0, 0.43, 1.0) : frame;
-        }
-        """)
-
     private func previewOverlay(_ image: CIImage, diagnosticInput: CIImage) -> CIImage {
         var result = image
-        if settings.zebra { result = Self.zebra?.apply(extent: image.extent, arguments: [diagnosticInput, result]) ?? result }
+        if settings.zebra { result = PhotoKernels.zebra?.apply(extent: image.extent, arguments: [diagnosticInput, result]) ?? result }
         if settings.peaking {
             let edges = diagnosticInput.applyingFilter("CIEdges", parameters: [kCIInputIntensityKey: 2])
-            result = Self.peaks?.apply(extent: image.extent, arguments: [edges, result]) ?? result
+            result = PhotoKernels.peaking?.apply(extent: image.extent, arguments: [edges, result]) ?? result
         }
         return result
     }
