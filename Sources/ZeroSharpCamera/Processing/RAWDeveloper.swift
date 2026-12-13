@@ -351,6 +351,7 @@ final class RAWDeveloper {
         // 解码器最终用的色温 → 换算回传感器通道的矩阵（判断“真的快过曝”用，见 SensorHeadroom）
         frame.sensorMatrix = SensorHeadroom.matrix(dng: dng, temperature: raw.neutralTemperature)
         frame.sensorCap = true
+        frame.liftMidtones = settings.hardwareExposure
         let cg = try render(scene, look: look, frame: frame, aspect: settings.aspect)
         prepared?(scene, frame)
         report.renderMS = lap()

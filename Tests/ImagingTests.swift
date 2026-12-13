@@ -123,6 +123,7 @@ final class ImagingTests: XCTestCase {
                 crop: 1, settings: settings, scale: 0.3, encode: false,
                 prepared: { _, parameters in frame = parameters })
             let resolved = try XCTUnwrap(frame)
+            XCTAssertTrue(resolved.liftMidtones)
             XCTAssertEqual(resolved.biasEV, 0)
             XCTAssertEqual(resolved.autoEV, raw.baselineExposure, accuracy: 0.0001)
             try writePNG(result.image, to: output.appendingPathComponent("room_lit__hardware_ev_\(name).png"))

@@ -609,6 +609,16 @@ float4 zsGamutCompress(sample_t s, float toSRGB, float knee, float keepHue) {
     return float4(o, s.a);
 }
 
+// 在显示线性光中轻抬中间调。统一缩放 RGB，防止任何输出色域通道被推过白点。
+float4 zsLiftMidtones(sample_t s, float toSRGB) {
+    float y = dot(s.rgb, zs::lumaP3());
+    float weight = smoothstep(0.012f, 0.085f, y) * (1.0f - smoothstep(0.22f, 0.72f, y));
+    float3 outputRGB = toSRGB > 0.5f ? zs::p3ToSRGB(s.rgb) : s.rgb;
+    float peak = max(outputRGB.r, max(outputRGB.g, outputRGB.b));
+    float headroom = max(1.0f / max(peak, 0.0001f), 1.0f);
+    return float4(s.rgb * min(1.0f + 0.25f * weight, headroom), s.a);
+}
+
 // 胶片颗粒：共享的银粒结构和微弱的彩色染料云。黑白片仅保留共享亮度。
 // 强度随亮度变化：中间调最强，深暗部和高光弱。
 float4 zsGrain(sampler src, float amount, float cell, float seed, float2 origin, float2 film, destination dest) {

@@ -4,6 +4,28 @@ import XCTest
 @testable import ZeroSharpCamera
 
 final class RenderingTests: XCTestCase {
+    func testMidtoneLiftPreservesDeepShadowsAndHighlights() throws {
+        let kernel = try XCTUnwrap(KernelLibrary.kernels?.liftMidtones)
+        let context = GPU.makeContext()
+        let bounds = CGRect(x: 0, y: 0, width: 8, height: 8)
+        func render(_ rgb: SIMD3<Float>, toSRGB: Float = 0) throws -> SIMD3<Float> {
+            let output = try XCTUnwrap(kernel.apply(extent: bounds, arguments: [solid(rgb), toSRGB]))
+            let pixel = try XCTUnwrap(Readback.rgbaFloat(output, maxSide: 8, context: context)).values
+            return SIMD3(pixel[0], pixel[1], pixel[2])
+        }
+        for level: Float in [0, 0.009, 0.72, 0.9, 1] {
+            XCTAssertEqual(try render(SIMD3(repeating: level)).x, level, accuracy: 0.0005)
+        }
+        XCTAssertEqual(try render(SIMD3(repeating: 0.18)).x, 0.225, accuracy: 0.001)
+        let color = SIMD3<Float>(0.37, 0.12, 0.06)
+        let lifted = try render(color)
+        XCTAssertGreaterThan(lifted.y, color.y)
+        XCTAssertEqual(lifted.x / lifted.y, color.x / color.y, accuracy: 0.003)
+        let saturated = SIMD3<Float>(0.78, 0.12, 0.1)
+        let mapped = ColorMath.p3ToSRGB(try render(saturated, toSRGB: 1))
+        XCTAssertLessThanOrEqual(mapped.max(), 1.001)
+    }
+
     func testMixedLightNeutralConfidence() {
         func estimate(coolCount: Int) -> AutoWhiteBalance.Estimate {
             var pixels = [Float]()

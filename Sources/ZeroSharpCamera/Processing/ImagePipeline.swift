@@ -56,6 +56,8 @@ struct FrameParameters {
     var sensorMatrix: simd_float3x3? = nil
     /// 成片：传感器真的满了的地方在第 1 步封顶（见 zsSceneGrade）。取景框的视频已经被系统渲染、截断过，不用
     var sensorCap = false
+    /// 现场取景和冲洗共用显示中间调校正。
+    var liftMidtones = false
 }
 
 /// 高 ISO 的暗光处理（“暗处保持暗、没有彩色斑点”，像老 iPhone 那样）。
@@ -268,6 +270,12 @@ final class ImagePipeline {
             defer { curves.setValue(nil, forKey: kCIInputImageKey) }
             curves.setValue(img, forKey: kCIInputImageKey)
             if let o = curves.outputImage { img = o.cropped(to: extent) }
+        }
+
+        // 校准后统一调整显示中间调，保留校准统计原有尺度。
+        if frame.liftMidtones {
+            img = k.liftMidtones.apply(extent: extent,
+                arguments: [img, frame.outputGamut == .sRGB ? Float(1) : Float(0)]) ?? img
         }
 
         // 8. 抖动（在输出编码空间中）

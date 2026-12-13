@@ -307,6 +307,7 @@ final class PreviewProcessor {
                                     dither: true,
                                     calibration: st.calibration,
                                     wbGains: smoothedWB)
+        frame.liftMidtones = true
         // 很暗处颜色淡出：和成片同一规则（按这一帧的 ISO）
         if let iso = frameISO ?? lastFrameISO { frame.darkChromaFade = LowLight.fade(iso: iso); lastFrameISO = iso }
         // 和成片同样按传感器通道判断“快过曝”（色温用系统自动白平衡测得的值）
