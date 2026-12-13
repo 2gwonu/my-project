@@ -18,23 +18,9 @@ import Foundation
 ///  用你厨房的原片模拟稍微挪一下构图（裁掉 15%、随机平移 12 次），柜门反光、灯这类小亮点进出画面会让参照忽高忽低，
 ///  白色面积在 2%–15% 之间跳，提亮量差 1.07 档；改后白色面积 26%–29%，差 0.10 档。
 ///  FiveK 312 张和修图师平均的误差 0.479 → 0.479 档（不变差）。
-/// 这些白色表面合计占画面 3% 起开始生效、15% 完全生效；
-/// 并且它们的实际亮度要像“被室内灯或日光照亮的白色表面”（2.5 cd/m² 起生效、10 cd/m² 完全生效，400–1500 cd/m² 以上逐渐不做，
-/// 那是户外强光，原来的按绝对亮度定中灰已经处理了）——几乎全黑的屋子里不触发，暗处保持暗。
-/// 门槛的依据：CIE 191:2010 把 5 cd/m² 以上算作明视觉（视锥细胞为主，颜色和明暗的判断和白天一样），
-/// 以 5 cd/m² 为中点（一半生效），上下各 1 档过渡：2.5 cd/m² 以下是中间视觉，人眼看到的是“暗下来的房间”，不提亮；
-/// 10 cd/m² 以上完全生效。
-/// 2026-12-11 试过 1–5 cd/m²（5 以上就全开）：你实拍说“有点亮、不真实”。傍晚、灯光偏暗的屋子（白墙 2–5 cd/m²）
-/// 被提成白天一样的白墙，人眼看到的是偏暗的房间。按你的 6 张复算：傍晚的白墙 124–180 → 90–157/255。
-/// 最早是 6–20 cd/m²：真机实测（iPhone 15 Pro，阴天傍晚的室内，白墙 2.4–7.3 cd/m²，人眼看是白墙）几乎都不触发，
-/// 白墙冲成 91–126/255 的灰色，同一份 RAW 系统相册冲出来是 175–190。FiveK 312 张：改前 0.480、改后 0.479 档（不变差）。
-/// 户外强光（400–1500 cd/m² 以上）另有一条：白色占画面 40% 起开始、70% 完全生效（雪地、白沙滩）。
-/// 反射式测光把雪拍成灰色是老问题；FiveK 里这类图（白色占一半以上的户外强光）4 张有 3 张提亮后更接近修图师，
-/// 总体误差不变（0.4806 档）；零散的白云、户外白墙面积不够，不触发。
-/// 生效时把它们的亮度提到约 200/255（和系统相机拍白墙接近），但不超过“保住高光”允许的最大曝光，最多提亮 1.5 档。
-///
-/// 用 MIT-Adobe FiveK 的 312 张专业样片检验：触发 11 张，和 5 位修图师平均选择的误差 0.483 → 0.480 档（没有变差）；
-/// 日落云彩、虚化的草地这类“又大又平的亮区”不再被误认成白墙。
+/// 普通白色表面沿用 2.5–10 cd/m² 的室内亮度判断。大面积平整白墙在傍晚也可适度提亮，
+/// 但目标比明亮房间低。户外强光只对接近铺满画面下半部的白色区域提高目标。
+/// 仍受高光上限和 AutoExposure 的等效 ISO 限制。
 enum WhiteAnchor {
     static let gridLong = 192
     static let chromaMax: Float = 0.025
@@ -50,7 +36,7 @@ enum WhiteAnchor {
     static let area0: Float = 0.03, area1: Float = 0.15
     static let cd0: Float = 2.5, cd1: Float = 10, cd2: Float = 400, cd3: Float = 1500
     /// 户外强光下的白色面积要求（雪地、白沙滩）
-    static let brightArea0: Float = 0.4, brightArea1: Float = 0.7
+    static let brightArea0: Float = 0.4, brightArea1: Float = 0.56
     static let targetEncoded: Float = 200.0 / 255.0
     static let maxLift: Float = 1.5
 
@@ -225,10 +211,15 @@ enum WhiteAnchor {
         let lit = ColorMath.smoothstep(log2f(cd0), log2f(cd1), l) * (1 - outdoor)
         // 户外强光：只有白色占画面一大半（雪地、白沙滩）才提亮；零散的白云、白墙不动
         let snow = outdoor * ColorMath.smoothstep(brightArea0, brightArea1, result.fraction)
-        let weight = max(area * lit, snow) * result.topWeight
+        // 傍晚有大片白墙时保留明暗关系，不因几块白色物体提亮整张夜景。
+        let broad = ColorMath.smoothstep(0.20, 0.35, result.fraction)
+        let evening = broad * ColorMath.smoothstep(log2f(0.25), log2f(0.70), l) * (1 - outdoor)
+        // 室内与日光权重互补，避免阴天过渡区两个权重都只有一半。
+        let weight = (max(area * lit, evening) + snow) * result.topWeight
         guard weight > 0.001 else { return ev }
-        // 让白色表面落在约 200/255 的曝光
-        let target = ColorMath.srgbToLinear(targetEncoded)
+        // 低照度下以较暗的白色为目标，日光雪地留出约 40 级亮部空间。
+        let dim = evening * (1 - ColorMath.smoothstep(log2f(1.5), log2f(cd1), l))
+        let target = ColorMath.srgbToLinear(targetEncoded + (15 * snow - 24 * dim) / 255)
         var evWhite: Float = 8
         var e: Float = -4
         while e <= 8 {
@@ -239,7 +230,7 @@ enum WhiteAnchor {
             }
             e += 1.0 / 32.0
         }
-        let lift = min(max(min(evWhite, evHi) - ev, 0), maxLift)
+        let lift = min(max(min(evWhite, evHi) - ev, 0), maxLift + dim + 0.75 * snow)
         return ev + weight * lift
     }
 }

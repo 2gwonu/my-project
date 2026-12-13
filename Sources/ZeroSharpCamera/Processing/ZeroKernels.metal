@@ -552,17 +552,26 @@ float4 zsClipFade(sample_t o, sample_t scene, float clipLevel, float fadeStart, 
         float rolloff = smoothstep(0.28f, 0.65f, redShare) * smoothstep(0.42f, 0.68f, y);
         graded = mix(graded, float3(y), 0.20f * emulsion * rolloff);
     }
-    if (w <= 0.0f) return float4(graded, o.a);
-    // 低彩度的云层延缓提白。高彩度时单通道先饱和，继续保色反而会放大
-    // 解码偏色（尤其是青色），所以平滑转向更快的消色。固定色度时 k > -1，
-    // 曲线单调、端点不变，关闭质感时恢复原始权重。
-    float peak = max(rgb.r, max(rgb.g, rgb.b));
-    float chroma = (peak - min(rgb.r, min(rgb.g, rgb.b))) / max(peak, 1e-7f);
-    float k = mix(1.25f, -0.45f, smoothstep(0.16f, 0.44f, chroma));
-    w /= 1.0f + k * emulsion * (1.0f - w);
-    float3 g = pow(max(graded, float3(0.0f)), float3(1.0f / 2.2f));
-    g = mix(g, float3(1.0f), w);
-    return float4(pow(g, float3(2.2f)), o.a);
+    float3 result = graded;
+    if (w > 0.0f) {
+        // 低彩度的云层延缓提白。高彩度时单通道先饱和，继续保色反而会放大
+        // 解码偏色（尤其是青色），所以平滑转向更快的消色。固定色度时 k > -1，
+        // 曲线单调、端点不变，关闭质感时恢复原始权重。
+        float peak = max(rgb.r, max(rgb.g, rgb.b));
+        float chroma = (peak - min(rgb.r, min(rgb.g, rgb.b))) / max(peak, 1e-7f);
+        float k = mix(1.25f, -0.45f, smoothstep(0.16f, 0.44f, chroma));
+        w /= 1.0f + k * emulsion * (1.0f - w);
+        float3 g = pow(max(graded, float3(0.0f)), float3(1.0f / 2.2f));
+        g = mix(g, float3(1.0f), w);
+        result = pow(g, float3(2.2f));
+    }
+    // 快到白色时 LUT 可能已经没有层次。按场景剩余的曝光余量留出亮度差，
+    // 在传感器白点收回，保留真正剪白的光源。三个通道同步缩放，不引入色偏。
+    float neutral = min(result.r, min(result.g, result.b));
+    float headroom = 1.0f - smoothstep(0.80f, 1.0f, m / clipLevel);
+    float shoulder = smoothstep(0.72f, 1.0f, neutral);
+    result *= 1.0f - 0.15f * emulsion * shoulder * headroom;
+    return float4(result, o.a);
 }
 
 // 平滑色域映射到 sRGB（toSRGB > 0.5）或 Display P3 的 [0,1] 范围内。
