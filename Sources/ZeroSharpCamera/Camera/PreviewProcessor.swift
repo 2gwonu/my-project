@@ -132,7 +132,7 @@ final class PreviewProcessor {
     var onHistogram: (@Sendable ([Float]) -> Void)?
     var onThumbnailSource: (@Sendable (CIImage, FrameParameters) -> Void)?
     /// 高光测量结果（视频队列上回调，约 5 次/秒）
-    var onHighlightMeasurement: (@Sendable (HighlightMeasurement) -> Void)?
+    var onHighlightMeasurement: (@Sendable (HighlightMeasurement, LensKind) -> Void)?
 
     init(context: CIContext) {
         self.context = context
@@ -281,7 +281,7 @@ final class PreviewProcessor {
                let video = Readback.rgba8(d.image, maxSide: Self.analysisSize, context: context,
                                           colorSpace: ColorSpaces.sRGB),
                let m = HighlightMeasurement.measure(rgba8: video.bytes) {
-                cb(m)
+                cb(m, st.lens)
             }
             let smallScene = unrender(d.image, extent: CGRect(x: 0, y: 0, width: d.width, height: d.height))
             if let samples = Readback.rgbaFloat(smallScene, maxSide: Self.analysisSize, context: context) {

@@ -138,9 +138,12 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     init(preview: PreviewProcessor) {
         self.preview = preview
         super.init()
-        preview.onHighlightMeasurement = { [weak self] m in
+        preview.onHighlightMeasurement = { [weak self] m, lens in
             guard let self else { return }
-            self.sessionQueue.async { self.handleHighlight(m) }
+            self.sessionQueue.async {
+                guard self.activeLens.physical == lens else { return }
+                self.handleHighlight(m)
+            }
         }
     }
 
@@ -607,7 +610,9 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         applyExposureMode(device)
         applyWhiteBalance(to: device, switchingLens: true)
         spotActive = false
-        let extra = extraBias(iso: naturalISO(device))
+        // 上一颗镜头的曝光余量和“不可恢复光源”判断不适用于新视角。
+        highlightGuard.reset()
+        let extra = extraBias(iso: device.iso)
         appliedExtra = extra
         onHighlightBias?(extra)
         device.setExposureTargetBias(targetBias(device, extra: extra), completionHandler: nil)

@@ -4,6 +4,32 @@ import XCTest
 @testable import ZeroSharpCamera
 
 final class ShutterTests: XCTestCase {
+    func testBrightTableWithDarkForeground() throws {
+        func reading(_ dark: UInt8, count: Int, rgb: [UInt8]) throws -> HighlightMeasurement {
+            let pixels = Array(repeating: [dark, dark, dark, 255], count: 100 - count)
+                + Array(repeating: rgb + [255], count: count)
+            return try XCTUnwrap(HighlightMeasurement.measure(rgba8: pixels.flatMap { $0 }))
+        }
+        let table = try reading(44, count: 18, rgb: [248, 240, 218])
+        XCTAssertEqual(table.clipped, 0)
+        XCTAssertEqual(table.brightSurface, 0.18, accuracy: 0.001)
+        let guardEV = HighlightGuard()
+        XCTAssertEqual(guardEV.update(table, iso: 125), -0.5)
+        for _ in 0..<10 { XCTAssertEqual(guardEV.update(table, iso: 125), -0.5) }
+        let dim = try reading(64, count: 0, rgb: [0, 0, 0])
+        for _ in 0..<15 { _ = guardEV.update(dim, iso: 125) }
+        XCTAssertEqual(guardEV.bias, 0, accuracy: 0.001)
+        guardEV.reset()
+        XCTAssertEqual(guardEV.update(table, iso: 3200), -0.3)
+        for sample in [try reading(226, count: 18, rgb: [242, 242, 242]),
+                       try reading(14, count: 18, rgb: [242, 242, 242]),
+                       try reading(44, count: 1, rgb: [242, 242, 242]),
+                       try reading(44, count: 18, rgb: [248, 116, 44])] {
+            guardEV.reset()
+            XCTAssertEqual(guardEV.update(sample, iso: 125), 0)
+        }
+    }
+
     func testPhysicalTeleZoom() {
         XCTAssertEqual(LensOption.teleZoom(triple: [2, 10], dual: []), 5)
         XCTAssertEqual(LensOption.teleZoom(triple: [2, 6], dual: []), 3)

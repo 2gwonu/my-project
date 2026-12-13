@@ -26,6 +26,9 @@ struct HighlightMeasurement {
     /// 中间调亮度（线性，0…1）
     var medianLinear: Float
 
+    /// 接近白点但亮度尚未截断的区域（多通道亮，排除纯红汤汁等单通道饱和）。
+    var brightSurface: Float = 0
+
     /// 从 8 位 sRGB 小图测量
     static func measure(rgba8 bytes: [UInt8]) -> HighlightMeasurement? {
         let n = bytes.count / 4
@@ -33,12 +36,14 @@ struct HighlightMeasurement {
         var maxHist = [Int](repeating: 0, count: 256)
         var lumHist = [Int](repeating: 0, count: 256)
         var clipped = 0
+        var bright = 0
         for i in 0..<n {
             let r = Int(bytes[4 * i]), g = Int(bytes[4 * i + 1]), b = Int(bytes[4 * i + 2])
             let m = max(r, max(g, b))
             maxHist[m] += 1
             if m >= 250 { clipped += 1 }
             let y = (2126 * r + 7152 * g + 722 * b) / 10_000
+            if y >= 232 && y < 250 && min(r, g, b) >= 190 { bright += 1 }
             lumHist[min(255, y)] += 1
         }
         func percentile(_ hist: [Int], _ p: Float) -> Int {
@@ -52,7 +57,8 @@ struct HighlightMeasurement {
         }
         let p995 = Float(percentile(maxHist, 0.995))
         let median = ColorMath.srgbToLinear(Float(percentile(lumHist, 0.5)) / 255)
-        return HighlightMeasurement(clipped: Float(clipped) / Float(n), p995: p995, medianLinear: median)
+        return HighlightMeasurement(clipped: Float(clipped) / Float(n), p995: p995, medianLinear: median,
+                                    brightSurface: Float(bright) / Float(n))
     }
 }
 
@@ -80,14 +86,23 @@ final class HighlightGuard {
             cooldown -= 1
             return bias
         }
+        // 深色主体旁的亮桌面、白色食物往往先丢层次，不能等最大通道到顶后才响应。
+        // 只在亮暗反差明显时提前留出至多半档。雪地、极暗夜景、零星灯泡不触发。
+        let mixed = m.brightSurface >= 0.045 && m.medianLinear > 0.012 && m.medianLinear < 0.45
+        let reserve = max(floor, m.brightSurface >= 0.10 ? -0.5 : -1.0 / 3.0)
         if let ls = lightSourceClip {
             // 光源：画面明显变化（到顶面积变化超过一半）才重新判断；在那之前慢慢放回去
             if abs(m.clipped - ls) > max(0.5 * ls, 0.005) {
                 lightSourceClip = nil
                 clipAtStart = nil
             } else {
-                if bias < 0 {
-                    bias = min(bias + 1.0 / 6.0, 0)
+                // 灯本身不可恢复，旁边有大面积可恢复的亮表面时仍给它保留余量。
+                let target: Float = mixed ? reserve : 0
+                if bias < target {
+                    bias = min(bias + 1.0 / 6.0, target)
+                    cooldown = 2
+                } else if bias > target {
+                    bias = target
                     cooldown = 2
                 }
                 return bias
@@ -100,10 +115,13 @@ final class HighlightGuard {
             lightSourceClip = m.clipped
             return bias
         }
-        if m.clipped > 0.002 && m.medianLinear > 0.03 && bias > floor {
+        if mixed && bias > reserve && (m.clipped <= 0.002 || m.medianLinear <= 0.03) {
+            bias = reserve
+            cooldown = 2
+        } else if m.clipped > 0.002 && m.medianLinear > 0.03 && bias > floor {
             if clipAtStart == nil { clipAtStart = m.clipped }
             let step: Float = m.clipped > 0.10 ? 0.5 : (m.clipped > 0.02 ? 1.0 / 3.0 : 1.0 / 6.0)
-            bias = max(bias - step, floor)
+            bias = max(min(bias - step, mixed ? reserve : 0), floor)
             cooldown = 2
         } else if m.p995 < 205 && bias < 0 {
             bias = min(bias + 1.0 / 6.0, 0)
