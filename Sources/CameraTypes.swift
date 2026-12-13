@@ -84,7 +84,9 @@ struct HighlightMeter {
     private var filtered: Float = 0
 
     mutating func update(brightFraction: Float, clippingFraction: Float,
-                         middleFraction: Float = 0, meteredEV100: Float = 12) -> Bool {
+                         middleFraction: Float = 0, meteredEV100: Float = 12,
+                         observedClipping: Float = 0, observedBright: Float = 0,
+                         appliedReserve: Float = 0) -> Bool {
         guard brightFraction.isFinite, clippingFraction.isFinite else { return false }
         // Require a broad bright region before trading subject exposure for highlights.
         let area = min(1, max(0, (brightFraction - 0.18) / 0.32))
@@ -96,7 +98,13 @@ struct HighlightMeter {
         // Even a small window can clip before the whole image becomes high-key.
         // A lone light source below 2% of the frame gets no vote.
         let window = min(1, max(0, (clippingFraction - 0.02) / 0.10))
-        let target = max(0.65 * area * clipping, 0.50 * window, 0.60 * dim * lifted)
+        let base = max(0.65 * area * clipping, 0.50 * window, 0.60 * dim * lifted)
+        // The estimate is useful for holding exposure, but a region that is
+        // still white in the actual frame needs additional hardware headroom.
+        let persistent = observedClipping >= 0.06
+        let hold = clippingFraction >= 0.04 && observedBright >= 0.04
+        let feedback = persistent ? appliedReserve + 0.5 : (hold ? appliedReserve : 0)
+        let target = max(base, min(1.25, feedback))
         filtered += (target - filtered) * (target > filtered ? 0.27 : 0.13)
         let step = (filtered * 8).rounded() / 8
         guard abs(filtered - reserve) >= 0.10 || (step == 0 && reserve != 0) else { return false }

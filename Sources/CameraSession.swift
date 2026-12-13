@@ -26,6 +26,7 @@ final class CameraSession: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     private var proRAW = false
     private var triedBayerFormat = false
     private var standardFormats: [String: AVCaptureDevice.Format] = [:]
+    private var biasRequest = UUID()
     private var meteringApplyTime: CMTime = .invalid
     private var epochStart: CMTime = .invalid
     private var lastSample = -Double.infinity
@@ -206,23 +207,31 @@ final class CameraSession: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
                 connection.isVideoMirrored = false
             }
         }
+        _ = resolveBayerFormat()
+        restoreDeviceControls(resetFocus: true)
+        if rawType() != nil && !photo.isAppleProRAWEnabled {
+            standardFormats[device.uniqueID] = device.activeFormat
+        }
+    }
+
+    private func restoreDeviceControls(resetFocus: Bool = false) {
+        effectiveBias = nil
+        setEpoch()
         withDevice { device in
             device.automaticallyAdjustsVideoHDREnabled = false
             if device.isVideoHDREnabled { device.isVideoHDREnabled = false }
             if device.activeFormat.supportedColorSpaces.contains(.sRGB) { device.activeColorSpace = .sRGB }
-            if target == .ultra, device.isGeometricDistortionCorrectionSupported {
+            if self.lens == .ultra, device.isGeometricDistortionCorrectionSupported {
                 device.isGeometricDistortionCorrectionEnabled = true
             }
-            if device.activeFormat.isGlobalToneMappingSupported { device.isGlobalToneMappingEnabled = true }
-            if device.isFocusPointOfInterestSupported { device.focusPointOfInterest = CGPoint(x: 0.5, y: 0.5) }
-            if device.isFocusModeSupported(.continuousAutoFocus) { device.focusMode = .continuousAutoFocus }
+            if device.activeFormat.isGlobalToneMappingSupported { device.isGlobalToneMappingEnabled = false }
+            if resetFocus {
+                if device.isFocusPointOfInterestSupported { device.focusPointOfInterest = CGPoint(x: 0.5, y: 0.5) }
+                if device.isFocusModeSupported(.continuousAutoFocus) { device.focusMode = .continuousAutoFocus }
+            }
             self.applyWhiteBalance(device)
             self.applyMeter(device)
         }
-        if rawType() != nil && !photo.isAppleProRAWEnabled {
-            standardFormats[device.uniqueID] = device.activeFormat
-        }
-        setEpoch()
     }
 
     private func configureOutput() {
@@ -295,7 +304,6 @@ final class CameraSession: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         withDevice { device in device.activeFormat = format }
         configureOutput()
         session.commitConfiguration()
-        setEpoch()
     }
 
     func setProRAW(_ enabled: Bool, completion: @escaping (Bool) -> Void) {
@@ -321,7 +329,6 @@ final class CameraSession: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             }
             self.configureOutput()
             self.session.commitConfiguration()
-            self.setEpoch()
             let supported = !enabled || (self.photo.isAppleProRAWEnabled && self.rawType() != nil)
             if !supported {
                 self.proRAW = false
@@ -332,6 +339,8 @@ final class CameraSession: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
                 self.configureOutput()
                 self.session.commitConfiguration()
             }
+            _ = self.resolveBayerFormat()
+            self.restoreDeviceControls()
             self.announceFormat()
             if !supported { self.report(CameraError.proRAW.localizedDescription) }
             DispatchQueue.main.async { completion(supported) }
@@ -475,7 +484,8 @@ final class CameraSession: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
 
     private func setEpoch() {
         epochStart = sessionTime()
-        meteringApplyTime = .invalid
+        biasRequest = UUID()
+        meteringApplyTime = epochStart
         lastSample = -.infinity
         lastFrame = -.infinity
     }
@@ -484,8 +494,16 @@ final class CameraSession: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         let bias = min(device.maxExposureTargetBias, max(device.minExposureTargetBias, ev - correction.reserve))
         guard effectiveBias != bias else { return }
         effectiveBias = bias
+        let request = UUID()
+        biasRequest = request
         meteringApplyTime = sessionTime()
-        device.setExposureTargetBias(bias, completionHandler: nil)
+        device.setExposureTargetBias(bias) { [weak self] _ in
+            guard let self else { return }
+            self.queue.async {
+                guard self.biasRequest == request else { return }
+                self.meteringApplyTime = self.sessionTime()
+            }
+        }
     }
 
     func captureOutput(_ output: AVCaptureOutput, didOutput sample: CMSampleBuffer, from connection: AVCaptureConnection) {
@@ -502,7 +520,6 @@ final class CameraSession: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         var frame = imaging.render(cropped, look: settings.look, tone: .displayReferred, skipGrain: throttled)
         if seconds - lastSample >= 0.22 {
             lastSample = seconds
-            let stats = imaging.sample(cropped, protectionEV: correction.reserve)
             let readable = String(format: "ISO %.0f  ·  %@  ·  ƒ/%.1f",
                                   device.iso, Self.shutterLabel(device.exposureDuration.seconds), device.lensAperture)
             let bins: [Float]
@@ -513,10 +530,15 @@ final class CameraSession: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             }
             DispatchQueue.main.async { [weak self] in self?.onStats?(bins, readable) }
             let elapsed = meteringApplyTime.isValid ? CMTimeSubtract(timestamp, meteringApplyTime).seconds : 1
-            if meter == .continuous, captures.isEmpty, elapsed > 0.30, !device.isAdjustingExposure,
-               correction.update(brightFraction: stats.bright, clippingFraction: stats.clipping,
-                                 middleFraction: stats.middle, meteredEV100: meteredEV100(device)) {
-                withDevice(applyBias)
+            if meter == .continuous, captures.isEmpty, elapsed > 0.30, !device.isAdjustingExposure {
+                let appliedReserve = max(0, ev - device.exposureTargetBias)
+                let stats = imaging.sample(cropped, protectionEV: appliedReserve)
+                if correction.update(brightFraction: stats.bright, clippingFraction: stats.clipping,
+                                     middleFraction: stats.middle, meteredEV100: meteredEV100(device),
+                                     observedClipping: stats.observedClipping, observedBright: stats.observedBright,
+                                     appliedReserve: appliedReserve) {
+                    withDevice(applyBias)
+                }
             }
         }
         if settings.zebra || settings.peaking {
@@ -530,7 +552,7 @@ final class CameraSession: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         let f = Double(device.lensAperture)
         let iso = Double(device.iso)
         guard exposureTime.isFinite, exposureTime > 0, f > 0, iso > 0 else { return 12 }
-        return Float(log2(f * f / exposureTime * 100 / iso)) + (effectiveBias ?? 0)
+        return Float(log2(f * f / exposureTime * 100 / iso)) + device.exposureTargetBias
     }
 
     private static func shutterLabel(_ seconds: Double) -> String {
@@ -565,7 +587,7 @@ final class CameraSession: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
                 self.deliver(.failure(CameraError.busy))
                 return
             }
-            let raw = self.resolveBayerFormat()
+            let raw = self.rawType()
             if raw == nil, self.photo.isAppleProRAWEnabled {
                 self.deliver(.failure(CameraError.proRAW))
                 return

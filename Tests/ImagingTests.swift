@@ -117,6 +117,40 @@ final class ImagingTests: XCTestCase {
         XCTAssertEqual(meter.reserve, 0)
     }
 
+    func testPersistentClippingGetsAdditionalHardwareHeadroom() {
+        var meter = HighlightMeter()
+        for _ in 0..<40 {
+            let applied = meter.reserve
+            _ = meter.update(brightFraction: 0.35, clippingFraction: 0.15,
+                             observedClipping: 0.12, observedBright: 0.15, appliedReserve: applied)
+        }
+        XCTAssertGreaterThanOrEqual(meter.reserve, 1.125)
+        XCTAssertLessThanOrEqual(meter.reserve, 1.25)
+        for _ in 0..<20 {
+            let applied = meter.reserve
+            _ = meter.update(brightFraction: 0.35, clippingFraction: 0.15,
+                             observedClipping: 0, observedBright: 0.08, appliedReserve: applied)
+        }
+        XCTAssertGreaterThanOrEqual(meter.reserve, 1.125)
+        for _ in 0..<60 {
+            let applied = meter.reserve
+            _ = meter.update(brightFraction: 0.05, clippingFraction: 0,
+                             observedClipping: 0, observedBright: 0, appliedReserve: applied)
+        }
+        XCTAssertEqual(meter.reserve, 0)
+    }
+
+    func testMeterDistinguishesObservedClippingFromEstimatedClipping() {
+        let imaging = Imaging()
+        let source = CIImage(color: CIColor(red: 0.8, green: 0.8, blue: 0.8, alpha: 1,
+                                           colorSpace: Imaging.linear)!)
+            .cropped(to: CGRect(x: 0, y: 0, width: 48, height: 48))
+        let stats = imaging.sample(source, protectionEV: 1)
+        XCTAssertEqual(stats.observedClipping, 0)
+        XCTAssertEqual(stats.clipping, 1)
+        XCTAssertEqual(stats.observedBright, 1)
+    }
+
     func testAllStocksPrintDensityAndHighlights() throws {
         XCTAssertNotNil(PhotoKernels.filmDensity)
         let library = LUTLibrary()
