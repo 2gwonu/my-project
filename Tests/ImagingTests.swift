@@ -101,6 +101,17 @@ final class ImagingTests: XCTestCase {
                 let res = try developer.develop(dng: dng, look: look(style, store: store, grain: false), biasEV: 0, crop: 1,
                                                 settings: settings, encode: false)
                 let ms = Date().timeIntervalSince(started) * 1000
+                if style.id == FilmStyle.original.id && name == "room_lit" {
+                    // 重新冲洗使用拍摄记录里的增益和色温，测光与高光路径应与首次冲洗一致。
+                    var saved = settings
+                    saved.wbNeutral = res.wbNeutral
+                    saved.wbFixed = res.wbGains
+                    let again = try developer.develop(dng: dng, look: look(style, store: store, grain: false),
+                                                       biasEV: 0, crop: 1, settings: saved, encode: false)
+                    XCTAssertEqual(again.report.autoEV, res.report.autoEV, accuracy: 0.02)
+                    XCTAssertEqual(again.report.headroom, res.report.headroom)
+                    XCTAssertEqual(again.wbNeutral, res.wbNeutral)
+                }
                 let safe = style.id == FilmStyle.original.id ? "original"
                     : style.name.replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: " ", with: "_")
                 let outName = "\(name)__\(safe).png"

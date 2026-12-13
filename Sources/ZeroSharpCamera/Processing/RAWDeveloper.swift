@@ -268,7 +268,15 @@ final class RAWDeveloper {
                         }
                     }
                 }
-                // 白平衡验证时已按最终色温渲染过，直接复用这次的读回结果。
+                // 自动白平衡已复用验证图。重新冲洗沿用拍摄记录时不经过求解，
+                // 保持原始测光不变，另按记录的色温检查高光和校准统计。
+                if let saved = settings.wbNeutral {
+                    small.neutralTemperature = saved.x
+                    small.neutralTint = saved.y
+                    if let corrected = draftSamples(small, crop: crop, aspect: settings.aspect) {
+                        source = corrected
+                    }
+                }
                 if needsStats { statsSource = Self.ciImage(source) }
                 var peak: Float = 0
                 for i in stride(from: 0, to: source.values.count, by: 4) {
