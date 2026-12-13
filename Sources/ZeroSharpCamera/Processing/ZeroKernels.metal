@@ -568,14 +568,15 @@ float4 zsClipFade(sample_t o, sample_t scene, sample_t source, float white, floa
     // 用未加暗角、柔光或曝光增益的线性原图判断余量，防止剪白的天空在边角重新变灰。
     // 近白时保留最暗通道里尚存的纹理，三通道等比例调整；饱和彩色光源沿用原来的消色路径。
     float neutral = min(result.r, min(result.g, result.b));
-    if (emulsion > 0.0f && neutral > 0.80f) {
+    const float knee = 0.67f;
+    if (emulsion > 0.0f && neutral > knee) {
         float3 raw = max(source.rgb, float3(0.0f));
         float low = min(raw.r, min(raw.g, raw.b));
         float high = max(raw.r, max(raw.g, raw.b));
         float confidence = smoothstep(0.35f, 0.65f, low / max(high, 1e-7f));
-        float headroom = 1.0f - smoothstep(0.875f, 1.0f, low / white);
-        float shoulder = smoothstep(0.68f, 1.0f, neutral);
-        result *= 1.0f - 0.19f * emulsion * confidence * shoulder * headroom;
+        float headroom = 1.0f - smoothstep(0.883f, 1.0f, low / white);
+        float shoulder = smoothstep(knee, 1.0f, neutral);
+        result *= 1.0f - 0.20f * emulsion * confidence * shoulder * headroom;
     }
     return float4(result, o.a);
 }

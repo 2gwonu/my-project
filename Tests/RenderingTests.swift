@@ -140,6 +140,14 @@ final class RenderingTests: XCTestCase {
         let lower = try output(0.82, 0.65, lut: white)
         let upper = try output(0.93, 0.65, lut: white)
         XCTAssertGreaterThan(upper - lower, 0.04)
+        // 逐步升高 LUT 输出，进入高光压缩时不能跳暗。
+        var last: Float = 0
+        for step in 0...20 {
+            let value = Float(60 + 2 * step) / 100
+            let rendered = try output(0.5, 0.65, lut: solid(SIMD3(repeating: value)))
+            XCTAssertGreaterThan(rendered, last)
+            last = rendered
+        }
         // 暗角把白点压低时，不得凭空产生灰色。
         XCTAssertEqual(try output(0.82, 0.65, lut: white, source: white), 1, accuracy: 0.002)
         XCTAssertEqual(try output(0.82, 0, lut: white), 1, accuracy: 0.002)
