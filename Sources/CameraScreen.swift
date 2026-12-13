@@ -63,6 +63,7 @@ final class CameraModel: ObservableObject {
         settings.quality = defaults.object(forKey: "jpegQuality") as? Double ?? 0.95
         settings.histogram = defaults.bool(forKey: "showHistogram")
         settings.zebra = defaults.bool(forKey: "zebra")
+        settings.finderCalibration = defaults.object(forKey: "finderCalibration") as? Bool ?? true
         camera.update(settings)
         camera.onFormat = { [weak self] value in self?.format = value }
         camera.onInterruption = { [weak self] value in self?.interruption = value }
@@ -885,6 +886,11 @@ struct CameraScreen: View {
                 Toggle("水平仪", isOn: $level)
                 Toggle("直方图", isOn: $model.settings.histogram)
                 Toggle("过曝斑马纹", isOn: $model.settings.zebra)
+                Toggle("取景亮度对齐成片", isOn: $model.settings.finderCalibration)
+                Button("重新学习取景亮度", role: .destructive) { model.camera.resetFinderCalibration() }
+                    .disabled(!model.settings.finderCalibration)
+                Text("每拍一张 RAW，对比按快门时的取景和成片亮度，逐渐让取景接近成片。每颗镜头分开学习，前几张后才明显。")
+                    .font(.footnote).foregroundStyle(.secondary)
             }
             Section("保存") {
                 Picker("照片编码", selection: $model.settings.jpeg) {
@@ -899,6 +905,7 @@ struct CameraScreen: View {
         .onChange(of: model.settings.keepRAW) { _, value in UserDefaults.standard.set(value, forKey: "saveDNG") }
         .onChange(of: model.settings.histogram) { _, value in UserDefaults.standard.set(value, forKey: "showHistogram") }
         .onChange(of: model.settings.zebra) { _, value in UserDefaults.standard.set(value, forKey: "zebra") }
+        .onChange(of: model.settings.finderCalibration) { _, value in UserDefaults.standard.set(value, forKey: "finderCalibration") }
     }
 
     private func developCapture(_ capture: SavedCapture) {

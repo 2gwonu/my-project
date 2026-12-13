@@ -16,6 +16,8 @@ final class CameraSession: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     private var settings = RenderSettings()
     private var meter = MeterMode.continuous
     private var correction = HighlightMeter()
+    private var calibration = FinderCalibration.load()
+    private var finderQuantiles: [Float]?
     private var ev: Float = 0
     private var pendingMeter: (MeterMode, Float)?
     private var whiteBalanceDirty = false
@@ -185,6 +187,7 @@ final class CameraSession: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         if case .spot = meter { meter = .continuous }
         if case .locked = meter { meter = .continuous }
         correction = HighlightMeter()
+        finderQuantiles = nil
         effectiveBias = nil
         withDevice { device in
             if let cached = self.standardFormats[device.uniqueID], !self.proRAW || target != .wide {
@@ -362,6 +365,15 @@ final class CameraSession: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         }
     }
 
+    func resetFinderCalibration() {
+        queue.async { self.calibration.reset() }
+    }
+
+    /// 同一传感器（1× 与 2×）共用一条取景曲线；ProRAW 的成片处理不同，单独记。
+    private var calibrationKey: String {
+        (lens == .crop ? Lens.wide.rawValue : lens.rawValue) + (photo.isAppleProRAWEnabled ? "-proraw" : "")
+    }
+
     func update(_ settings: RenderSettings) {
         queue.async {
             let changedWB = self.settings.whiteBalance != settings.whiteBalance
@@ -517,7 +529,9 @@ final class CameraSession: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         let nativeFrame = CIImage(cvPixelBuffer: pixel)
         let source = nativeFrame.extent.width > nativeFrame.extent.height ? nativeFrame.oriented(.right) : nativeFrame
         let cropped = imaging.crop(source, settings: settings)
-        var frame = imaging.render(cropped, look: settings.look, tone: .displayReferred, skipGrain: throttled)
+        // 取景按学到的曲线对齐成片亮度；测光、斑马纹仍用相机原始取景帧。
+        let finder = settings.finderCalibration ? imaging.calibrated(cropped, curve: calibration.curve(calibrationKey)) : cropped
+        var frame = imaging.render(finder, look: settings.look, tone: .displayReferred, skipGrain: throttled)
         if seconds - lastSample >= 0.22 {
             lastSample = seconds
             let readable = String(format: "ISO %.0f  ·  %@  ·  ƒ/%.1f",
@@ -529,6 +543,7 @@ final class CameraSession: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
                 bins = []
             }
             DispatchQueue.main.async { [weak self] in self?.onStats?(bins, readable) }
+            finderQuantiles = settings.finderCalibration ? imaging.lumaQuantiles(cropped) : nil
             let elapsed = meteringApplyTime.isValid ? CMTimeSubtract(timestamp, meteringApplyTime).seconds : 1
             if meter == .continuous, captures.isEmpty, elapsed > 0.30, !device.isAdjustingExposure {
                 let appliedReserve = max(0, ev - device.exposureTargetBias)
@@ -544,7 +559,7 @@ final class CameraSession: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         if settings.zebra || settings.peaking {
             frame = previewOverlay(frame, diagnosticInput: cropped)
         }
-        preview.submit(frame, sensor: source.extent, unstyled: cropped)
+        preview.submit(frame, sensor: source.extent, unstyled: finder)
     }
 
     private func meteredEV100(_ device: AVCaptureDevice) -> Float {
@@ -603,6 +618,14 @@ final class CameraSession: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             // Manual WB has already been requested from the camera. The capture
             // uses the resulting DNG neutral, the same reference used for automatic WB.
             render.whiteBalance = .automatic
+            // 只在连续测光下学习：点测光和手动时取景帧与成片的曝光可能不同步。
+            let finderSample: (key: String, quantiles: [Float])?
+            if raw != nil, self.meter == .continuous, self.lens != .front,
+               let quantiles = self.finderQuantiles {
+                finderSample = (self.calibrationKey, quantiles)
+            } else {
+                finderSample = nil
+            }
             let delegate = PhotoRequest(willCapture: { [weak self] in
                 DispatchQueue.main.async { self?.onShutter?() }
             }) { result in
@@ -614,6 +637,9 @@ final class CameraSession: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
                         self.developing += 1
                         self.developQueue.async {
                             self.process(photo, render: render)
+                            if photo.raw, let finderSample {
+                                self.learnFinder(finderSample, dng: photo.bytes, render: render)
+                            }
                             self.queue.async { self.developing -= 1 }
                         }
                     }
@@ -675,6 +701,11 @@ final class CameraSession: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
                 }
             }
         } catch { deliver(.failure(error)) }
+    }
+
+    private func learnFinder(_ sample: (key: String, quantiles: [Float]), dng: Data, render: RenderSettings) {
+        guard let developed = try? imaging.developedQuantiles(dng, settings: render) else { return }
+        queue.async { self.calibration.learn(sample.key, preview: sample.quantiles, photo: developed) }
     }
 
     private func report(_ text: String) { DispatchQueue.main.async { [weak self] in self?.onStatus?(text) } }

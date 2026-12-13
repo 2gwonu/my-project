@@ -1,7 +1,7 @@
 name: Build IPA and imaging tests
 on:
   push:
-    branches: [rewrite/zero-sharpening-v2]
+    branches: [rewrite/zero-sharpening-v2, claude/awesome-gates-m9fooq]
   workflow_dispatch:
 
 permissions:

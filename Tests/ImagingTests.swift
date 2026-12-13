@@ -23,6 +23,7 @@ final class ImagingTests: XCTestCase {
         XCTAssertNotNil(PhotoKernels.shoulder)
         XCTAssertNotNil(PhotoKernels.lutShoulder)
         XCTAssertNotNil(PhotoKernels.opticalLight)
+        XCTAssertNotNil(PhotoKernels.finderCurve)
         XCTAssertNotNil(PhotoKernels.grain)
         XCTAssertNotNil(PhotoKernels.zebra)
         XCTAssertNotNil(PhotoKernels.peaking)
@@ -107,6 +108,51 @@ final class ImagingTests: XCTestCase {
             XCTAssertGreaterThan(values[2] - values[1], 0.005, name)
             XCTAssertLessThan(values[2], 0.995, name)
         }
+    }
+
+    func testFinderCurveLearnsTowardPhotoAndStaysBounded() {
+        let preview = FinderCurve.quantiles.map { 0.1 + 0.8 * $0 }
+        var same = FinderCurve()
+        XCTAssertTrue(same.learn(preview: preview, photo: preview))
+        for i in 0..<FinderCurve.knotCount {
+            XCTAssertEqual(same.knots[i], Float(i) / 16, accuracy: 0.01)
+        }
+        // 成片中间调比取景亮：曲线抬高，单调、不超过上限、端点不动
+        let brighter = preview.map { min(1, $0 + 0.06) }
+        var curve = FinderCurve()
+        for _ in 0..<12 { XCTAssertTrue(curve.learn(preview: preview, photo: brighter)) }
+        XCTAssertEqual(curve.count, 12)
+        XCTAssertEqual(curve.value(at: 0.5), 0.56, accuracy: 0.015)
+        XCTAssertEqual(curve.knots.last, 1)
+        XCTAssertLessThanOrEqual(curve.knots[0], 0.02)
+        for i in 1..<FinderCurve.knotCount {
+            XCTAssertGreaterThanOrEqual(curve.knots[i], curve.knots[i - 1])
+            XCTAssertLessThanOrEqual(abs(curve.knots[i] - Float(i) / 16), FinderCurve.limit + 0.0001)
+        }
+        // 曝光明显变过的一次拍摄不学
+        var guarded = FinderCurve()
+        XCTAssertFalse(guarded.learn(preview: preview, photo: preview.map { min(1, $0 + 0.3) }))
+        XCTAssertEqual(guarded, FinderCurve())
+    }
+
+    func testFinderCurveScalesBrightnessWithoutChangingColorRatios() {
+        let imaging = Imaging()
+        var curve = FinderCurve()
+        curve.knots = curve.knots.enumerated().map { i, x in i == 0 || i == 16 ? x : min(1, x + 0.08) }
+        curve.count = 1
+        let bounds = CGRect(x: 0, y: 0, width: 4, height: 4)
+        let source = CIImage(color: CIColor(red: 0.2, green: 0.1, blue: 0.05, alpha: 1, colorSpace: Imaging.linear)!)
+            .cropped(to: bounds)
+        var rgba = [Float](repeating: 0, count: 4)
+        rgba.withUnsafeMutableBytes {
+            imaging.context.render(imaging.calibrated(source, curve: curve), toBitmap: $0.baseAddress!, rowBytes: 16,
+                                   bounds: CGRect(x: 1, y: 1, width: 1, height: 1), format: .RGBAf,
+                                   colorSpace: Imaging.linear)
+        }
+        XCTAssertGreaterThan(rgba[0], 0.2)
+        XCTAssertEqual(rgba[1] / rgba[0], 0.5, accuracy: 0.01)
+        XCTAssertEqual(rgba[2] / rgba[0], 0.25, accuracy: 0.01)
+        XCTAssertTrue(imaging.calibrated(source, curve: FinderCurve()) === source)
     }
 
     func testSmallClippedWindowAndStableRelease() {

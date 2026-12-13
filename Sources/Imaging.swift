@@ -18,6 +18,7 @@ enum PhotoKernels {
     static let shoulder = color("photoShoulder")
     static let lutShoulder = color("lutShoulder")
     static let opticalLight = color("opticalLight")
+    static let finderCurve = color("finderCurve")
     static let grain = color("photoGrain")
     static let zebra = color("finderZebra")
     static let peaking = color("finderPeaks")
@@ -46,10 +47,11 @@ final class Imaging {
         context = device.map { CIContext(mtlDevice: $0, options: options) } ?? CIContext(options: options)
     }
 
-    func raw(_ data: Data, whiteBalance: WhiteBalance, adjustment: Float = 0) throws -> CIImage {
+    func raw(_ data: Data, whiteBalance: WhiteBalance, adjustment: Float = 0, scale: Float = 1) throws -> CIImage {
         guard let decoder = CIRAWFilter(imageData: data, identifierHint: "com.adobe.raw-image") else {
             throw CameraError.decode
         }
+        if scale < 1 { decoder.scaleFactor = scale }
         // Retain the decoder's DNG baseline, black level and profile. The internal
         // exposure offset buys decoder headroom and is inverted exactly once below.
         decoder.exposure = -1
@@ -194,6 +196,47 @@ final class Imaging {
         let count = Float(size * size)
         return (bright / count, clipping / count, middle / count, observedClipping / count, observedBright / count,
                 bins.map { sqrt($0 / max(1, peak)) })
+    }
+
+    /// 套用取景对齐成片的亮度曲线（取景用）。
+    func calibrated(_ frame: CIImage, curve: FinderCurve?) -> CIImage {
+        guard let curve, curve.count > 0, let kernel = PhotoKernels.finderCurve else { return frame }
+        let k = curve.knots.map { CGFloat($0) }
+        return kernel.apply(extent: frame.extent, arguments: [
+            frame, CIVector(x: k[0], y: k[1], z: k[2], w: k[3]), CIVector(x: k[4], y: k[5], z: k[6], w: k[7]),
+            CIVector(x: k[8], y: k[9], z: k[10], w: k[11]), CIVector(x: k[12], y: k[13], z: k[14], w: k[15]), k[16]
+        ]) ?? frame
+    }
+
+    /// 缩小后的编码亮度分位数（`FinderCurve.quantiles`），取景帧和成片用同一种算法。
+    func lumaQuantiles(_ image: CIImage) -> [Float] {
+        let size = 64
+        guard image.extent.width > 0, image.extent.height > 0 else { return [] }
+        let thumbnail = image.transformed(by: CGAffineTransform(translationX: -image.extent.minX, y: -image.extent.minY))
+            .transformed(by: CGAffineTransform(scaleX: CGFloat(size) / image.extent.width,
+                                               y: CGFloat(size) / image.extent.height))
+        var pixels = [Float](repeating: 0, count: size * size * 4)
+        pixels.withUnsafeMutableBytes {
+            guard let address = $0.baseAddress else { return }
+            context.render(thumbnail, toBitmap: address, rowBytes: size * 16,
+                           bounds: CGRect(x: 0, y: 0, width: size, height: size),
+                           format: .RGBAf, colorSpace: Self.linear)
+        }
+        var luma = [Float]()
+        luma.reserveCapacity(size * size)
+        for i in stride(from: 0, to: pixels.count, by: 4) {
+            let y = max(0, 0.2126 * pixels[i] + 0.7152 * pixels[i + 1] + 0.0722 * pixels[i + 2])
+            let v = min(y, 1)
+            luma.append(v <= 0.0031308 ? v * 12.92 : 1.055 * pow(v, 1 / 2.4) - 0.055)
+        }
+        luma.sort()
+        return FinderCurve.quantiles.map { luma[min(luma.count - 1, Int($0 * Float(luma.count)))] }
+    }
+
+    /// 成片未套滤镜时的亮度分位数（小尺寸解码，用于取景校准）。
+    func developedQuantiles(_ dng: Data, settings: RenderSettings) throws -> [Float] {
+        let source = try raw(dng, whiteBalance: settings.whiteBalance, adjustment: settings.developmentEV, scale: 0.125)
+        return lumaQuantiles(render(crop(source, settings: settings), look: Look()))
     }
 
     func developed(_ dng: Data, settings: RenderSettings, seed: Float) throws -> CIImage {

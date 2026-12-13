@@ -23,6 +23,34 @@ namespace coreimage {
         return float4(rgb * (peak > knee ? mapped / peak : 1.0f), source.a);
     }
 
+    static inline float srgbEncode(float v) {
+        return v <= 0.0031308f ? v * 12.92f : 1.055f * pow(v, 1.0f / 2.4f) - 0.055f;
+    }
+
+    static inline float srgbDecode(float v) {
+        return v <= 0.04045f ? v / 12.92f : pow((v + 0.055f) / 1.055f, 2.4f);
+    }
+
+    // 取景对齐成片：按学到的 17 点亮度曲线（sRGB 编码亮度）缩放，颜色比例不变。
+    // 缩放后超出 1 的颜色保持亮度往白色收，不因截断变色。
+    float4 finderCurve(sample_t source, float4 k0, float4 k1, float4 k2, float4 k3, float k4) {
+        float3 rgb = max(source.rgb, 0.0f);
+        float y = dot(rgb, float3(0.2126f, 0.7152f, 0.0722f));
+        if (y <= 0.00001f) { return float4(rgb, source.a); }
+        float knots[17] = { k0.x, k0.y, k0.z, k0.w, k1.x, k1.y, k1.z, k1.w,
+                            k2.x, k2.y, k2.z, k2.w, k3.x, k3.y, k3.z, k3.w, k4 };
+        float t = clamp(srgbEncode(min(y, 1.0f)), 0.0f, 1.0f) * 16.0f;
+        int i = min(int(t), 15);
+        float encoded = mix(knots[i], knots[i + 1], t - float(i));
+        float target = srgbDecode(encoded) * max(1.0f, y);
+        float3 out = rgb * (target / y);
+        float peak = max(out.r, max(out.g, out.b));
+        if (peak > 1.0f && target < 1.0f) {
+            out = target + (out - target) * ((1.0f - target) / (peak - target));
+        }
+        return float4(out, source.a);
+    }
+
     float4 opticalLight(sample_t source) {
         float luminance = dot(max(source.rgb, 0.0f), float3(0.2126f, 0.7152f, 0.0722f));
         return float4(source.rgb * (smoothstep(0.48f, 1.0f, luminance) * 0.4f), 1.0f);

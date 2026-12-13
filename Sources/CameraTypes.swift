@@ -123,6 +123,103 @@ struct RenderSettings {
     var keepRAW = true
     var quality = 0.95
     var histogram = false
+    var finderCalibration = true
     var zebra = false
     var peaking = false
+}
+
+/// 取景对齐成片的亮度曲线。每拍一张 RAW，比较按快门那一刻的取景帧和成片
+/// （都在套滤镜之前）的亮度分位数，学一条单调曲线，与历史加权平均。
+/// x、y 都是 sRGB 编码亮度，17 个点均匀分布在 0…1。
+struct FinderCurve: Codable, Equatable {
+    static let knotCount = 17
+    static let quantiles: [Float] = [0.02, 0.05, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 0.95, 0.98]
+    /// 单次和累计偏离直线的上限（编码亮度），防止一次异常拍摄把取景带偏
+    static let limit: Float = 0.12
+
+    var knots: [Float] = (0..<knotCount).map { Float($0) / Float(knotCount - 1) }
+    var count = 0
+
+    func value(at x: Float) -> Float {
+        let t = min(max(x, 0), 1) * Float(Self.knotCount - 1)
+        let i = min(Int(t), Self.knotCount - 2)
+        return knots[i] + (knots[i + 1] - knots[i]) * (t - Float(i))
+    }
+
+    /// preview、photo：两张图同样分位数（`quantiles`）上的编码亮度。
+    /// 曝光明显变过（中位数差太多）时不学，返回 false。
+    @discardableResult
+    mutating func learn(preview: [Float], photo: [Float]) -> Bool {
+        guard preview.count == Self.quantiles.count, photo.count == preview.count,
+              (preview + photo).allSatisfy({ $0.isFinite }) else { return false }
+        let middle = Self.quantiles.count / 2
+        guard preview[middle] > 0.03, photo[middle] > 0.03,
+              abs(preview[middle] - photo[middle]) < 0.25 else { return false }
+        // 合并过近的点，限制单次幅度并保证单调
+        var xs: [Float] = [0], ys: [Float] = [0]
+        for (x, y) in zip(preview, photo) where x > 0.005 && x < 0.995 {
+            let clamped = min(max(y, x - Self.limit), x + Self.limit)
+            if let last = xs.last, x - last < 0.01 {
+                if xs.count > 1 { ys[ys.count - 1] = max(ys[ys.count - 2], (ys[ys.count - 1] + clamped) / 2) }
+                continue
+            }
+            xs.append(x)
+            ys.append(max(clamped, ys[ys.count - 1]))
+        }
+        guard xs.count >= 4 else { return false }
+        // 最亮分位数以上按剩余空间线性接到白点
+        xs.append(1)
+        ys.append(1)
+        for i in stride(from: ys.count - 2, through: 0, by: -1) { ys[i] = min(ys[i], ys[i + 1]) }
+        func fresh(_ x: Float) -> Float {
+            let j = max(1, min(xs.count - 1, xs.firstIndex { $0 >= x } ?? xs.count - 1))
+            let span = xs[j] - xs[j - 1]
+            return span > 0 ? ys[j - 1] + (ys[j] - ys[j - 1]) * (x - xs[j - 1]) / span : ys[j]
+        }
+        // 分位数覆盖不到的暗部和亮部，这张照片不提供信息，少改
+        let covered = (xs[1], xs[xs.count - 2])
+        let weight: Float = count == 0 ? 0.6 : 0.4
+        var next = knots
+        for i in 0..<Self.knotCount {
+            let x = Float(i) / Float(Self.knotCount - 1)
+            let inside: Float = x >= covered.0 - 0.03 && x <= covered.1 + 0.03 ? 1 : 0.3
+            let value = knots[i] + (fresh(x) - knots[i]) * weight * inside
+            next[i] = min(max(value, x - Self.limit), x + Self.limit)
+        }
+        next[0] = max(0, min(next[0], 0.02))
+        next[Self.knotCount - 1] = 1
+        for i in 1..<Self.knotCount { next[i] = max(next[i], next[i - 1]) }
+        knots = next
+        count += 1
+        return true
+    }
+}
+
+/// 每颗镜头一条取景曲线，存在本机设置里。
+struct FinderCalibration {
+    private static let key = "finderCalibration.v1"
+    private(set) var curves: [String: FinderCurve] = [:]
+
+    static func load() -> FinderCalibration {
+        var store = FinderCalibration()
+        if let data = UserDefaults.standard.data(forKey: key),
+           let decoded = try? JSONDecoder().decode([String: FinderCurve].self, from: data) {
+            store.curves = decoded
+        }
+        return store
+    }
+
+    func curve(_ key: String) -> FinderCurve? { curves[key] }
+
+    mutating func learn(_ key: String, preview: [Float], photo: [Float]) {
+        var curve = curves[key] ?? FinderCurve()
+        guard curve.learn(preview: preview, photo: photo) else { return }
+        curves[key] = curve
+        if let data = try? JSONEncoder().encode(curves) { UserDefaults.standard.set(data, forKey: Self.key) }
+    }
+
+    mutating func reset() {
+        curves = [:]
+        UserDefaults.standard.removeObject(forKey: Self.key)
+    }
 }
