@@ -211,7 +211,7 @@ final class CameraViewModel: ObservableObject {
     private let calibrationStore = CalibrationStore()
     private let records = CaptureRecordStore()
     private let developer = RAWDeveloper()
-    private let developQueue = DispatchQueue(label: "zs.develop", qos: .userInitiated)
+    private let developQueue = DispatchQueue(label: "zs.develop", qos: .userInitiated, autoreleaseFrequency: .workItem)
     private let thumbnailRenderer = ThumbnailRenderer()
     private var applyingSelection = false
     private var cancellables = Set<AnyCancellable>()

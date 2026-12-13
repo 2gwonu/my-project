@@ -107,6 +107,8 @@ final class ImagingTests: XCTestCase {
                 try writePNG(res.image, to: outDir.appendingPathComponent(outName))
                 log.append(["scene": name, "style": style.name, "styleID": style.id, "file": outName,
                             "ms": ms, "monochrome": style.isMonochrome,
+                            "statsMS": res.report.statsMS, "decodeMS": res.report.decodeMS,
+                            "renderMS": res.report.renderMS, "headroom": res.report.headroom,
                             "wbGains": [res.wbGains.x, res.wbGains.y, res.wbGains.z],
                             "wbNeutral": res.wbNeutral.map { [$0.x, $0.y] } ?? []])
             }

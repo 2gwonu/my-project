@@ -4,6 +4,42 @@ import XCTest
 @testable import ZeroSharpCamera
 
 final class RenderingTests: XCTestCase {
+    func testLinearBufferKeepsExtendedRangeAndOrientation() throws {
+        let context = GPU.makeContext()
+        let patch = solid(SIMD3(1.75, 0.5, -0.125)).cropped(to: CGRect(x: 18, y: 24, width: 40, height: 38))
+        let src = patch.composited(over: solid(SIMD3(repeating: 0.12)))
+            .transformed(by: CGAffineTransform(translationX: 36, y: -8))
+        let stored = GPU.materialize(src, context: context)
+        XCTAssertEqual(src.extent, stored.extent)
+        let a = try XCTUnwrap(Readback.rgbaFloat(src, maxSide: 256, context: context)).values
+        let b = try XCTUnwrap(Readback.rgbaFloat(stored, maxSide: 256, context: context)).values
+        XCTAssertEqual(a.count, b.count)
+        XCTAssertGreaterThan(b.max() ?? 0, 1.7)
+        XCTAssertLessThan(b.min() ?? 0, -0.12)
+        XCTAssertLessThan(zip(a, b).map { abs($0.0 - $0.1) }.max() ?? 1, 0.002)
+    }
+
+    func testMicrocontrastProtectsHardEdges() throws {
+        let k = try XCTUnwrap(KernelLibrary.kernels)
+        let context = GPU.makeContext()
+        let base = solid(SIMD3(repeating: 0.18))
+        func center(_ level: Float, softness: CGFloat) throws -> Float {
+            let line = solid(SIMD3(repeating: level)).cropped(to: CGRect(x: 128, y: 0, width: 1, height: 256))
+            let image = line.composited(over: base)
+            let out = try XCTUnwrap(k.grade.apply(extent: extent, roiCallback: { _, r in
+                r.insetBy(dx: -3, dy: -3)
+            }, arguments: [image, CIVector(x: 1, y: 1, z: 1), Float(1), CIVector(x: 128, y: 128),
+                Float(1.0 / 181.0), Float(0), Float(1), CIVector(x: 1, y: 0, z: 0),
+                CIVector(x: 0, y: 1, z: 0), CIVector(x: 0, y: 0, z: 1),
+                CIVector(x: 1, y: 2, z: softness)]))
+            let pixels = try XCTUnwrap(Readback.rgbaFloat(out, maxSide: 256, context: context)).values
+            return pixels[4 * (128 * 256 + 128)]
+        }
+        XCTAssertEqual(try center(0.18, softness: 0.2), 0.18, accuracy: 0.001)
+        XCTAssertLessThan(try center(0.21, softness: 0.2), try center(0.21, softness: 0))
+        XCTAssertEqual(try center(1, softness: 0.2), 1, accuracy: 0.002)
+    }
+
     func testFilmOpticsOnLampAndFlatField() throws {
         let k = try XCTUnwrap(KernelLibrary.kernels)
         let pipe = ImagePipeline()

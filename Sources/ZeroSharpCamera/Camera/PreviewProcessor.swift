@@ -229,7 +229,13 @@ final class PreviewProcessor {
         let extent = img.extent
 
         // 反推近似场景线性数据
-        let scene = unrender(img, extent: extent)
+        // 热压力较大时只缩小实时显示分支。测光、峰值对焦、斑马纹和 RAW 保持原始输入。
+        let thermal = ProcessInfo.processInfo.thermalState
+        let limit: CGFloat = thermal == .critical ? 720 : 960
+        let reduced = !st.peaking && (thermal == .serious || thermal == .critical)
+            && max(extent.width, extent.height) > limit
+        let live = reduced ? Readback.downscaled(img, maxSide: limit).image : img
+        let scene = unrender(live, extent: live.extent)
 
         // ── 分析分支（约 6 次/秒，专业相机的常见做法）──
         // 先在视频图上缩小到 240 像素（只是采样），再反推场景线性、读回一张小图：
@@ -311,6 +317,11 @@ final class PreviewProcessor {
         // 取景画面只是一份“处理配方”，真正的 GPU 渲染只在显示时做一次
         let out = pipeline.process(scene: scene, look: st.look, frame: frame)
         var shown = out.image
+        if reduced {
+            let scale = extent.width / live.extent.width
+            shown = shown.clampedToExtent().transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+                .cropped(to: extent)
+        }
         // 斑马纹：相机视频里到顶（≈ RAW 过曝）的地方画斜纹，只显示、不进照片
         if st.zebra, let zebra = KernelLibrary.kernels?.zebra {
             let phase = Float(frameIndex % 64) / 32

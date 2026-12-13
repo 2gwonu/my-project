@@ -256,7 +256,7 @@ inline float valueNoise(float2 p, uint seed) {
 // 晶格永远不会对齐；哈希周期 2^32，100% 放大也看不到重复图案。
 // cell 是“颗粒尺寸”（像素）。尺寸小于 1 像素的层按面积平均效应衰减，
 // 这样同一张图在不同分辨率下观感一致（相当于把高分辨率颗粒缩小后的样子）。
-inline float grainNoise(float2 p, float cell, uint seed, float light) {
+inline float grainNoise(float2 p, float cell, uint seed, float light, float2 film) {
     float s0 = cell, s1 = cell * 1.85f, s2 = cell * 3.6f;
     float a0 = min(s0, 1.0f), a1 = min(s1, 1.0f), a2 = min(s2, 1.0f);
 
@@ -272,6 +272,10 @@ inline float grainNoise(float2 p, float cell, uint seed, float light) {
     // 只改各频段的权重，不对坐标作逐像素缩放，避免亮度边缘颗粒撕裂。
     float balance = smoothstep(0.12f, 0.84f, light);
     float3 weights = mix(float3(0.57f, 0.34f, 0.14f), float3(0.69f, 0.24f, 0.08f), balance);
+    // 反转片偏细，黑白银盐和粗粒负片在中暗部保留更多团簇。归一化后保持强度。
+    float coarse = film.y == 0.0f ? film.x : film.y;
+    float shift = coarse * (1.0f - balance) * 0.037f;
+    weights += float3(-shift, 0.65f * shift, 0.35f * shift);
     float3 layers = float3(a0 * valueNoise(q0, seed),
                            a1 * valueNoise(q1, seed + 7919u),
                            a2 * valueNoise(q2, seed + 104729u));
@@ -375,7 +379,7 @@ float4 zsChromaMerge(sample_t s, sample_t blurred, float useBlur, float fade, fl
 // 暗角是 cos⁴ 型的平滑衰减：1/(1 + k²r²)²，没有任何圆形边界。
 float4 zsSceneGrade(sampler src, float3 gains, float exposureGain, float2 center,
                     float invHalfDiag, float vignetteAmount, float white, float3 a0, float3 a1, float3 a2,
-                    float2 lens, destination dest) {
+                    float3 lens, destination dest) {
     float4 px = src.sample(src.coord());
     // 离轴点扩散：越靠近边角，弧矢与切向的扩散半径差异越大。
     // 对称采样保持重心不偏移，中心与均匀区域不动。这里不推测景深。
@@ -383,14 +387,23 @@ float4 zsSceneGrade(sampler src, float3 gains, float exposureGain, float2 center
         float2 p = dest.coord();
         float2 r = (p - center) * invHalfDiag;
         float rr = clamp(dot(r, r), 0.0f, 1.0f);
-        float2 radial = lens.y * r;
+        // 中心用短半径对称采样，边缘过渡到径向扩散。共用原来四个采样。
+        float2 axis = rr > 1e-6f ? r * rsqrt(rr) : float2(1.0f, 0.0f);
+        float2 radial = lens.y * axis * sqrt(0.25f + 0.75f * rr);
         float2 tangent = float2(-radial.y, radial.x) * 0.62f;
         float3 sides = src.sample(src.transform(p + radial)).rgb
                      + src.sample(src.transform(p - radial)).rgb;
         float3 crossPair = src.sample(src.transform(p + tangent)).rgb
                          + src.sample(src.transform(p - tangent)).rgb;
-        px.rgb = mix(px.rgb, 0.30f * sides + 0.20f * crossPair,
-                     0.36f * lens.x * smoothstep(0.05f, 1.0f, rr));
+        float3 local = 0.30f * sides + 0.20f * crossPair;
+        float y = max(dot(px.rgb, zs::lumaP3()), 0.0f);
+        float nearby = max(dot(local, zs::lumaP3()), 0.0f);
+        // 微反差只调亮度，避免肤色边缘串色。灯芯、轮廓和深黑不额外扩散。
+        float contrast = abs(nearby - y) / (nearby + y + 0.001f);
+        float protect = 1.0f - smoothstep(0.055f, 0.24f, contrast);
+        float amount = lens.z * protect * smoothstep(0.002f, 0.03f, y);
+        px.rgb *= 1.0f + amount * (nearby - y) / max(y, 0.002f);
+        px.rgb = mix(px.rgb, local, 0.36f * lens.x * smoothstep(0.05f, 1.0f, rr));
     }
     float3 raw = max(px.rgb, float3(0.0f));
     float m = zs::sensorMax(raw, a0, a1, a2);
@@ -603,7 +616,7 @@ float4 zsGrain(sampler src, float amount, float cell, float seed, float2 origin,
     float Y = max(dot(px.rgb, zs::lumaP3()), 0.0f);
     float L = clamp(pow(Y, 1.0f / 2.2f), 0.0f, 1.0f);
     float w = pow(clamp(4.0f * L * (1.0f - L), 0.0f, 1.0f), 0.8f);
-    float n = zs::grainNoise(dest.coord() - origin, cell, uint(seed), L);
+    float n = zs::grainNoise(dest.coord() - origin, cell, uint(seed), L, film);
     // 正负颗粒等幅，避免指数增益抬高中灰；限制极端峰值，减少高光亮点。
     float f = 1.0f + 0.5f * tanh(n * amount * 0.305f * w);
     float3 outRGB = px.rgb * f;
@@ -611,7 +624,7 @@ float4 zsGrain(sampler src, float amount, float cell, float seed, float2 origin,
         // 独立的颗粒团簇场改变局部方差，避免整片天空纹理过于均匀。
         float2 q = (dest.coord() - origin) / max(cell * 1.65f, 1.0f);
         float cluster = zs::valueNoise(q * 0.26f, uint(seed) + 4243u);
-        outRGB += px.rgb * ((f - 1.0f) * cluster * 0.30f * film.x);
+        outRGB += px.rgb * ((f - 1.0f) * cluster * (0.38f - 0.18f * L) * film.x);
         if (abs(film.y) > 0.0f) {
             float2 rotated = float2(0.6f*q.x - 0.8f*q.y, 0.8f*q.x + 0.6f*q.y);
             float3 cloud = float3(zs::valueNoise(q, uint(seed) + 17681u), 0.0f,

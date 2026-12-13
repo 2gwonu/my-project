@@ -215,6 +215,15 @@ P('')
 
 # ------------------------------------------------------------ 5. 全部风格
 P('## 5. 全部风格（日光色卡 + 灰阶渐变）\n')
+# 同场景统计，区分计时范围。模拟器和设备的耗时不能直接换算。
+timed = [o for o in outs if o['scene'] == 'chart_D65' and 'renderMS' in o and
+         not o['styleID'].endswith('original')]
+if timed:
+    P(f"日光色卡 {len(timed)} 种风格分段中位数（毫秒，不含颗粒、编码和保存）"
+      f"　测光与白平衡 {np.median([o['statsMS'] for o in timed]):.0f}"
+      f"　解码 {np.median([o['decodeMS'] for o in timed]):.0f}"
+      f"　渲染 {np.median([o['renderMS'] for o in timed]):.0f}"
+      f"　双解码 {sum(o['headroom'] for o in timed)}/{len(timed)} 张\n")
 P('| 风格 | 中性灰 a* b*（风格色调） | 浅肤色 色相° 彩度 | 灰阶回落 | 渐变偏色 | 冲洗耗时 ms | 说明 |\n|---|---|---|---|---|---|---|')
 style_names = sorted({o['style'] for o in outs if o['scene'] == 'chart_D65'})
 for sn in style_names:

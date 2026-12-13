@@ -240,6 +240,7 @@ final class RAWDeveloper {
             small.isDraftModeEnabled = true
             if let draft = draftSamples(small, crop: crop, aspect: settings.aspect) {
                 let samples = draft.values
+                var source = draft
                 if settings.autoBrightness || autoWB {
                     if settings.autoBrightness,
                        let ev = AutoExposure.compute(rgba: samples, width: draft.width, height: draft.height, whiteLevel: 1.0,
@@ -259,20 +260,15 @@ final class RAWDeveloper {
                             // 首选：在 RAW 解码这一步改色温/色调（和 Lightroom / DNG 标准一样走相机色彩矩阵，颜色换算最准）
                             // 求不出来时退回：在线性数据上乘一组全局增益
                             if let solved = solveNeutral(small, crop: crop, aspect: settings.aspect, base: samples, estimate: est) {
-                                neutral = solved
+                                neutral = solved.neutral
+                                source = solved.draft
                             } else {
                                 wbGains = est.gains
                             }
                         }
                     }
                 }
-                // 统计用的小图要和成片同一个白平衡
-                var source = draft
-                if let n = neutral {
-                    small.neutralTemperature = n.x
-                    small.neutralTint = n.y
-                    if let again = draftSamples(small, crop: crop, aspect: settings.aspect) { source = again }
-                }
+                // 白平衡验证时已按最终色温渲染过，直接复用这次的读回结果。
                 if needsStats { statsSource = Self.ciImage(source) }
                 var peak: Float = 0
                 for i in stride(from: 0, to: source.values.count, by: 4) {
@@ -322,7 +318,7 @@ final class RAWDeveloper {
         // 以前每读一次都重新解码 RAW（有少曝解码时每次解两份），一张最多解码 6 次，你实测“解码 + 处理”要 7 秒。
         // 数字变焦先裁再分配半浮点缓存，2x 时只需 1/4。画幅仍在光晕处理之后裁切。
         if settings.mirror { decoded = decoded.oriented(.upMirrored) }
-        let scene = materialize(Self.centerCrop(decoded, factor: crop))
+        let scene = GPU.materialize(Self.centerCrop(decoded, factor: crop), context: context)
         report.decodeMS = lap()
 
         var frame = FrameParameters(autoEV: autoEV, biasEV: biasEV, whiteLevel: 1.0,
@@ -378,23 +374,7 @@ final class RAWDeveloper {
 
     // MARK: - RAW 白平衡求解
 
-    /// 把图像实际算出来放进内存（半浮点、线性 Display P3，保留超过 1 和负的数值），之后只读这块内存
-    private func materialize(_ im: CIImage) -> CIImage {
-        let r = im.extent
-        guard !r.isInfinite, !r.isEmpty else { return im }
-        let w = max(1, Int(r.width.rounded(.up))), h = max(1, Int(r.height.rounded(.up)))
-        let rowBytes = w * 8
-        var data = Data(count: rowBytes * h)
-        data.withUnsafeMutableBytes { p in
-            guard let base = p.baseAddress else { return }
-            context.render(im, toBitmap: base, rowBytes: rowBytes,
-                           bounds: CGRect(x: r.minX, y: r.minY, width: CGFloat(w), height: CGFloat(h)),
-                           format: .RGBAh, colorSpace: ColorSpaces.linearP3)
-        }
-        return CIImage(bitmapData: data, bytesPerRow: rowBytes, size: CGSize(width: w, height: h),
-                       format: .RGBAh, colorSpace: ColorSpaces.linearP3)
-            .transformed(by: CGAffineTransform(translationX: r.minX, y: r.minY))
-    }
+    private typealias Draft = (values: [Float], width: Int, height: Int)
 
     private func draftSamples(_ filter: CIRAWFilter, crop: CGFloat, aspect: FrameAspect) -> (values: [Float], width: Int, height: Int)? {
         guard let img = filter.outputImage else { return nil }
@@ -417,7 +397,7 @@ final class RAWDeveloper {
     ///  4. 再解码一次验证：结果没有按预期移动就放弃，退回增益方式。
     /// 色温在 mired（1e6/K）里线性插值，这是色温的感知均匀刻度。
     private func solveNeutral(_ f: CIRAWFilter, crop: CGFloat, aspect: FrameAspect, base: [Float],
-                              estimate est: AutoWhiteBalance.Estimate) -> SIMD2<Float>? {
+                              estimate est: AutoWhiteBalance.Estimate) -> (neutral: SIMD2<Float>, draft: Draft)? {
         let t0 = f.neutralTemperature
         let tint0 = f.neutralTint
         guard t0.isFinite, t0 > 1000, t0 < 100_000, tint0.isFinite else { return nil }
@@ -454,12 +434,16 @@ final class RAWDeveloper {
         let tint = tint0 + dTint
 
         // 验证：色温方向至少达到预期的一半、并且没有反向
-        guard let c3 = measure(t, tint) else { return nil }
+        f.neutralTemperature = t
+        f.neutralTint = tint
+        guard let verified = draftSamples(f, crop: crop, aspect: aspect),
+              verified.values.count == base.count,
+              let c3 = AutoWhiteBalance.neutralCoordinates(rgba: verified.values, weights: est.weights) else { return nil }
         let achieved = c3.x - c0.x
         if abs(ra) > 0.02 {
             guard achieved * ra > 0, abs(achieved) > 0.5 * abs(ra), abs(achieved) < 1.6 * abs(ra) else { return nil }
         }
-        return SIMD2<Float>(t, tint)
+        return (SIMD2<Float>(t, tint), verified)
     }
 
     /// 2x 镜头 = 主摄中心裁切。Bayer RAW 不包含数码变焦，所以在这里裁（成片约 300 万像素，不做插值放大）。

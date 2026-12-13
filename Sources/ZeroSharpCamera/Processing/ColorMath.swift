@@ -1,6 +1,7 @@
 import CoreGraphics
 import CoreImage
 import Metal
+import CoreVideo
 
 /// 全 App 共用的色彩空间与 GPU 资源。
 enum ColorSpaces {
@@ -12,6 +13,40 @@ enum ColorSpaces {
 
 enum GPU {
     static let device: MTLDevice? = MTLCreateSystemDefaultDevice()
+
+    /// 大图和光学中间层共用半浮点、线性 P3 格式。IOSurface 可直接作为后续 Metal 输入，
+    /// 避免先读回 Swift Data 再上传。CIImage 持有缓冲区，不能在它仍被引用时重写。
+    static func materialize(_ image: CIImage, context: CIContext) -> CIImage {
+        let r = image.extent
+        guard !r.isInfinite, !r.isEmpty else { return image }
+        let w = Int(ceil(r.width)), h = Int(ceil(r.height))
+        let bounds = CGRect(x: r.minX, y: r.minY, width: CGFloat(w), height: CGFloat(h))
+        let shift = CGAffineTransform(translationX: r.minX, y: r.minY)
+        if device != nil {
+            var buffer: CVPixelBuffer?
+            let attrs: [String: Any] = [
+                kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any](),
+                kCVPixelBufferMetalCompatibilityKey as String: true
+            ]
+            let status = CVPixelBufferCreate(nil, w, h, kCVPixelFormatType_64RGBAHalf,
+                                             attrs as CFDictionary, &buffer)
+            if status == kCVReturnSuccess, let buffer {
+                context.render(image, to: buffer, bounds: bounds, colorSpace: ColorSpaces.linearP3)
+                return CIImage(cvPixelBuffer: buffer, options: [.colorSpace: ColorSpaces.linearP3])
+                    .transformed(by: shift)
+            }
+        }
+        // 无 Metal 或缓冲区分配失败时仍保留扩展动态范围。
+        let rowBytes = w * 8
+        var data = Data(count: rowBytes * h)
+        data.withUnsafeMutableBytes { bytes in
+            guard let base = bytes.baseAddress else { return }
+            context.render(image, toBitmap: base, rowBytes: rowBytes, bounds: bounds,
+                           format: .RGBAh, colorSpace: ColorSpaces.linearP3)
+        }
+        return CIImage(bitmapData: data, bytesPerRow: rowBytes, size: CGSize(width: w, height: h),
+                       format: .RGBAh, colorSpace: ColorSpaces.linearP3).transformed(by: shift)
+    }
 
     /// 统一的高精度 CIContext 配置：半浮点（RGBAh）+ 线性 Display P3 工作空间。
     static func makeContext(cacheIntermediates: Bool = false) -> CIContext {

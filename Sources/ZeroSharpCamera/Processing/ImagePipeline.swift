@@ -176,7 +176,10 @@ final class ImagePipeline {
                                 look.vignette,
                                 frame.sensorCap ? frame.whiteLevel : Float.greatestFiniteMagnitude]
         gradeArgs += Self.sensorRows(Self.useSensorHeadroom ? frame.sensorMatrix : nil) as [Any]
-        gradeArgs.append(CIVector(x: CGFloat(texture), y: lensRadius))
+        // 反转片保留较强微反差，较粗的负片柔和一些。质感归零时不影响原有路径。
+        let diffusion: Float = look.filmProfile.y < 0 ? 0.09 : (look.filmProfile.y > 0 ? 0.22 : 0.14)
+        let softness = texture * diffusion * min(max(look.grainSize, 0.8), 1.2)
+        gradeArgs.append(CIVector(x: CGFloat(texture), y: lensRadius, z: CGFloat(softness)))
         var img = k.grade.apply(extent: extent, roiCallback: { _, rect in
             rect.insetBy(dx: -margin, dy: -margin)
         }, arguments: gradeArgs) ?? scene
@@ -189,7 +192,7 @@ final class ImagePipeline {
         // 2. 胶片光学：柔光 + 光晕
         if look.halation > 0.001 || look.bloom > 0.001 {
             img = applyFilmOptics(img, kernels: k, clipLevel: frame.whiteLevel * gain,
-                                  bloom: look.bloom, halation: look.halation, extent: extent)
+                                  bloom: look.bloom, halation: look.halation, extent: extent, dye: look.filmProfile.y)
         }
 
         let sat: Float = look.saturation >= 0 ? 1 + 0.6 * look.saturation : 1 + look.saturation
@@ -306,7 +309,7 @@ final class ImagePipeline {
     static let opticsWorkLong: CGFloat = 1024
 
     func applyFilmOptics(_ img: CIImage, kernels k: ZSKernels, clipLevel: Float,
-                                 bloom: Float, halation: Float, extent: CGRect) -> CIImage {
+                                 bloom: Float, halation: Float, extent: CGRect, dye: Float = 0) -> CIImage {
         let clip = max(clipLevel, 1e-4)
         let longSide = max(extent.width, extent.height)
         guard longSide >= 2 else { return img }
@@ -333,7 +336,7 @@ final class ImagePipeline {
         // CI 测试里真实照片的后一半渲染成了纯黑（9f9deb9 之后仍然 50% 黑）。取景框是小图，保持原来的做法。
         let explicit = longSide > Self.opticsExplicitAbove
         func fix(_ im: CIImage) -> CIImage {
-            explicit ? materialize(im.cropped(to: smallExtent)) : im.cropped(to: smallExtent)
+            explicit ? GPU.materialize(im.cropped(to: smallExtent), context: opticsContext) : im.cropped(to: smallExtent)
         }
         func shrink(_ im: CIImage) -> CIImage {
             guard s < 1 else { return im.transformed(by: toSmall) }
@@ -363,20 +366,26 @@ final class ImagePipeline {
             filter.radius = radius * L
             return filter.outputImage?.cropped(to: smallExtent)
         }
-        guard let near = blur(blur2, 0.010), let mid = blur(blur3, 0.030) else { return img }
+        guard let nearLayer = blur(blur2, 0.010), let midLayer = blur(blur3, 0.030) else { return img }
+        // 两次独立 render 不共享懒求值图。把公共层固定一次，单效果和预览不增加同步点。
+        let shared = explicit && useBloom && useHalo
+        let near = shared ? fix(nearLayer) : nearLayer
+        let mid = shared ? fix(midLayer) : midLayer
+        // 同样的总能量，彩负片散射稍宽，反转片更集中，关闭胶片质感时沿用原值。
+        let spread = CGFloat(0.055 * dye)
         var diffuse: CIImage?
         var reflected: CIImage?
         if useBloom {
             guard let far = blur(blur4, 0.080),
                   let mix = k.mix3.apply(extent: smallExtent, arguments: [
-                    near, mid, far, CIVector(x: 0.50, y: 0.34, z: 0.16)
+                    near, mid, far, CIVector(x: 0.50 - spread, y: 0.34 + spread, z: 0.16)
                   ]) else { return img }
             diffuse = grow(fix(mix))
         }
         if useHalo {
             guard let tight = blur(blur1, 0.003),
                   let mix = k.mix3.apply(extent: smallExtent, arguments: [
-                    tight, near, mid, CIVector(x: 0.48, y: 0.38, z: 0.14)
+                    tight, near, mid, CIVector(x: 0.48 - spread, y: 0.38 + spread, z: 0.14)
                   ]) else { return img }
             reflected = grow(fix(mix))
         }
@@ -409,23 +418,6 @@ final class ImagePipeline {
     /// 长边超过这个像素数的图，光学效果的缩小图逐步实际渲染（见 applyFilmOptics）
     static let opticsExplicitAbove: CGFloat = 2048
     private lazy var opticsContext: CIContext = GPU.makeContext(cacheIntermediates: false)
-
-    /// 把一张小图实际渲染进内存（RGBA 半浮点，线性 Display P3 = 工作空间，数值原样保留），返回只读这块内存的 CIImage
-    private func materialize(_ im: CIImage) -> CIImage {
-        let r = im.extent
-        let w = max(1, Int(r.width.rounded(.up))), h = max(1, Int(r.height.rounded(.up)))
-        let rowBytes = w * 8
-        var data = Data(count: rowBytes * h)
-        data.withUnsafeMutableBytes { p in
-            guard let base = p.baseAddress else { return }
-            opticsContext.render(im, toBitmap: base, rowBytes: rowBytes,
-                                 bounds: CGRect(x: r.minX, y: r.minY, width: CGFloat(w), height: CGFloat(h)),
-                                 format: .RGBAh, colorSpace: ColorSpaces.linearP3)
-        }
-        return CIImage(bitmapData: data, bytesPerRow: rowBytes, size: CGSize(width: w, height: h),
-                       format: .RGBAh, colorSpace: ColorSpaces.linearP3)
-            .transformed(by: CGAffineTransform(translationX: r.minX, y: r.minY))
-    }
 
     // MARK: - LUT
 
