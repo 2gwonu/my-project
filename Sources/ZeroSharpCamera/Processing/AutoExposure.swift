@@ -14,13 +14,29 @@ struct LiveMetering {
         return spot ? -1.0 / 3 : userEV
     }
 
+    /// 只补回用户 EV 之外、设备范围内实际能设置的预留量。
+    static func effectiveReserve(userEV: Float, requested: Float, range: ClosedRange<Float>) -> Float {
+        let user = min(max(userEV, range.lowerBound), range.upperBound)
+        let total = min(max(userEV + requested, range.lowerBound), range.upperBound)
+        return min(total - user, 0)
+    }
+
     /// 先换算到同一颗镜头正常拍摄的刻度。用户 EV 已在设备上生效，
     /// candidate 是按画面重新测光的结果，需要加回用户 EV 后才能与设备比较。
     /// 以连续测光为主，整体测光只参与三分之一。保留原有的高光和暗部噪声上限。
-    static func correction(candidate: Float, baseline: Float, reserve: Float, userEV: Float) -> Float {
+    static func correction(candidate: Float, baseline: Float, reserve: Float, userEV: Float,
+                           frameEV100: Float? = nil) -> Float {
         let reference = baseline - min(reserve, 0)
         let delta = candidate + userEV - reference
-        let trim = min(delta, min(-1.0 / 6, (delta - 1) / 3))
+        var trim = min(delta, min(-1.0 / 6, (delta - 1) / 3))
+        if let frameEV100, frameEV100.isFinite {
+            // ISO、快门、光圈算出的 EV100 随拍摄补偿反向变化，先还原到系统测光基准。
+            // 暗室里自动测光容易把中间调抬到日光水平。极暗、强逆光和已压暗的画面逐渐退出。
+            let scene = frameEV100 + userEV + min(reserve, 0)
+            let indoor = ColorMath.smoothstep(1, 4, scene) * (1 - ColorMath.smoothstep(6, 10, scene))
+            let weight = ColorMath.smoothstep(-0.8, -0.25, trim)
+            trim -= 0.25 * indoor * weight
+        }
         // ImagePipeline 最后会加 userEV，所以此处先扣掉，避免重复。
         return reference + trim - userEV
     }

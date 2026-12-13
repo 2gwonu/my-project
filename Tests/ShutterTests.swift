@@ -4,6 +4,21 @@ import XCTest
 @testable import ZeroSharpCamera
 
 final class ShutterTests: XCTestCase {
+    func testLiveMeteringAcrossLightingAndBiasLimits() {
+        XCTAssertEqual(LiveMetering.effectiveReserve(userEV: -2.75, requested: -1.5, range: -3...3), -0.25)
+        XCTAssertEqual(LiveMetering.effectiveReserve(userEV: -3, requested: -1, range: -3...3), 0)
+        for scene: Float in [0, 2, 4, 6, 8, 12] {
+            let base = LiveMetering.correction(candidate: 0, baseline: 0, reserve: 0, userEV: 0, frameEV100: scene)
+            if scene == 4 || scene == 6 { XCTAssertLessThan(base, -0.53) }
+            if scene == 0 || scene == 12 { XCTAssertEqual(base, -1.0 / 3, accuracy: 0.001) }
+            for baseline: Float in [0.03, 1, 1.4] {
+                let corrected = LiveMetering.correction(candidate: baseline + 1.25, baseline: baseline,
+                    reserve: -0.75, userEV: -0.5, frameEV100: scene + 1.25)
+                XCTAssertEqual(corrected - baseline - 1.25, base, accuracy: 0.001)
+            }
+        }
+    }
+
     func testLiveMeteringModes() {
         let spot = LiveMetering(enabled: true, spot: true, manual: false)
         XCTAssertFalse(spot.automatic)

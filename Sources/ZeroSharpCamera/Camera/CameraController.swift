@@ -163,11 +163,11 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     private func handleHighlight(_ m: HighlightMeasurement) {
         // 只在系统连续自动曝光时介入；长按后由设备对选点连续测光，不再调整
         guard highlightProtect, !spotActive, let device = deviceInput?.device,
-              device.exposureMode == .continuousAutoExposure else { return }
+              device.exposureMode == .continuousAutoExposure, !device.isAdjustingExposure else { return }
         let iso = naturalISO(device)
         _ = highlightGuard.update(m, iso: iso)
         // 高光保护变了，或者光线变化让 ISO 跨过了限幅门槛，都要重新设置
-        if abs(extraBias(iso: iso) - appliedExtra) > 0.01 { applyTotalBias() }
+        if abs(extraBias(iso: iso, device: device) - appliedExtra) > 0.01 { applyTotalBias() }
     }
 
     /// 自动亮度打开（成片会把拍摄时少曝的量补回来）。胶片宽容度预留只看这一项，不看亮处保护。
@@ -197,24 +197,31 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
 
     /// 额外曝光补偿（≤ 0）= 高光保护 + 宽容度预留，按 ISO 限幅：
     /// 光线好时（ISO < 400）合计最多少曝光 2 档（低 ISO 下补回 2 档的噪点很少），越暗允许得越少，避免暗部噪点太多。
-    private func extraBias(iso: Float) -> Float {
+    private func extraBias(iso: Float, device: AVCaptureDevice) -> Float {
         guard captureReserve, !spotActive, !manualExposureActive else { return 0 }
         let floor: Float = iso >= 3200 ? -0.3 : (iso >= 1600 ? -0.5 : (iso >= 800 ? -1.0 : (iso >= 400 ? -1.5 : -2.0)))
         let guardBias = highlightProtect ? highlightGuard.bias : 0
-        return min(max(guardBias - filmHeadroom, min(floor, guardBias)), 0)
+        let requested = min(max(guardBias - filmHeadroom, min(floor, guardBias)), 0)
+        return LiveMetering.effectiveReserve(userEV: currentBias, requested: requested,
+                                              range: device.minExposureTargetBias...device.maxExposureTargetBias)
     }
 
     /// 实际曝光补偿 = 用户的补偿 + 高光保护 + 宽容度预留
     private func applyTotalBias() {
-        let extra = extraBias(iso: deviceInput.map { naturalISO($0.device) } ?? 100)
-        appliedExtra = extra
-        onHighlightBias?(extra)
         guard let device = deviceInput?.device else { return }
+        let extra = extraBias(iso: naturalISO(device), device: device)
         do {
             try device.lockForConfiguration()
-            device.setExposureTargetBias(targetBias(device, extra: extra), completionHandler: nil)
+            setBiasLocked(device, extra: extra)
             device.unlockForConfiguration()
         } catch {}
+    }
+
+    /// 设备加锁成功后才同步取景和拍摄使用的预留量。
+    private func setBiasLocked(_ device: AVCaptureDevice, extra: Float) {
+        device.setExposureTargetBias(targetBias(device, extra: extra), completionHandler: nil)
+        appliedExtra = extra
+        onHighlightBias?(extra)
     }
 
     /// 设到设备上的曝光补偿。手动曝光（含快门优先 / ISO 优先）时为 0：
@@ -612,10 +619,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         spotActive = false
         // 上一颗镜头的曝光余量和“不可恢复光源”判断不适用于新视角。
         highlightGuard.reset()
-        let extra = extraBias(iso: device.iso)
-        appliedExtra = extra
-        onHighlightBias?(extra)
-        device.setExposureTargetBias(targetBias(device, extra: extra), completionHandler: nil)
+        setBiasLocked(device, extra: extraBias(iso: device.iso, device: device))
         onSpotMetering?(false)    // 换镜头后回到连续自动测光
     }
 

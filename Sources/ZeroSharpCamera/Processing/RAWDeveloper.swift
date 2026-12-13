@@ -257,7 +257,8 @@ final class RAWDeveloper {
                                                      protectBrightAreas: settings.protectBrightAreas) {
                         autoEV = settings.cameraMetered
                             ? LiveMetering.correction(candidate: ev, baseline: originalBaseline,
-                                                      reserve: settings.captureOffset, userEV: biasEV)
+                                                      reserve: settings.captureOffset, userEV: biasEV,
+                                                      frameEV100: shotEV100)
                             : ev
                     }
                     if autoWB {

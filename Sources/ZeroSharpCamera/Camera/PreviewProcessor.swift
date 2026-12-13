@@ -321,7 +321,8 @@ final class PreviewProcessor {
         // 和成片的自动亮度同一个范围（-3…+5 EV），任何情况下都不会超出
         smoothedEV = min(max(smoothedSceneEV - frameLogE, -3), 5)
         let correction = st.autoBrightness
-            ? LiveMetering.correction(candidate: smoothedEV, baseline: 0, reserve: offset, userEV: st.biasEV) + smoothedOffset
+            ? LiveMetering.correction(candidate: smoothedEV, baseline: 0, reserve: offset, userEV: st.biasEV,
+                                      frameEV100: frameEV100) + smoothedOffset
             : 0
         var frame = FrameParameters(autoEV: correction,
                                     biasEV: st.biasEV,
