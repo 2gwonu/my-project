@@ -539,7 +539,7 @@ float4 zsLogEncode(sample_t s, float lo, float span, float contrastK, float satu
 
 // 原生版 LUT 之后：传感器快到顶的地方（同 zsLogEncode 的权重）在近似感知均匀的 γ2.2 空间里平滑淡到白，
 // 这样到顶处是干净的白，过渡约 1 档，不会出现一圈灰色平台或突然跳白。
-float4 zsClipFade(sample_t o, sample_t scene, float clipLevel, float fadeStart, float3 a0, float3 a1, float3 a2, float emulsion) {
+float4 zsClipFade(sample_t o, sample_t scene, sample_t source, float white, float clipLevel, float fadeStart, float3 a0, float3 a1, float3 a2, float emulsion) {
     float3 rgb = max(scene.rgb, float3(0.0f));
     float m = zs::sensorMax(rgb, a0, a1, a2);
     float w = smoothstep(fadeStart * clipLevel, clipLevel, m) * zs::whitePathWeight(rgb);
@@ -565,12 +565,18 @@ float4 zsClipFade(sample_t o, sample_t scene, float clipLevel, float fadeStart, 
         g = mix(g, float3(1.0f), w);
         result = pow(g, float3(2.2f));
     }
-    // 快到白色时 LUT 可能已经没有层次。按场景剩余的曝光余量留出亮度差，
-    // 在传感器白点收回，保留真正剪白的光源。三个通道同步缩放，不引入色偏。
+    // 用未加暗角、柔光或曝光增益的线性原图判断余量，防止剪白的天空在边角重新变灰。
+    // 近白时保留最暗通道里尚存的纹理，三通道等比例调整；饱和彩色光源沿用原来的消色路径。
     float neutral = min(result.r, min(result.g, result.b));
-    float headroom = 1.0f - smoothstep(0.80f, 1.0f, m / clipLevel);
-    float shoulder = smoothstep(0.72f, 1.0f, neutral);
-    result *= 1.0f - 0.15f * emulsion * shoulder * headroom;
+    if (emulsion > 0.0f && neutral > 0.80f) {
+        float3 raw = max(source.rgb, float3(0.0f));
+        float low = min(raw.r, min(raw.g, raw.b));
+        float high = max(raw.r, max(raw.g, raw.b));
+        float confidence = smoothstep(0.35f, 0.65f, low / max(high, 1e-7f));
+        float headroom = 1.0f - smoothstep(0.83f, 1.0f, low / white);
+        float shoulder = smoothstep(0.80f, 1.0f, neutral);
+        result *= 1.0f - 0.14f * emulsion * confidence * shoulder * headroom;
+    }
     return float4(result, o.a);
 }
 

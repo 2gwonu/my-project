@@ -115,9 +115,10 @@ final class RenderingTests: XCTestCase {
         let k = try XCTUnwrap(KernelLibrary.kernels)
         let context = GPU.makeContext()
         let gray = solid(SIMD3(repeating: 0.64))
-        func output(_ level: Float, _ texture: Float, redScale: Float = 1, lut: CIImage? = nil) throws -> Float {
+        func output(_ level: Float, _ texture: Float, redScale: Float = 1, lut: CIImage? = nil, source: CIImage? = nil) throws -> Float {
+            let scene = solid(SIMD3(level * redScale, level, level))
             let result = try XCTUnwrap(k.clipFade.apply(extent: extent, arguments: [
-                lut ?? gray, solid(SIMD3(level * redScale, level, level)), Float(1), Float(0.5),
+                lut ?? gray, scene, source ?? scene, Float(1), Float(1), Float(0.5),
                 CIVector(x: 1, y: 0, z: 0), CIVector(x: 0, y: 1, z: 0),
                 CIVector(x: 0, y: 0, z: 1), texture]))
             return try XCTUnwrap(Readback.rgbaFloat(result, maxSide: 256, context: context)).values[0]
@@ -139,6 +140,8 @@ final class RenderingTests: XCTestCase {
         let lower = try output(0.82, 0.65, lut: white)
         let upper = try output(0.93, 0.65, lut: white)
         XCTAssertGreaterThan(upper - lower, 0.04)
+        // 暗角把白点压低时，不得凭空产生灰色。
+        XCTAssertEqual(try output(0.82, 0.65, lut: white, source: white), 1, accuracy: 0.002)
         XCTAssertEqual(try output(0.82, 0, lut: white), 1, accuracy: 0.002)
     }
 
@@ -148,7 +151,7 @@ final class RenderingTests: XCTestCase {
         let red = solid(SIMD3(0.45, 0.04, 0.04))
         func render(_ input: SIMD3<Float>) throws -> SIMD3<Float> {
             let result = try XCTUnwrap(k.clipFade.apply(extent: extent, arguments: [
-                solid(input), red, Float(1), Float(0.5), CIVector(x: 1, y: 0, z: 0),
+                solid(input), red, red, Float(1), Float(1), Float(0.5), CIVector(x: 1, y: 0, z: 0),
                 CIVector(x: 0, y: 1, z: 0), CIVector(x: 0, y: 0, z: 1), Float(0.65)]))
             let p = try XCTUnwrap(Readback.rgbaFloat(result, maxSide: 256, context: context)).values
             return SIMD3(p[0], p[1], p[2])

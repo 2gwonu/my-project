@@ -195,7 +195,7 @@ final class ImagePipeline {
         let sat: Float = look.saturation >= 0 ? 1 + 0.6 * look.saturation : 1 + look.saturation
         if let lut = look.lut, let logDomain = lut.logDomain {
             // 3+4. 原生版：影调曲线和胶片颜色都在 LUT 里，直接吃场景线性数据（不经过 zsTone）
-            img = applyNativeLUT(img, lut: lut, logDomain: logDomain, kernels: k, extent: extent,
+            img = applyNativeLUT(img, source: scene, white: frame.whiteLevel, lut: lut, logDomain: logDomain, kernels: k, extent: extent,
                                  contrastK: 1 + 0.35 * look.contrast, saturation: sat,
                                  clipLevel: frame.whiteLevel * gain,
                                  sensor: Self.useSensorHeadroom ? frame.sensorMatrix : nil, profile: profile)
@@ -461,7 +461,7 @@ final class ImagePipeline {
         return linear.cropped(to: extent)
     }
 
-    private func applyNativeLUT(_ img: CIImage, lut: BakedLUT, logDomain: SIMD2<Float>, kernels k: ZSKernels,
+    private func applyNativeLUT(_ img: CIImage, source: CIImage, white: Float, lut: BakedLUT, logDomain: SIMD2<Float>, kernels k: ZSKernels,
                                 extent: CGRect, contrastK: Float, saturation: Float, clipLevel: Float,
                                 sensor: simd_float3x3?, profile: CIVector) -> CIImage {
         let clip = max(clipLevel, 1e-4)
@@ -480,7 +480,7 @@ final class ImagePipeline {
         cube.inputImage = encoded
         guard let out = cube.outputImage,
               let linear = out.matchedToWorkingSpace(from: ColorSpaces.sRGB) else { return img }
-        let faded = k.clipFade.apply(extent: extent, arguments: [linear.cropped(to: extent), img, clip, Self.clipFadeStart,
+        let faded = k.clipFade.apply(extent: extent, arguments: [linear.cropped(to: extent), img, source, max(white, 1e-4), clip, Self.clipFadeStart,
                                                                  rows[0], rows[1], rows[2], Float(profile.x)]) ?? linear
         return faded.cropped(to: extent)
     }
