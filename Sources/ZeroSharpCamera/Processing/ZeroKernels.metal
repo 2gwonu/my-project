@@ -573,9 +573,9 @@ float4 zsClipFade(sample_t o, sample_t scene, sample_t source, float white, floa
         float low = min(raw.r, min(raw.g, raw.b));
         float high = max(raw.r, max(raw.g, raw.b));
         float confidence = smoothstep(0.35f, 0.65f, low / max(high, 1e-7f));
-        float headroom = 1.0f - smoothstep(0.83f, 1.0f, low / white);
-        float shoulder = smoothstep(0.80f, 1.0f, neutral);
-        result *= 1.0f - 0.14f * emulsion * confidence * shoulder * headroom;
+        float headroom = 1.0f - smoothstep(0.875f, 1.0f, low / white);
+        float shoulder = smoothstep(0.68f, 1.0f, neutral);
+        result *= 1.0f - 0.19f * emulsion * confidence * shoulder * headroom;
     }
     return float4(result, o.a);
 }
