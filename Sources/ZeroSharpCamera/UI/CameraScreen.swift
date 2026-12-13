@@ -424,6 +424,16 @@ struct CameraScreen: View {
             }
             Spacer()
             panelChip(.whiteBalance, label: "WB", value: model.wbBadge, changed: model.wbChoice != .auto)
+            Button {
+                model.toggleExposureLock()
+            } label: {
+                Image(systemName: model.exposureLocked ? "lock.fill" : "lock.open")
+                    .foregroundStyle(model.exposureLocked ? Color.yellow : Color.white.opacity(0.65))
+                    .frame(minWidth: 34, minHeight: 44)
+            }
+            .buttonStyle(.plain)
+            .disabled(model.manualExposureActive || model.lensSwitching)
+            .accessibilityLabel(model.exposureLocked ? "解除曝光锁定" : "锁定曝光")
             panelChip(.exposure, label: "EV", value: String(format: "%+.1f", model.exposureBias),
                       changed: model.exposureBias != 0)
         }

@@ -159,6 +159,14 @@ final class ShutterTests: XCTestCase {
         XCTAssertFalse(model.lensSwitching)
     }
 
+    func testHighlightStatisticsRejectFramesDuringExposureTransition() {
+        let sample = MeteringSample(iso: 200, seconds: 1.0 / 60)
+        XCTAssertTrue(sample.matches(iso: 204, seconds: 1.0 / 60))
+        XCTAssertFalse(sample.matches(iso: 400, seconds: 1.0 / 120))
+        XCTAssertFalse(sample.matches(iso: 200, seconds: 1.0 / 30))
+        XCTAssertFalse(sample.matches(iso: .nan, seconds: 1.0 / 60))
+    }
+
     func testOldLensFrameCannotChangeMetering() throws {
         let preview = PreviewProcessor(context: GPU.makeContext())
         var raw: CVPixelBuffer?
@@ -168,16 +176,16 @@ final class ShutterTests: XCTestCase {
         state.paused = true
         for lens in [LensKind.wide, .ultraWide, .tele] {
             state.lens = lens
-            preview.setMetering(CameraMetering(lens: lens, mode: LiveMetering(enabled: true, spot: false, manual: false),
-                                               userEV: 0, reserve: -0.7, protect: true))
+            preview.setMetering(CameraMetering(lens: lens, mode: .continuous,
+                                               userEV: 0, reserve: -0.7, protect: true, calibration: true))
             preview.update(state)
             XCTAssertNil(preview.currentExposureKey)
             preview.process(pixelBuffer: buffer, exposureKey: 7, lens: lens)
             XCTAssertEqual(preview.currentExposureKey, 7)
             preview.process(pixelBuffer: buffer, exposureKey: 2, lens: lens == .wide ? .tele : .wide)
             XCTAssertEqual(preview.currentExposureKey, 7)
-            let spot = CameraMetering(lens: lens, mode: LiveMetering(enabled: true, spot: true, manual: false),
-                                       userEV: 1, reserve: -0.7, protect: true)
+            let spot = CameraMetering(lens: lens, mode: .spot,
+                                       userEV: 1, reserve: -0.7, protect: true, calibration: true)
             XCTAssertEqual(spot.reserve, 0)
             XCTAssertFalse(spot.protect)
             preview.setMetering(spot)

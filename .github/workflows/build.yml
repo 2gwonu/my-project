@@ -118,7 +118,7 @@ jobs:
             -derivedDataPath build-sim \
             -only-testing:ZeroSharpCameraTests \
             CODE_SIGNING_ALLOWED=NO CODE_SIGN_IDENTITY="" \
-            2>&1 | tee test.log | grep -E "error:|Test Case|passed|failed|Executed" | head -100
+            2>&1 | tee test.log
 
       - name: 成像测试：出报告
         if: always()

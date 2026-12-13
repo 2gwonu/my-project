@@ -89,7 +89,7 @@ struct SettingsView: View {
                 }
 
                 Section {
-                    Toggle("自动亮度（全局曝光校正）", isOn: $settings.autoBrightness)
+                    Toggle("自动曝光保护（高光与胶片余量）", isOn: $settings.autoBrightness)
                     Toggle("亮处保护（窗户、灯、天空不过曝，整张会变暗）", isOn: $settings.highlightProtect)
                         .disabled(!settings.autoBrightness)
                     SettingSlider(title: "自动白平衡去偏色", value: $settings.wbStrength, range: 0...1)

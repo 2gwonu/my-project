@@ -62,10 +62,14 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     /// 高光优先测光（只在 sessionQueue 访问）
     private let highlightGuard = HighlightGuard()
     private var highlightProtect = false
-    /// 自动亮度打开（只在 sessionQueue 访问）：拍摄时少曝的量成片会补回来，宽容度预留才有意义
+    /// 是否允许自动曝光控制留出高光与胶片余量
     private var captureReserve = false
     /// 点按测光中（高光保护暂停）
-    private var spotActive = false
+    private var meteringMode: CameraMetering.Mode = .continuous
+    private var spotActive: Bool { meteringMode == .spot }
+    private var meteringGeneration = 0
+    private var pendingBias: Float?
+    private var biasCommand = 0
     /// 胶片宽容度预留（EV，≥ 0）：负片 / 黑白负片风格拍摄时额外少曝光这么多，冲洗时自动亮度补回
     private var filmHeadroom: Float = 0
     /// 上一次实际加到设备上的额外补偿（高光保护 + 宽容度预留）
@@ -110,6 +114,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     /// 高光保护当前压暗了多少（EV，≤ 0）
     var onHighlightBias: (@Sendable (Float) -> Void)?
     /// 点按测光开始（true）/ 回到自动测光（false）
+    var onExposureLock: (@Sendable (Bool) -> Void)?
     var onSpotMetering: (@Sendable (Bool) -> Void)?
     /// 实时曝光读数（ISO、快门秒数、光圈），约 4 次/秒
     var onExposureReadout: (@Sendable (Float, Float, Float) -> Void)?
@@ -138,10 +143,13 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     init(preview: PreviewProcessor) {
         self.preview = preview
         super.init()
-        preview.onHighlightMeasurement = { [weak self] m, meter in
+        preview.onHighlightMeasurement = { [weak self] m, meter, sample in
             guard let self else { return }
             self.sessionQueue.async {
-                guard self.activeLens.physical == meter.lens, self.metering == meter else { return }
+                guard self.metering == meter, self.pendingBias == nil,
+                      let device = self.deviceInput?.device,
+                      sample.matches(iso: device.iso, seconds: CMTimeGetSeconds(device.exposureDuration))
+                else { return }
                 self.handleHighlight(m)
             }
         }
@@ -160,15 +168,16 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
 
     private func handleHighlight(_ m: HighlightMeasurement) {
         // 只在系统连续自动曝光时介入；长按后由设备对选点连续测光，不再调整
-        guard highlightProtect, !spotActive, let device = deviceInput?.device,
+        guard highlightProtect, meteringMode == .continuous, let device = deviceInput?.device,
               device.exposureMode == .continuousAutoExposure, !device.isAdjustingExposure else { return }
+        guard inFlight.isEmpty else { return }
         let iso = naturalISO(device)
         _ = highlightGuard.update(m, iso: iso)
         // 高光保护变了，或者光线变化让 ISO 跨过了限幅门槛，都要重新设置
         if abs(extraBias(iso: iso, device: device) - appliedExtra) > 0.01 { applyTotalBias() }
     }
 
-    /// 自动亮度打开（成片会把拍摄时少曝的量补回来）。胶片宽容度预留只看这一项，不看亮处保护。
+    /// 自动曝光保护总开关。
     func setCaptureReserve(_ on: Bool) {
         sessionQueue.async { [self] in
             guard captureReserve != on else { return }
@@ -177,7 +186,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         }
     }
 
-    /// 负片 / 黑白负片风格的宽容度预留。只在自动亮度打开时生效（和亮处保护无关）。
+    /// 自动曝光时可使用的负片 / 黑白负片曝光余量。
     func setFilmHeadroom(_ ev: Float) {
         sessionQueue.async { [self] in
             guard abs(filmHeadroom - ev) > 0.001 else { return }
@@ -196,7 +205,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     /// 额外曝光补偿（≤ 0）= 高光保护 + 宽容度预留，按 ISO 限幅：
     /// 光线好时（ISO < 400）合计最多少曝光 2 档（低 ISO 下补回 2 档的噪点很少），越暗允许得越少，避免暗部噪点太多。
     private func extraBias(iso: Float, device: AVCaptureDevice) -> Float {
-        guard captureReserve, !spotActive, !manualExposureActive else { return 0 }
+        guard captureReserve, meteringMode == .continuous else { return 0 }
         let floor: Float = iso >= 3200 ? -0.3 : (iso >= 1600 ? -0.5 : (iso >= 800 ? -1.0 : (iso >= 400 ? -1.5 : -2.0)))
         let guardBias = highlightProtect ? highlightGuard.bias : 0
         let requested = min(max(guardBias - filmHeadroom, min(floor, guardBias)), 0)
@@ -217,10 +226,25 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
 
     /// 设备加锁成功后才同步取景和拍摄使用的预留量。
     private func setBiasLocked(_ device: AVCaptureDevice, extra: Float) {
-        device.setExposureTargetBias(targetBias(device, extra: extra), completionHandler: nil)
-        let mode = LiveMetering(enabled: captureReserve, spot: spotActive, manual: manualExposureActive)
-        let next = CameraMetering(lens: LensKind.forDevice(device), mode: mode, userEV: currentBias,
-                                  reserve: extra, protect: highlightProtect)
+        meteringGeneration &+= 1
+        let generation = meteringGeneration
+        let target = targetBias(device, extra: extra)
+        if pendingBias != target,
+           pendingBias != nil || abs(device.exposureTargetBias - target) > 0.001 {
+            pendingBias = target
+            biasCommand &+= 1
+            let command = biasCommand
+            device.setExposureTargetBias(target) { [weak self] _ in
+                guard let self else { return }
+                self.sessionQueue.async {
+                    guard self.biasCommand == command else { return }
+                    self.pendingBias = nil
+                }
+            }
+        }
+        let next = CameraMetering(lens: LensKind.forDevice(device), mode: meteringMode,
+                                  userEV: currentBias, reserve: extra, protect: highlightProtect,
+                                  calibration: captureReserve, generation: generation)
         metering = next
         preview.setMetering(next)
         onHighlightBias?(next.reserve)
@@ -229,6 +253,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     /// 设到设备上的曝光补偿。手动曝光（含快门优先 / ISO 优先）时为 0：
     /// 那时用户的补偿由 App 的跟随测光直接处理，测光读数也以 0 为准。
     private func targetBias(_ device: AVCaptureDevice, extra: Float) -> Float {
+        if meteringMode == .locked { return device.exposureTargetBias }
         if manualExposureActive { return 0 }
         return min(max(currentBias + extra, device.minExposureTargetBias), device.maxExposureTargetBias)
     }
@@ -618,7 +643,10 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
                          exposure: .continuousAutoExposure, monitorSubjectAreaChange: false)
         applyExposureMode(device)
         applyWhiteBalance(to: device, switchingLens: true)
-        spotActive = false
+        biasCommand &+= 1
+        pendingBias = nil
+        meteringMode = manualExposureActive ? .manual : .continuous
+        onExposureLock?(false)
         // 上一颗镜头的曝光余量和“不可恢复光源”判断不适用于新视角。
         highlightGuard.reset()
         setBiasLocked(device, extra: extraBias(iso: device.iso, device: device))
@@ -803,7 +831,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         sessionQueue.async { [self] in
             guard let device = deviceInput?.device else { return }
             // 手动曝光时不测光（长按只对焦）；手动对焦时不对焦
-            let meter = meter && !manualExposureActive && device.isExposurePointOfInterestSupported
+            let meter = meter && meteringMode != .locked && !manualExposureActive && device.isExposurePointOfInterestSupported
                 && device.isExposureModeSupported(.continuousAutoExposure)
             if !meter && manualFocus != nil { return }
             do {
@@ -812,14 +840,6 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
                 return
             }
             if !meter {
-                // 点测光后再轻点，取消旧测光点，否则新对焦框会指向与测光不同的位置。
-                let leavingSpot = spotActive && !manualExposureActive
-                if leavingSpot {
-                    device.exposurePointOfInterest = CGPoint(x: 0.5, y: 0.5)
-                    device.exposureMode = .continuousAutoExposure
-                    spotActive = false
-                    highlightGuard.reset()
-                }
                 // 只对焦：在该点对焦一次后保持；画面主体明显变化时（subjectAreaDidChange）回到中心连续对焦
                 if device.isFocusPointOfInterestSupported {
                     device.focusPointOfInterest = devicePoint
@@ -831,20 +851,14 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
                 }
                 device.isSubjectAreaChangeMonitoringEnabled = true
                 device.unlockForConfiguration()
-                if leavingSpot {
-                    applyTotalBias()
-                    onSpotMetering?(false)
-                }
                 return
             }
-            // 长按 = 在该点对焦一次后保持；测光用“以该点为准的连续测光”（和系统相机一样）：
-            // 不把曝光锁死——锁死后移动手机对着更亮的地方，画面会一直过亮，直到系统判断“画面明显变化”才恢复。
-            // 画面主体明显变化时（subjectAreaDidChange）回到画面中心的连续对焦 / 整体测光。
+            // 区域变化通知只恢复对焦，点测光持续到用户取消或切换曝光模式。
             setFocusExposure(device, point: devicePoint,
                              focus: .autoFocus, exposure: .continuousAutoExposure, monitorSubjectAreaChange: true)
             device.unlockForConfiguration()
             // 以这一点为准测光：高光保护和 App 的自动亮度都让开，亮度由相机对这一点的测光决定
-            spotActive = true
+            meteringMode = .spot
             highlightGuard.reset()
             applyTotalBias()
             onSpotMetering?(true)
@@ -864,7 +878,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
                              focus: .continuousAutoFocus, exposure: .continuousAutoExposure,
                              monitorSubjectAreaChange: false)
             device.unlockForConfiguration()
-            spotActive = false
+            meteringMode = .continuous
             applyTotalBias()
             onSpotMetering?(false)
         }
@@ -924,32 +938,35 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     /// iso / shutter（秒）：nil = 这一项自动。两个都 nil = 回到相机自动曝光（App 的自动亮度、高光保护重新生效）。
     func setManualExposure(iso: Float?, shutter: Double?) {
         sessionQueue.async { [self] in
-            let was = manualExposureActive
-            manualISO = iso
-            manualShutter = shutter
-            guard let device = deviceInput?.device else { return }
-            if manualExposureActive && !device.isExposureModeSupported(.custom) {
-                manualISO = nil
-                manualShutter = nil
+            guard let device = deviceInput?.device else {
+                manualISO = iso
+                manualShutter = shutter
                 return
             }
+            let requestsManual = iso != nil || shutter != nil
+            guard !requestsManual || device.isExposureModeSupported(.custom) else { return }
             do {
                 try device.lockForConfiguration()
             } catch {
                 return
             }
-            if manualExposureActive && !was {
-                // 进入手动曝光：点测光取消，测光点回到中心（跟随测光以整幅画面为准）
-                if device.isExposurePointOfInterestSupported { device.exposurePointOfInterest = CGPoint(x: 0.5, y: 0.5) }
-                if spotActive {
-                    spotActive = false
-                    onSpotMetering?(false)
+            let previous = meteringMode
+            manualISO = iso
+            manualShutter = shutter
+            if requestsManual && previous != .manual {
+                if device.isExposurePointOfInterestSupported {
+                    device.exposurePointOfInterest = CGPoint(x: 0.5, y: 0.5)
                 }
+                meteringMode = .manual
                 highlightGuard.reset()
+                if previous == .spot { onSpotMetering?(false) }
+                if previous == .locked { onExposureLock?(false) }
+            } else if !requestsManual && previous == .manual {
+                meteringMode = .continuous
             }
             applyExposureMode(device)
             device.unlockForConfiguration()
-            if manualExposureActive != was { applyTotalBias() }
+            if meteringMode != previous { applyTotalBias() }
             if !manualExposureActive { onMeterOffset?(0) }
         }
     }
@@ -1129,7 +1146,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             self?.onInterruption?(nil)
         })
 
-        // 点按对焦后画面主体变化：回到中心连续对焦/测光
+        // 点按对焦后区域发生变化：仅恢复中心连续对焦
         notificationObservers.append(nc.addObserver(forName: AVCaptureDevice.subjectAreaDidChangeNotification,
                                                     object: nil, queue: nil) { [weak self] note in
             guard let self else { return }
@@ -1141,13 +1158,17 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
                 } catch {
                     return
                 }
-                self.setFocusExposure(device, point: CGPoint(x: 0.5, y: 0.5),
-                                      focus: .continuousAutoFocus, exposure: .continuousAutoExposure,
-                                      monitorSubjectAreaChange: false)
+                if self.manualFocus == nil {
+                    if device.isFocusPointOfInterestSupported {
+                        device.focusPointOfInterest = CGPoint(x: 0.5, y: 0.5)
+                    }
+                    if device.isFocusModeSupported(.continuousAutoFocus) {
+                        device.focusMode = .continuousAutoFocus
+                    }
+                }
+                device.isSubjectAreaChangeMonitoringEnabled = false
                 device.unlockForConfiguration()
-                self.spotActive = false
-                self.applyTotalBias()     // 回到整体测光：高光保护、宽容度预留重新生效
-                self.onSpotMetering?(false)
+
             }
         })
     }
@@ -1239,8 +1260,38 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         onShutterReady?(!blocked)
     }
 
+    func toggleExposureLock() {
+        sessionQueue.async { [self] in
+            guard let device = deviceInput?.device, !manualExposureActive,
+                  device.isExposureModeSupported(.locked),
+                  device.isExposureModeSupported(.continuousAutoExposure) else { return }
+            do {
+                try device.lockForConfiguration()
+            } catch {
+                return
+            }
+            let locking = meteringMode != .locked
+            if locking {
+                device.exposureMode = .locked
+                if spotActive { onSpotMetering?(false) }
+                meteringMode = .locked
+            } else {
+                if device.isExposurePointOfInterestSupported {
+                    device.exposurePointOfInterest = CGPoint(x: 0.5, y: 0.5)
+                }
+                device.exposureMode = .continuousAutoExposure
+                meteringMode = .continuous
+                highlightGuard.reset()
+            }
+            setBiasLocked(device, extra: locking ? appliedExtra : 0)
+            device.unlockForConfiguration()
+            onExposureLock?(locking)
+        }
+    }
+
     func setExposureBias(_ ev: Float) {
         sessionQueue.async { [self] in
+            guard ev.isFinite else { return }
             currentBias = ev
             applyTotalBias()
         }
@@ -1346,11 +1397,12 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
                 return
             }
             var context = requested
-            context.settings.autoBrightness = meter.automatic
+            context.settings.autoBrightness = false
+            context.settings.hardwareExposure = true
             context.settings.cameraMetered = meter.automatic
             context.settings.protectBrightAreas = meter.protect
             context.settings.captureOffset = meter.reserve
-            context.biasEV = meter.biasEV
+            context.biasEV = meter.userEV
             if context.chartCalibration || meter.automatic {
                 (context.previewStats, context.exposureKey) = preview.calibrationSample(
                     for: meter, crop: context.crop, aspect: context.settings.aspect)
@@ -1471,7 +1523,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         let device = (connection.inputPorts.first?.input as? AVCaptureDeviceInput)?.device
         reportSwitchTimingIfNeeded(device)
         var frameISO: Float = 0, frameTime: Float = 0
-        var frameF: Float = device?.lensAperture ?? 0
+        var meteringSample: MeteringSample?
         if let exif = CMGetAttachment(sampleBuffer, key: kCGImagePropertyExifDictionary,
                                       attachmentModeOut: nil) as? [String: Any],
            let t = (exif[kCGImagePropertyExifExposureTime as String] as? NSNumber)?.floatValue,
@@ -1479,18 +1531,17 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
            t > 0, iso > 0 {
             frameISO = iso
             frameTime = t
-            if let f = (exif[kCGImagePropertyExifFNumber as String] as? NSNumber)?.floatValue, f > 0 { frameF = f }
+            meteringSample = MeteringSample(iso: iso, seconds: Double(t))
         } else if let device {
             frameISO = device.iso
             frameTime = Float(CMTimeGetSeconds(device.exposureDuration))
         }
         let frameExposure: Float? = frameISO > 0 && frameTime > 0 ? frameISO * frameTime : nil
-        let frameEV100 = AutoExposure.ev100(iso: frameISO, exposureTime: frameTime, fNumber: frameF)
         // 前置的取景视频已经由系统转成竖屏（见 configureConnections），后置还是传感器原始方向
         let upright = abs(connection.videoRotationAngle - 90) < 1
-        preview.process(pixelBuffer: pixelBuffer, exposureKey: key, frameExposure: frameExposure,
-                        frameEV100: frameEV100, frameISO: frameISO > 0 ? frameISO : nil, source: device.map { ObjectIdentifier($0).hashValue } ?? 0,
-                        upright: upright, lens: device.map { LensKind.forDevice($0) })
+        preview.process(pixelBuffer: pixelBuffer, exposureKey: key,
+                        frameISO: frameISO > 0 ? frameISO : nil, source: device.map { ObjectIdentifier($0).hashValue } ?? 0,
+                        upright: upright, lens: device.map { LensKind.forDevice($0) }, meteringSample: meteringSample)
 
         let now = ProcessInfo.processInfo.systemUptime
         if now - lastMeterTick >= 0.2 {

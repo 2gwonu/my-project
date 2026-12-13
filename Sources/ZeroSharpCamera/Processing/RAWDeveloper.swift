@@ -13,6 +13,8 @@ struct ProcessingSettings: Equatable {
     var autoBrightness = true
     /// 仅用于本机连续测光拍摄及其重新冲洗。
     var cameraMetered = false
+    /// EV 已由设备曝光执行。旧记录和导入的 RAW 继续使用原冲洗规则。
+    var hardwareExposure = false
     var wbStrength: Float = 0.7      // 自动白平衡校正强度（0 = 完全用拍摄时白平衡）
     /// 固定的白平衡校正增益（锁定 / 预设 / 手动 / 重新冲洗时沿用原片的校正）；nil = 根据这张照片自动计算
     var wbFixed: SIMD3<Float>? = nil
@@ -228,7 +230,7 @@ final class RAWDeveloper {
 
         // 自动亮度 + 自动白平衡：用缩小的草稿解码做统计
         var autoEV: Float = originalBaseline
-        if settings.autoBrightness && settings.cameraMetered {
+        if !settings.hardwareExposure && settings.autoBrightness && settings.cameraMetered {
             // 草稿解码失败时仍保留设备测光，不能再叠加一次用户补偿。
             autoEV -= min(settings.captureOffset, 0) + biasEV + 1.0 / 3
         }
@@ -247,8 +249,8 @@ final class RAWDeveloper {
             if let draft = draftSamples(small, crop: crop, aspect: settings.aspect) {
                 let samples = draft.values
                 var source = draft
-                if settings.autoBrightness || autoWB {
-                    if settings.autoBrightness,
+                if (!settings.hardwareExposure && settings.autoBrightness) || autoWB {
+                    if !settings.hardwareExposure, settings.autoBrightness,
                        let ev = AutoExposure.compute(rgba: samples, width: draft.width, height: draft.height, whiteLevel: 1.0,
                                                      contrast: ToneCurve.contrastExponent(look.contrast),
                                                      frameEV100: sceneEV100,
@@ -339,7 +341,7 @@ final class RAWDeveloper {
         let scene = GPU.materialize(Self.centerCrop(decoded, factor: crop), context: context)
         report.decodeMS = lap()
 
-        var frame = FrameParameters(autoEV: autoEV, biasEV: biasEV, whiteLevel: 1.0,
+        var frame = FrameParameters(autoEV: autoEV, biasEV: settings.hardwareExposure ? 0 : biasEV, whiteLevel: 1.0,
                                     outputGamut: settings.outputGamut, grainEnabled: true,
                                     seed: Float(Int.random(in: 0..<65_536)), dither: true, calibration: nil,
                                     wbGains: wbGains)

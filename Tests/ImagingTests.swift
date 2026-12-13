@@ -108,6 +108,27 @@ final class ImagingTests: XCTestCase {
         XCTAssertEqual(phoneGrey.last, 1)
     }
 
+    func testHardwareExposureRetainsRawBaseline() throws {
+        let (input, output) = try dirs()
+        let dng = try Data(contentsOf: input.appendingPathComponent("room_lit.dng"))
+        let raw = try XCTUnwrap(CIRAWFilter(imageData: dng, identifierHint: "com.adobe.raw-image"))
+        var settings = ProcessingSettings()
+        settings.hardwareExposure = true
+        settings.captureOffset = -0.5
+        settings.cameraMetered = true
+        let developer = RAWDeveloper()
+        for (name, bias) in [("minus", Float(-1)), ("plus", Float(1))] {
+            var frame: FrameParameters?
+            let result = try developer.develop(dng: dng, look: LookParameters(), biasEV: bias,
+                crop: 1, settings: settings, scale: 0.3, encode: false,
+                prepared: { _, parameters in frame = parameters })
+            let resolved = try XCTUnwrap(frame)
+            XCTAssertEqual(resolved.biasEV, 0)
+            XCTAssertEqual(resolved.autoEV, raw.baselineExposure, accuracy: 0.0001)
+            try writePNG(result.image, to: output.appendingPathComponent("room_lit__hardware_ev_\(name).png"))
+        }
+    }
+
     @MainActor
     func testDevelopReferenceScenes() throws {
         let (inDir, outDir) = try dirs()

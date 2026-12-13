@@ -232,12 +232,12 @@ final class CameraViewModel: ObservableObject {
             .removeDuplicates()
             .sink { cam.setMirrorFront($0) }
             .store(in: &cancellables)
-        // 胶片宽容度预留：需要自动亮度把成片亮度补回来
+        // 胶片曝光余量由采集设备执行
         settings.$autoBrightness
             .removeDuplicates()
             .sink { cam.setCaptureReserve($0) }
             .store(in: &cancellables)
-        // 亮处保护：需要自动亮度把成片亮度补回来，所以两个都打开才生效
+        // 亮处保护受自动曝光保护总开关控制
         settings.$highlightProtect
             .combineLatest(settings.$autoBrightness)
             .map { $0 && $1 }
@@ -496,6 +496,9 @@ final class CameraViewModel: ObservableObject {
         }
         camera.onFocusState = { [weak self] position, adjusting in
             Task { @MainActor [weak self] in self?.focusStateChanged(position: position, adjusting: adjusting) }
+        }
+        camera.onExposureLock = { [weak self] locked in
+            Task { @MainActor [weak self] in self?.exposureLocked = locked }
         }
         camera.onSpotMetering = { [weak self] on in
             Task { @MainActor [weak self] in
@@ -967,6 +970,10 @@ final class CameraViewModel: ObservableObject {
         }
     }
 
+    @Published private(set) var exposureLocked = false
+
+    func toggleExposureLock() { camera.toggleExposureLock() }
+
     func resetMetering() {
         camera.resetMetering()
     }
@@ -1185,6 +1192,7 @@ final class CameraViewModel: ObservableObject {
                                                             wbNeutral: wbNeutral.map { [$0.x, $0.y] },
                                                             autoBrightness: context.settings.autoBrightness,
                                                             cameraMetered: context.settings.cameraMetered,
+                                                            hardwareExposure: context.settings.hardwareExposure,
                                                             protectBrightAreas: context.settings.protectBrightAreas,
                                                             captureOffset: context.settings.captureOffset,
                                                             aspect: context.settings.aspect.rawValue,
@@ -1267,6 +1275,7 @@ final class CameraViewModel: ObservableObject {
         }
         if let record { s.autoBrightness = record.effectiveBrightness(fallback: s.autoBrightness) }
         s.cameraMetered = record?.cameraMetered ?? false
+        s.hardwareExposure = record?.hardwareExposure ?? false
         s.protectBrightAreas = record?.protectBrightAreas ?? s.protectBrightAreas
         s.captureOffset = record?.captureOffset ?? 0
         s.aspect = record?.aspect.flatMap(FrameAspect.init(rawValue:)) ?? .r4x3
