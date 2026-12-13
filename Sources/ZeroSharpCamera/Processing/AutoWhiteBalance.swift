@@ -103,6 +103,8 @@ enum AutoWhiteBalance {
         // 迭代找灰：估计光源颜色 e（以绿色为 1），每一轮以上一轮的结果为中心、范围逐步收窄
         var e = SIMD3<Float>(1, 1, 1)
         var coverage: Float = 0
+        var warmWeight: Float = 0
+        var coolWeight: Float = 0
         var finalWeights = [Float](repeating: 0, count: n)
         let sigmas: [Float] = [0.22, 0.15, 0.10]
         for (round, sigma) in sigmas.enumerated() {
@@ -116,6 +118,13 @@ enum AutoWhiteBalance {
                 let bg = logf(q.z / q.y)
                 let w = weights[k] * expf(-(rg * rg + bg * bg) * inv2s2)
                 if w < 1e-6 { continue }
+                // 第一轮还能同时看到冷暖两组近灰区域。后续迭代可能只剩占比大的那组。
+                if round == 0 {
+                    let distance = rg * rg + bg * bg
+                    let neutral = 1 - ColorMath.smoothstep(0.025, 0.06, distance)
+                    let evidence = w * neutral * ColorMath.smoothstep(0.08, 0.18, abs(rg - bg))
+                    if rg > bg { warmWeight += evidence } else { coolWeight += evidence }
+                }
                 sum += w * (p / max(p.y, 1e-6))
                 wsum += w
                 if last { finalWeights[index[k]] = w }
@@ -127,7 +136,10 @@ enum AutoWhiteBalance {
         }
 
         // 可信度：灰色占比 2% 以下完全不校正，10% 以上完全可信，中间平滑过渡
-        let confidence = ColorMath.smoothstep(0.02, 0.10, coverage)
+        // 两种色偏同时占据画面时，降低整幅去偏色力度，保留局部光源的颜色。
+        let minority = min(warmWeight, coolWeight) / max(totalWeight, 1e-6)
+        let mixed = ColorMath.smoothstep(0.06, 0.20, minority)
+        let confidence = ColorMath.smoothstep(0.02, 0.10, coverage) * (1 - 0.75 * mixed)
         guard confidence > 0.001 else { return none }
 
         // 需要的校正（log2）：把光源 e 拉回中性

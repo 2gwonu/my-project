@@ -154,13 +154,6 @@ final class CameraViewModel: ObservableObject {
     /// 自动对焦当前的镜头位置
     private var liveLensPosition: Float = 0.5
 
-    /// App 的自动亮度现在是否生效：点测光、手动曝光时以相机实际曝光为准
-    private var metering: LiveMetering {
-        LiveMetering(enabled: settings.autoBrightness, spot: spotMetering, manual: manualExposureActive)
-    }
-    var autoBrightnessActive: Bool { metering.automatic }
-    var pipelineBias: Float { metering.pipelineBias(exposureBias) }
-
     // MARK: 定时自拍
     /// 倒计时剩余秒数（0 = 没有在倒计时）
     @Published private(set) var countdown = 0
@@ -657,11 +650,8 @@ final class CameraViewModel: ObservableObject {
         let state = PreviewState(
             lens: currentLens.physical,
             look: look(for: selectedStyle, adjustments: adjustments),
-            biasEV: pipelineBias,
             crop: crop,
             aspect: settings.aspect,
-            autoBrightness: autoBrightnessActive,
-            protectBrightAreas: settings.highlightProtect && settings.autoBrightness,
             wbStrength: Float(settings.wbStrength),
             wbFixed: wbFixed,
             grainEnabled: settings.previewGrain,
@@ -670,7 +660,6 @@ final class CameraViewModel: ObservableObject {
             showHistogram: settings.showHistogram,
             wantsThumbnails: thumbnailsWanted,
             paused: previewPaused,
-            measureHighlights: settings.highlightProtect && autoBrightnessActive,
             zebra: settings.zebra,
             peaking: manualFocusOn && settings.focusPeaking,
             sensorColor: DNGColorInfo.stored(lens: currentLens.calibrationKey)
@@ -1081,23 +1070,17 @@ final class CameraViewModel: ObservableObject {
         let style = selectedStyle
         var processing = settings.processing
         processing.wbFixed = wbFixed
-        // 点按测光 / 手动曝光时以相机的实际曝光为准，成片不再做自动亮度（和取景框一致）
-        if !autoBrightnessActive { processing.autoBrightness = false }
-        processing.captureOffset = min(highlightBias, 0)
         processing.mirror = isFront && settings.mirrorFront
         let context = CaptureContext(
             look: look(for: style, adjustments: adjustments),
             styleID: style.id,
             styleName: style.name,
-            biasEV: pipelineBias,
             lens: currentLens,
             crop: crop,
-            previewStats: (chartMode || settings.previewCalibration) ? camera.preview.currentStats : nil,
-            exposureKey: camera.preview.currentExposureKey,
             settings: processing,
             isMonochrome: style.isMonochrome || style.category == .blackWhite,
             location: settings.saveLocation ? location.currentLocation : nil,
-            chartCalibration: chartMode, manualMetering: spotMetering || manualExposureActive
+            chartCalibration: chartMode
         )
         processingCount += 1
         camera.capture(context: context)

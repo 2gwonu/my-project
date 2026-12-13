@@ -115,6 +115,22 @@ final class ShutterTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testIPhone15ProLensSelection() async {
+        let model = CameraViewModel(canWritePhotos: { true })
+        model.lenses = [LensOption(kind: .ultraWide, label: "0.5", zoom: 0.5),
+                        LensOption(kind: .wide, label: "1", zoom: 1),
+                        LensOption(kind: .wide2x, label: "2", zoom: 2),
+                        LensOption(kind: .tele, label: "3", zoom: 3)]
+        XCTAssertEqual(model.bestLens(for: 0.5), .ultraWide)
+        XCTAssertEqual(model.bestLens(for: 1), .wide)
+        XCTAssertEqual(model.bestLens(for: 2), .wide)
+        XCTAssertEqual(model.bestLens(for: 3), .tele)
+        model.setZoom(2, interactive: false)
+        XCTAssertEqual(model.crop, 2)
+        XCTAssertFalse(model.lensSwitching)
+    }
+
     func testPhysicalTeleZoom() {
         XCTAssertEqual(LensOption.teleZoom(triple: [2, 10], dual: []), 5)
         XCTAssertEqual(LensOption.teleZoom(triple: [2, 6], dual: []), 3)
@@ -152,13 +168,19 @@ final class ShutterTests: XCTestCase {
         state.paused = true
         for lens in [LensKind.wide, .ultraWide, .tele] {
             state.lens = lens
+            preview.setMetering(CameraMetering(lens: lens, mode: LiveMetering(enabled: true, spot: false, manual: false),
+                                               userEV: 0, reserve: -0.7, protect: true))
             preview.update(state)
             XCTAssertNil(preview.currentExposureKey)
             preview.process(pixelBuffer: buffer, exposureKey: 7, lens: lens)
             XCTAssertEqual(preview.currentExposureKey, 7)
             preview.process(pixelBuffer: buffer, exposureKey: 2, lens: lens == .wide ? .tele : .wide)
             XCTAssertEqual(preview.currentExposureKey, 7)
-            state.autoBrightness.toggle()
+            let spot = CameraMetering(lens: lens, mode: LiveMetering(enabled: true, spot: true, manual: false),
+                                       userEV: 1, reserve: -0.7, protect: true)
+            XCTAssertEqual(spot.reserve, 0)
+            XCTAssertFalse(spot.protect)
+            preview.setMetering(spot)
             preview.update(state)
             XCTAssertNil(preview.currentExposureKey)
         }

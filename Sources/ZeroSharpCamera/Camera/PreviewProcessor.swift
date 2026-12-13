@@ -2,16 +2,29 @@ import CoreImage
 import CoreVideo
 import Foundation
 
+/// 相机队列一次发布，取景和快门都从这里读取同一组曝光参数。
+struct CameraMetering: Equatable {
+    let lens: LensKind
+    let automatic: Bool
+    let biasEV: Float
+    let reserve: Float
+    let protect: Bool
+
+    init(lens: LensKind, mode: LiveMetering, userEV: Float, reserve: Float, protect: Bool) {
+        self.lens = lens.physical
+        automatic = mode.automatic
+        biasEV = mode.pipelineBias(userEV)
+        self.reserve = mode.automatic ? reserve : 0
+        self.protect = mode.automatic && protect
+    }
+}
+
 /// 取景框当前的处理状态（由界面推送，视频线程读取）
 struct PreviewState {
     var lens: LensKind = .wide
     var look = LookParameters()
-    var biasEV: Float = 0
     var crop: CGFloat = 1
     var aspect: FrameAspect = .r4x3
-    var autoBrightness = true
-    /// 亮处保护（和成片同一开关）
-    var protectBrightAreas = true
     var wbStrength: Float = 0.7
     /// 固定的白平衡校正（锁定 / 预设 / 手动时）；nil = 自动计算
     var wbFixed: SIMD3<Float>? = nil
@@ -25,8 +38,6 @@ struct PreviewState {
     var wantsThumbnails = false
     /// 取景框被完全挡住（设置页）：暂停处理
     var paused = false
-    /// 需要测量高光（高光优先测光打开时）
-    var measureHighlights = false
     /// 取景框显示斑马纹（过曝警告）
     var zebra = false
     /// 峰值对焦（手动对焦时）
@@ -121,7 +132,8 @@ final class PreviewProcessor {
     private var latestStats: ImageStats?
     private var publishedWB = SIMD3<Float>(1, 1, 1)
     private var sceneKelvin: (lens: LensKind, value: Float)?
-    private var captureOffset: Float = 0
+    private var metering: CameraMetering?
+    private var statsKey: Float?
 
     // 以下只在视频队列访问
     private var frameIndex: UInt64 = 0
@@ -132,7 +144,7 @@ final class PreviewProcessor {
     var onHistogram: (@Sendable ([Float]) -> Void)?
     var onThumbnailSource: (@Sendable (CIImage, FrameParameters) -> Void)?
     /// 高光测量结果（视频队列上回调，约 5 次/秒）
-    var onHighlightMeasurement: (@Sendable (HighlightMeasurement, LensKind) -> Void)?
+    var onHighlightMeasurement: (@Sendable (HighlightMeasurement, CameraMetering) -> Void)?
 
     init(context: CIContext) {
         self.context = context
@@ -140,7 +152,7 @@ final class PreviewProcessor {
 
     func update(_ newState: PreviewState) {
         lock.lock()
-        if state.lens != newState.lens || state.autoBrightness != newState.autoBrightness {
+        if state.lens != newState.lens {
             resetLocked()
         }
         if state.aspect != newState.aspect || state.crop != newState.crop {
@@ -158,11 +170,16 @@ final class PreviewProcessor {
         lock.unlock()
     }
 
-    /// 拍摄时故意少曝的量（高光保护 + 宽容度预留，≤ 0；任意线程调用）
-    func setCaptureOffset(_ ev: Float) {
+    func setMetering(_ next: CameraMetering) {
         lock.lock()
-        captureOffset = ev
-        lock.unlock()
+        defer { lock.unlock() }
+        guard metering != next else { return }
+        if metering?.lens != next.lens || metering?.automatic != next.automatic {
+            resetLocked()
+        }
+        latestStats = nil
+        statsKey = nil
+        metering = next
     }
 
     func resetAutoExposure() {
@@ -185,11 +202,13 @@ final class PreviewProcessor {
         return publishedWB
     }
 
-    /// 按下快门那一刻的取景统计（未套校准曲线、未加颗粒）
-    var currentStats: ImageStats? {
+    /// 校准统计和光线档位必须来自同一分析帧。
+    func calibrationSample(for meter: CameraMetering, crop: CGFloat, aspect: FrameAspect) -> (ImageStats?, Float?) {
         lock.lock()
         defer { lock.unlock() }
-        return latestStats
+        guard !needsEVReset, metering == meter, state.lens == meter.lens,
+              state.crop == crop, state.aspect == aspect, let latestStats else { return (nil, nil) }
+        return (latestStats, statsKey)
     }
 
     private var latestExposureKey: Float?
@@ -219,13 +238,13 @@ final class PreviewProcessor {
         lock.lock()
         let st = state
         // 设备与界面切换异步完成。不能把旧镜头的帧套上新镜头的色彩矩阵或计入校准。
-        if let lens, lens != st.lens {
+        guard let meter = metering, meter.lens == st.lens, lens == nil || lens == st.lens else {
             lock.unlock()
             return
         }
         let reset = needsEVReset
         let kelvin = sceneKelvin?.lens == st.lens ? sceneKelvin?.value : nil
-        let offset = captureOffset
+        let offset = meter.reserve
         needsEVReset = false
         if let exposureKey { latestExposureKey = exposureKey }
         lock.unlock()
@@ -274,11 +293,11 @@ final class PreviewProcessor {
             // 只分析最后会保留的画面，保留全幅预览供遮罩和对焦使用。
             let d = Readback.downscaled(st.aspect.crop(img), maxSide: Self.analysisSize)
             // 高光测量：直接看相机视频流（8 位 sRGB）里有多少像素到顶
-            if st.measureHighlights, let cb = onHighlightMeasurement,
+            if meter.protect, let cb = onHighlightMeasurement,
                let video = Readback.rgba8(d.image, maxSide: Self.analysisSize, context: context,
                                           colorSpace: ColorSpaces.sRGB),
                let m = HighlightMeasurement.measure(rgba8: video.bytes) {
-                cb(m, st.lens)
+                cb(m, meter)
             }
             let smallScene = unrender(d.image, extent: CGRect(x: 0, y: 0, width: d.width, height: d.height))
             if let samples = Readback.rgbaFloat(smallScene, maxSide: Self.analysisSize, context: context) {
@@ -289,11 +308,11 @@ final class PreviewProcessor {
                 analysis = (source, samples.values)
 
                 // 自动亮度（与成片同一算法），时间上平滑，避免闪烁。
-                if st.autoBrightness, let ev = AutoExposure.compute(rgba: samples.values, width: samples.width, height: samples.height,
+                if meter.automatic, let ev = AutoExposure.compute(rgba: samples.values, width: samples.width, height: samples.height,
                                                  whiteLevel: ToneCurve.previewWhiteLevel,
                                                  contrast: ToneCurve.contrastExponent(st.look.contrast),
                                                  frameEV100: frameEV100, captureOffset: offset, iso: frameISO,
-                                                 protectBrightAreas: st.protectBrightAreas) {
+                                                 protectBrightAreas: meter.protect) {
                     let sceneEV = ev + frameLogE
                     smoothedSceneEV = hasEV ? smoothedSceneEV + 0.4 * (sceneEV - smoothedSceneEV) : sceneEV
                 }
@@ -320,18 +339,18 @@ final class PreviewProcessor {
         smoothedOffset += 0.15 * (targetOffset - smoothedOffset)
         // 和成片的自动亮度同一个范围（-3…+5 EV），任何情况下都不会超出
         smoothedEV = min(max(smoothedSceneEV - frameLogE, -3), 5)
-        let correction = st.autoBrightness
-            ? LiveMetering.correction(candidate: smoothedEV, baseline: 0, reserve: offset, userEV: st.biasEV,
+        let correction = meter.automatic
+            ? LiveMetering.correction(candidate: smoothedEV, baseline: 0, reserve: offset, userEV: meter.biasEV,
                                       frameEV100: frameEV100) + smoothedOffset
             : 0
         var frame = FrameParameters(autoEV: correction,
-                                    biasEV: st.biasEV,
+                                    biasEV: meter.biasEV,
                                     whiteLevel: ToneCurve.previewWhiteLevel,
                                     outputGamut: .sRGB,
                                     grainEnabled: st.grainEnabled,
                                     seed: 37, // 静止画面不让颗粒和抖动每帧闪动，成片仍逐张随机
                                     dither: true,
-                                    calibration: st.autoBrightness ? st.calibration : nil,
+                                    calibration: meter.automatic ? st.calibration : nil,
                                     wbGains: smoothedWB)
         // 很暗处颜色淡出：和成片同一规则（按这一帧的 ISO）
         if let iso = frameISO ?? lastFrameISO { frame.darkChromaFade = LowLight.fade(iso: iso); lastFrameISO = iso }
@@ -362,6 +381,10 @@ final class PreviewProcessor {
                 shown = p
             }
         }
+        lock.lock()
+        let current = !needsEVReset && metering == meter && state.lens == st.lens
+        lock.unlock()
+        guard current else { return }
         mailbox.put(shown, source: source, crop: st.crop)
 
         guard let analysis else { return }
@@ -374,8 +397,9 @@ final class PreviewProcessor {
                                     colorSpace: ColorSpaces.sRGB) {
             let s = ImageStats.compute(rgba8: pre.bytes, width: pre.width, height: pre.height)
             lock.lock()
-            if !needsEVReset && state.lens == st.lens && state.aspect == st.aspect && state.crop == st.crop {
+            if !needsEVReset && metering == meter && state.lens == st.lens && state.aspect == st.aspect && state.crop == st.crop {
                 latestStats = s
+                statsKey = exposureKey
             }
             lock.unlock()
         }

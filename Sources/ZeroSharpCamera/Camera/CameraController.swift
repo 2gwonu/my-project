@@ -69,9 +69,9 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     /// 胶片宽容度预留（EV，≥ 0）：负片 / 黑白负片风格拍摄时额外少曝光这么多，冲洗时自动亮度补回
     private var filmHeadroom: Float = 0
     /// 上一次实际加到设备上的额外补偿（高光保护 + 宽容度预留）
-    private var appliedExtra: Float = 0 {
-        didSet { preview.setCaptureOffset(appliedExtra) }
-    }
+    private var metering: CameraMetering?
+    private var appliedExtra: Float { metering?.reserve ?? 0 }
+    private var wbGeneration = 0
     private var lastReportedKelvin: Float = -1000
     /// 手动对焦的镜头位置（0 = 最近 … 1 = 最远）；nil = 自动对焦。换镜头时回到自动（每颗镜头的位置含义不同）
     private var manualFocus: Float?
@@ -138,10 +138,10 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     init(preview: PreviewProcessor) {
         self.preview = preview
         super.init()
-        preview.onHighlightMeasurement = { [weak self] m, lens in
+        preview.onHighlightMeasurement = { [weak self] m, meter in
             guard let self else { return }
             self.sessionQueue.async {
-                guard self.activeLens.physical == lens else { return }
+                guard self.activeLens.physical == meter.lens, self.metering == meter else { return }
                 self.handleHighlight(m)
             }
         }
@@ -153,10 +153,8 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         sessionQueue.async { [self] in
             guard highlightProtect != on else { return }
             highlightProtect = on
-            if !on {
-                highlightGuard.reset()
-                applyTotalBias()
-            }
+            if !on { highlightGuard.reset() }
+            applyTotalBias()
         }
     }
 
@@ -220,8 +218,12 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     /// 设备加锁成功后才同步取景和拍摄使用的预留量。
     private func setBiasLocked(_ device: AVCaptureDevice, extra: Float) {
         device.setExposureTargetBias(targetBias(device, extra: extra), completionHandler: nil)
-        appliedExtra = extra
-        onHighlightBias?(extra)
+        let mode = LiveMetering(enabled: captureReserve, spot: spotActive, manual: manualExposureActive)
+        let next = CameraMetering(lens: LensKind.forDevice(device), mode: mode, userEV: currentBias,
+                                  reserve: extra, protect: highlightProtect)
+        metering = next
+        preview.setMetering(next)
+        onHighlightBias?(next.reserve)
     }
 
     /// 设到设备上的曝光补偿。手动曝光（含快门优先 / ISO 优先）时为 0：
@@ -1262,7 +1264,8 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     }
 
     /// 白平衡交接结束：交还连续自动白平衡（只在仍是当前镜头、仍是自动模式时）。在 sessionQueue 上调用。
-    private func resumeAutoWhiteBalance(_ device: AVCaptureDevice) {
+    private func resumeAutoWhiteBalance(_ device: AVCaptureDevice, generation: Int) {
+        guard generation == wbGeneration else { return }
         guard device === deviceInput?.device, deviceWB == .auto,
               device.whiteBalanceMode == .locked,
               device.isWhiteBalanceModeSupported(.continuousAutoWhiteBalance) else { return }
@@ -1277,6 +1280,8 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
 
     /// 设备必须已经 lockForConfiguration。
     private func applyWhiteBalance(to device: AVCaptureDevice, switchingLens: Bool) {
+        wbGeneration &+= 1
+        let generation = wbGeneration
         func auto() {
             if device.isWhiteBalanceModeSupported(.continuousAutoWhiteBalance),
                device.whiteBalanceMode != .continuousAutoWhiteBalance {
@@ -1295,15 +1300,16 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             // （色温/色调按新镜头自己的校准换算成增益），生效后立刻交还连续自动白平衡，从这个起点继续跟随场景。
             if switchingLens, let tt = wbHandoff, device.isLockingWhiteBalanceWithCustomDeviceGainsSupported {
                 wbHandoff = nil
+                preview.setSceneKelvin(tt.temperature, lens: LensKind.forDevice(device))
                 device.setWhiteBalanceModeLocked(with: device.clampedGains(temperature: tt.temperature, tint: tt.tint)) {
                     [weak self, weak device] _ in
                     guard let self, let device else { return }
-                    self.sessionQueue.async { self.resumeAutoWhiteBalance(device) }
+                    self.sessionQueue.async { self.resumeAutoWhiteBalance(device, generation: generation) }
                 }
                 // 保险：万一迟迟没有生效回调，1 秒后也交还自动
                 sessionQueue.asyncAfter(deadline: .now() + 1.0) { [weak self, weak device] in
                     guard let self, let device else { return }
-                    self.resumeAutoWhiteBalance(device)
+                    self.resumeAutoWhiteBalance(device, generation: generation)
                 }
             } else {
                 auto()
@@ -1335,16 +1341,20 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
                 return
             }
             // 按快门与测光切换共用串行队列。界面上的点测光标志可能还没收到回调。
-            var context = requested
-            let mode = LiveMetering(enabled: captureReserve, spot: spotActive, manual: manualExposureActive)
-            if context.settings.autoBrightness != mode.automatic || context.manualMetering != (spotActive || manualExposureActive) {
-                context.previewStats = nil
+            guard let meter = metering, meter.lens == requested.lens.physical else {
+                onRAW?(.failure(CaptureError.rawUnavailable))
+                return
             }
-            context.manualMetering = spotActive || manualExposureActive
-            context.settings.autoBrightness = mode.automatic
-            context.settings.cameraMetered = mode.automatic
-            context.settings.captureOffset = mode.automatic ? appliedExtra : 0
-            context.biasEV = mode.pipelineBias(currentBias)
+            var context = requested
+            context.settings.autoBrightness = meter.automatic
+            context.settings.cameraMetered = meter.automatic
+            context.settings.protectBrightAreas = meter.protect
+            context.settings.captureOffset = meter.reserve
+            context.biasEV = meter.biasEV
+            if context.chartCalibration || meter.automatic {
+                (context.previewStats, context.exposureKey) = preview.calibrationSample(
+                    for: meter, crop: context.crop, aspect: context.settings.aspect)
+            }
             // Bayer 模式：只拍单帧 Bayer RAW，不请求处理后的照片，因此不会触发 Deep Fusion / Smart HDR 等多帧合成。
             // ProRAW 模式：先用 .speed（系统处理最少）；若这台手机因此只给 1200 万，之后改用最高画质优先级（会多帧合成）。
             let settings = lensStabilizedSettings(raw: raw) ?? AVCapturePhotoSettings(rawPixelFormatType: raw)

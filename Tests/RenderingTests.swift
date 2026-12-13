@@ -4,6 +4,23 @@ import XCTest
 @testable import ZeroSharpCamera
 
 final class RenderingTests: XCTestCase {
+    func testMixedLightNeutralConfidence() {
+        func estimate(coolCount: Int) -> AutoWhiteBalance.Estimate {
+            var pixels = [Float]()
+            for index in 0..<100 {
+                let r: Float = index < coolCount ? 0.18 : 0.22
+                pixels += [r, 0.20, 0.40 - r, 1]
+            }
+            return AutoWhiteBalance.estimate(rgba: pixels, whiteLevel: 1, strength: 0.7, sceneKelvin: 3100)
+        }
+        let single = estimate(coolCount: 0)
+        let mixed = estimate(coolCount: 35)
+        XCTAssertEqual(single.confidence, 1, accuracy: 0.01)
+        XCTAssertLessThan(single.deltaTemperature, -0.10)
+        XCTAssertLessThan(mixed.confidence, 0.40)
+        XCTAssertLessThan(abs(mixed.deltaTemperature), abs(single.deltaTemperature) / 2)
+    }
+
     func testLinearBufferKeepsExtendedRangeAndOrientation() throws {
         let context = GPU.makeContext()
         let patch = solid(SIMD3(1.75, 0.5, -0.125)).cropped(to: CGRect(x: 18, y: 24, width: 40, height: 38))

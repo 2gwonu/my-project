@@ -8,20 +8,19 @@ struct CaptureContext {
     let look: LookParameters
     let styleID: String
     let styleName: String
-    var biasEV: Float
+    var biasEV: Float = 0
     let lens: LensKind
     /// 中心裁切倍数（连续变焦）
     let crop: CGFloat
-    var previewStats: ImageStats?
+    var previewStats: ImageStats? = nil
     /// 按快门那一刻的光线档位（取景框暗处曝光修正用）
-    let exposureKey: Float?
+    var exposureKey: Float? = nil
     var settings: ProcessingSettings
     let isMonochrome: Bool
     /// 拍摄地点（设置里打开“记录拍摄地点”且有可靠定位时才有）
     let location: CLLocation?
     /// 色卡校准模式下拍的（只学颜色，不动亮度曲线和暗处曝光表）
     var chartCalibration: Bool = false
-    var manualMetering: Bool = false
 }
 
 struct CapturedRAW {
