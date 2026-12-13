@@ -237,7 +237,7 @@ final class CameraModel: ObservableObject {
         }
         Task {
             do {
-                let cube = try await Task.detached(priority: .userInitiated) { try Cube.read(url, bundled: entry.isBundled) }.value
+                let cube = try await Task.detached(priority: .userInitiated) { try Cube.read(url) }.value
                 if selectionToken == token { apply(id: entry.id, name: entry.name, cube: cube) }
             } catch { if selectionToken == token { status = error.localizedDescription } }
         }

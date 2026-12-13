@@ -8,7 +8,7 @@ final class ImagingTests: XCTestCase {
         XCTAssertEqual(entries.count, 17)
         for entry in entries {
             let url = try XCTUnwrap(LUTLibrary().url(entry))
-            let cube = try Cube.read(url, bundled: true)
+            let cube = try Cube.read(url)
             XCTAssertEqual(cube.values.count, cube.dimension * cube.dimension * cube.dimension * 16)
         }
     }
@@ -94,7 +94,7 @@ final class ImagingTests: XCTestCase {
         let inputs: [CGFloat] = [0.82, 0.90, 1]
         for name in ["Early iPhone", "Provia 100F", "Tri-X 400"] {
             let entry = try XCTUnwrap(library.bundled.first { $0.name == name })
-            let cube = try Cube.read(XCTUnwrap(library.url(entry)), bundled: true)
+            let cube = try Cube.read(XCTUnwrap(library.url(entry)))
             XCTAssertNotNil(cube.highlightCeiling, name)
             let look = Look(name: name, cube: cube)
             let values = inputs.map { brightness in
@@ -151,8 +151,8 @@ final class ImagingTests: XCTestCase {
         XCTAssertEqual(stats.observedBright, 1)
     }
 
-    func testAllStocksPrintDensityAndHighlights() throws {
-        XCTAssertNotNil(PhotoKernels.filmDensity)
+    // 各胶片保持 LUT 原设计的明暗（不统一压暗），同时高光仍有层次。
+    func testAllStocksKeepDesignedDensityAndSeparateHighlights() throws {
         let library = LUTLibrary()
         let entries = library.bundled
         XCTAssertEqual(FilmGroup.allCases.map { group in entries.filter { $0.group == group }.count }, [8,5,3,1,0])
@@ -163,8 +163,7 @@ final class ImagingTests: XCTestCase {
         var report = "stock,path,gray18,bright,white\n"
         for entry in entries {
             let url = try XCTUnwrap(library.url(entry))
-            let cube = try Cube.read(url, bundled: true)
-            XCTAssertNotNil(cube.filmGain)
+            let cube = try Cube.read(url)
             var look = Look(name: entry.name, cube: cube)
             for tone in [ImageTone.displayReferred, .sceneLinear] {
                 let levels: [CGFloat] = tone == .displayReferred ? [0.18, 0.82, 1] : [0.18, 1, 3]
@@ -181,9 +180,13 @@ final class ImagingTests: XCTestCase {
                 }
                 let label = "\(entry.name) \(tone) \(values)"
                 XCTAssertGreaterThan(values[0], 0.10, label)
-                XCTAssertLessThan(values[0], 0.19, label)
+                XCTAssertGreaterThan(values[1] - values[0], 0.3, label)
                 XCTAssertGreaterThan(values[2] - values[1], 0.01, label)
-                XCTAssertLessThan(values[2], 0.97, label)
+                XCTAssertLessThanOrEqual(values[2], 1.0, label)
+                if entry.name == "Portra 400" {
+                    // 原设计偏亮约 +0.8 档，不能再被压回 18% 灰
+                    XCTAssertGreaterThan(values[0], 0.26, label)
+                }
                 report += "\(entry.name),\(tone),\(values[0]),\(values[1]),\(values[2])\n"
             }
             if let folder, let backlit {
@@ -217,7 +220,7 @@ final class ImagingTests: XCTestCase {
             guard let entry = LUTLibrary().bundled.first(where: { $0.name == "Early iPhone" }),
                   let url = LUTLibrary().url(entry) else { XCTFail("缺少 Early iPhone"); return }
             var styled = RenderSettings()
-            styled.look = Look(name: entry.name, cube: try Cube.read(url, bundled: true))
+            styled.look = Look(name: entry.name, cube: try Cube.read(url))
             let early = try imaging.developed(data, settings: styled, seed: 0)
             let jpeg = try imaging.encode(early, metadata: [:], settings: styled)
             try jpeg.write(to: folder.appendingPathComponent(name + "-early-iphone.jpg"))

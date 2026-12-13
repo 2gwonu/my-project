@@ -27,13 +27,13 @@ actor FilmPreviewRenderer {
                                              format: .RGBA8, colorSpace: Imaging.display)
     }
 
-    func thumbnail(_ snapshot: CGImage, lut url: URL, bundled: Bool, settings: LookSettings) -> CGImage? {
+    func thumbnail(_ snapshot: CGImage, lut url: URL, settings: LookSettings) -> CGImage? {
         guard !Task.isCancelled else { return nil }
         let cube: Cube
         if let cached = cubes.object(forKey: url as NSURL) {
             cube = cached.cube
         } else {
-            guard let parsed = try? Cube.read(url, bundled: bundled) else { return nil }
+            guard let parsed = try? Cube.read(url) else { return nil }
             cube = parsed
             cubes.setObject(CachedCube(parsed), forKey: url as NSURL, cost: parsed.values.count)
         }
@@ -92,7 +92,7 @@ struct FilmPreviewStrip: View {
                     }
                     ForEach(filtered) { entry in
                         tile(entry.name, selected: selected == entry.id, action: { select(entry) }) {
-                            FilmTileImage(snapshot: snapshot, url: url(entry), bundled: entry.isBundled, settings: adjustments(entry.id),
+                            FilmTileImage(snapshot: snapshot, url: url(entry), settings: adjustments(entry.id),
                                           renderer: renderer)
                         }
                     }
@@ -148,7 +148,6 @@ struct FilmPreviewStrip: View {
 private struct FilmTileImage: View {
     let snapshot: CGImage?
     let url: URL?
-    let bundled: Bool
     let settings: LookSettings
     let renderer: FilmPreviewRenderer
     @State private var image: CGImage?
@@ -163,7 +162,7 @@ private struct FilmTileImage: View {
         }
         .task(id: snapshot != nil) {
             guard let snapshot, let url else { return }
-            let rendered = await renderer.thumbnail(snapshot, lut: url, bundled: bundled, settings: settings)
+            let rendered = await renderer.thumbnail(snapshot, lut: url, settings: settings)
             guard !Task.isCancelled else { return }
             image = rendered
         }
