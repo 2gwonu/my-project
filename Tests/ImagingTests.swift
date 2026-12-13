@@ -21,6 +21,7 @@ final class ImagingTests: XCTestCase {
 
     func testMetalKernelsArePackaged() {
         XCTAssertNotNil(PhotoKernels.shoulder)
+        XCTAssertNotNil(PhotoKernels.lutShoulder)
         XCTAssertNotNil(PhotoKernels.opticalLight)
         XCTAssertNotNil(PhotoKernels.grain)
         XCTAssertNotNil(PhotoKernels.zebra)
@@ -69,6 +70,25 @@ final class ImagingTests: XCTestCase {
         }
     }
 
+    func testEarlyIPhoneRetainsSeparationBetweenVeryBrightSDRTones() throws {
+        let library = LUTLibrary()
+        let entry = try XCTUnwrap(library.bundled.first { $0.name == "Early iPhone" })
+        let cube = try Cube.read(XCTUnwrap(library.url(entry)))
+        let look = Look(name: entry.name, cube: cube, protectLUTHighlights: true)
+        let imaging = Imaging()
+        let bounds = CGRect(x: 0, y: 0, width: 8, height: 8)
+        let inputs: [CGFloat] = [0.86, 0.92, 1]
+        let values = inputs.map { brightness in
+            let source = CIImage(color: CIColor(red: brightness, green: brightness, blue: brightness,
+                                               alpha: 1, colorSpace: Imaging.linear)!).cropped(to: bounds)
+            return sample(imaging.render(source, look: look, tone: .displayReferred), x: 2,
+                          context: imaging.context)
+        }
+        XCTAssertGreaterThan(values[1] - values[0], 0.005)
+        XCTAssertGreaterThan(values[2] - values[1], 0.005)
+        XCTAssertLessThan(values[2], 0.995)
+    }
+
     func testSyntheticDNGRenderAndExport() throws {
         guard let directory = ProcessInfo.processInfo.environment["ZS_FIXTURE_DIR"] else {
             throw XCTSkip("需要工作流生成的 RGGB DNG")
@@ -86,7 +106,7 @@ final class ImagingTests: XCTestCase {
             guard let entry = LUTLibrary().bundled.first(where: { $0.name == "Early iPhone" }),
                   let url = LUTLibrary().url(entry) else { XCTFail("缺少 Early iPhone"); return }
             var styled = RenderSettings()
-            styled.look = Look(name: entry.name, cube: try Cube.read(url))
+            styled.look = Look(name: entry.name, cube: try Cube.read(url), protectLUTHighlights: true)
             let early = try imaging.developed(data, settings: styled, seed: 0)
             let jpeg = try imaging.encode(early, metadata: [:], settings: styled)
             try jpeg.write(to: folder.appendingPathComponent(name + "-early-iphone.jpg"))

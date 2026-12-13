@@ -16,6 +16,7 @@ enum PhotoKernels {
         #endif
     }()
     static let shoulder = color("photoShoulder")
+    static let lutShoulder = color("lutShoulder")
     static let opticalLight = color("opticalLight")
     static let grain = color("photoGrain")
     static let zebra = color("finderZebra")
@@ -109,7 +110,10 @@ final class Imaging {
         }
         if let cube = look.cube, strength > 0 {
             let range = cube.maximum - cube.minimum
-            let encoded = result.applyingFilter("CILinearToSRGBToneCurve")
+            let lutInput = look.protectLUTHighlights
+                ? (PhotoKernels.lutShoulder?.apply(extent: bounds, arguments: [result]) ?? result)
+                : result
+            let encoded = lutInput.applyingFilter("CILinearToSRGBToneCurve")
             let normalized = encoded.applyingFilter("CIColorMatrix", parameters: [
                 "inputRVector": CIVector(x: CGFloat(1 / range.x), y: 0, z: 0, w: 0),
                 "inputGVector": CIVector(x: 0, y: CGFloat(1 / range.y), z: 0, w: 0),

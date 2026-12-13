@@ -12,6 +12,16 @@ namespace coreimage {
         return float4(rgb * (peak > 0.64f ? mapped / peak : 1.0f), source.a);
     }
 
+    // Keep the input below the Early iPhone cube's neutral clipping plateau.
+    // Identity up to the knee; the slope stays positive through SDR white.
+    float4 lutShoulder(sample_t source) {
+        float3 rgb = max(source.rgb, 0.0f);
+        float peak = max(rgb.r, max(rgb.g, rgb.b));
+        float above = max(0.0f, min(peak, 1.0f) - 0.58f);
+        float mapped = 0.58f + above - 0.16f * (above / 0.42f) * (above / 0.42f);
+        return float4(rgb * (peak > 0.58f ? mapped / peak : 1.0f), source.a);
+    }
+
     float4 opticalLight(sample_t source) {
         float luminance = dot(max(source.rgb, 0.0f), float3(0.2126f, 0.7152f, 0.0722f));
         return float4(source.rgb * (smoothstep(0.48f, 1.0f, luminance) * 0.4f), 1.0f);

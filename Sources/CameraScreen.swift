@@ -34,6 +34,7 @@ final class CameraModel: ObservableObject {
     @Published var pro = false
     @Published var countdown = 0
     @Published var status = ""
+    @Published var interruption: String?
     @Published var telemetry = "—"
     @Published var histogram: [Float] = []
     @Published var marker: CGPoint?
@@ -63,6 +64,7 @@ final class CameraModel: ObservableObject {
         settings.zebra = defaults.bool(forKey: "zebra")
         camera.update(settings)
         camera.onFormat = { [weak self] value in self?.format = value }
+        camera.onInterruption = { [weak self] value in self?.interruption = value }
         camera.onStatus = { [weak self] value in self?.notice(value, seconds: 5) }
         camera.onShutter = { [weak self] in
             guard let self else { return }
@@ -300,7 +302,8 @@ final class CameraModel: ObservableObject {
         migrated.halation = min(1, max(0, old?.halation ?? 0))
         let controls = defaults.data(forKey: "look.v2." + id)
             .flatMap { try? JSONDecoder().decode(LookSettings.self, from: $0) } ?? migrated
-        settings.look = Look(name: name, cube: cube, settings: controls)
+        settings.look = Look(name: name, cube: cube, settings: controls,
+                             protectLUTHighlights: id == "bundle:Early iPhone.cube")
         defaults.set(id, forKey: "selectedStyleID")
     }
 
@@ -350,6 +353,7 @@ struct CameraScreen: View {
     @AppStorage("showLevel") private var level = false
     @AppStorage("selfTimer") private var timer = 0
     @State private var sheet: Panel?
+    @State private var recentCapture: SavedCapture?
     @State private var quick: Quick?
     @State private var lastRear = Lens.wide
 
@@ -365,7 +369,7 @@ struct CameraScreen: View {
     private let accent = Color(red: 1, green: 0.74, blue: 0.44)
 
     enum Panel: String, Identifiable {
-        case exposure, white, style, settings, album
+        case exposure, white, style, settings, album, recent
         var id: String { rawValue }
         var title: String {
             switch self {
@@ -374,6 +378,7 @@ struct CameraScreen: View {
             case .style: return "成像风格"
             case .settings: return "相机设置"
             case .album: return "拍摄记录"
+            case .recent: return "最新照片"
             }
         }
     }
@@ -389,8 +394,8 @@ struct CameraScreen: View {
                     .frame(width: height * model.settings.shape.ratio, height: height)
                     .overlay(alignment: .bottom) { lensStrip.padding(.bottom, 10) }
                     .overlay(alignment: .top) {
-                        if !model.status.isEmpty {
-                            Text(model.status)
+                        if let message = model.interruption ?? (model.status.isEmpty ? nil : model.status) {
+                            Text(message)
                                 .font(.caption.weight(.medium))
                                 .multilineTextAlignment(.center)
                                 .padding(.horizontal, 12).padding(.vertical, 7)
@@ -478,7 +483,8 @@ struct CameraScreen: View {
                     }
                     .padding(5)
                     .background(.black.opacity(0.5))
-                    .padding(8)
+                    .padding(.leading, 8)
+                    .padding(.bottom, 64)
                     .allowsHitTesting(false)
                 }
             }
@@ -666,7 +672,10 @@ struct CameraScreen: View {
     }
 
     private var albumButton: some View {
-        Button { sheet = .album } label: {
+        Button {
+            recentCapture = model.photos.first
+            sheet = recentCapture == nil ? .album : .recent
+        } label: {
             Group {
                 if let thumbnail = model.thumbnail {
                     Image(uiImage: thumbnail).resizable().scaledToFill()
@@ -680,7 +689,10 @@ struct CameraScreen: View {
             .clipShape(RoundedRectangle(cornerRadius: 10))
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("拍摄记录")
+        .accessibilityLabel(model.photos.isEmpty ? "拍摄记录" : "查看最新照片")
+        .contextMenu {
+            Button("全部照片", systemImage: "square.grid.3x3") { sheet = .album }
+        }
     }
 
     private var shutterButton: some View {
@@ -714,6 +726,16 @@ struct CameraScreen: View {
             Group {
                 if item == .album {
                     albumPanel
+                } else if item == .recent, let capture = recentCapture {
+                    CaptureDetail(capture: capture, developmentEV: $developmentEV) { developCapture(capture) }
+                        .toolbar {
+                            ToolbarItem(placement: .topBarLeading) {
+                                NavigationLink { albumPanel.navigationTitle("拍摄记录") } label: {
+                                    Image(systemName: "square.grid.3x3")
+                                }
+                                .accessibilityLabel("全部照片")
+                            }
+                        }
                 } else {
                     Form {
                         switch item {
@@ -721,7 +743,7 @@ struct CameraScreen: View {
                         case .white: whitePanel
                         case .style: stylePanel
                         case .settings: settingsPanel
-                        case .album: EmptyView()
+                        case .album, .recent: EmptyView()
                         }
                     }
                 }
@@ -731,7 +753,7 @@ struct CameraScreen: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { sheet = nil }.foregroundStyle(accent) } }
         }
-        .presentationDetents(item == .album || item == .style ? [.large] : [.medium, .large])
+        .presentationDetents(item == .album || item == .recent || item == .style ? [.large] : [.medium, .large])
     }
 
     private var exposurePanel: some View {
@@ -884,16 +906,17 @@ struct CameraScreen: View {
         .onChange(of: model.settings.zebra) { _, value in UserDefaults.standard.set(value, forKey: "zebra") }
     }
 
+    private func developCapture(_ capture: SavedCapture) {
+        guard let raw = capture.raw else { return }
+        let framing = capture.framing
+        model.develop(raw, ev: developmentEV, crop: framing.zoom, shape: framing.shape)
+    }
+
     private var albumPanel: some View {
         CaptureGallery(captures: model.photos, legacyPhotos: model.legacyPhotos,
                        developmentEV: $developmentEV,
                        importDNG: { importDNGOnDismiss = true; sheet = nil },
-                       develop: { capture in
-                           if let raw = capture.raw {
-                               let framing = capture.framing
-                               model.develop(raw, ev: developmentEV, crop: framing.zoom, shape: framing.shape)
-                           }
-                       },
+                       develop: developCapture,
                        developLegacy: { model.develop($0, ev: developmentEV) })
     }
 }

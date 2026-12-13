@@ -100,7 +100,7 @@ struct CaptureGallery: View {
     }
 }
 
-private struct CaptureDetail: View {
+struct CaptureDetail: View {
     let capture: SavedCapture
     @Binding var developmentEV: Float
     let develop: () -> Void

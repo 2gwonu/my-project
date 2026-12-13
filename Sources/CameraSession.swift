@@ -33,6 +33,7 @@ final class CameraSession: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     private var lastPoint = CGPoint(x: 0.5, y: 0.5)
     private var desiredRunning = false
     private var observations: [NSObjectProtocol] = []
+    var onInterruption: ((String?) -> Void)?
     var onFormat: ((String) -> Void)?
     var onShutter: (() -> Void)?
     var onStatus: ((String) -> Void)?
@@ -51,11 +52,16 @@ final class CameraSession: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         session.automaticallyConfiguresCaptureDeviceForWideColor = false
         let center = NotificationCenter.default
         observations = [
-            center.addObserver(forName: AVCaptureSession.wasInterruptedNotification, object: session, queue: nil) { [weak self] _ in
-                self?.report("相机暂时被系统占用")
+            center.addObserver(forName: AVCaptureSession.wasInterruptedNotification, object: session, queue: nil) { [weak self] note in
+                let value = (note.userInfo?[AVCaptureSessionInterruptionReasonKey] as? NSNumber)?.intValue
+                let reason = value.flatMap(AVCaptureSession.InterruptionReason.init(rawValue:))
+                self?.queue.async { self?.reportInterruption(reason) }
             },
             center.addObserver(forName: AVCaptureSession.interruptionEndedNotification, object: session, queue: nil) { [weak self] _ in
-                self?.queue.async { self?.resume() }
+                self?.queue.async {
+                    self?.publishInterruption(nil)
+                    self?.resume()
+                }
             },
             center.addObserver(forName: AVCaptureSession.runtimeErrorNotification, object: session, queue: nil) { [weak self] note in
                 let error = note.userInfo?[AVCaptureSessionErrorKey] as? AVError
@@ -65,6 +71,24 @@ final class CameraSession: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
                 }
             }
         ]
+    }
+
+    private func reportInterruption(_ reason: AVCaptureSession.InterruptionReason?) {
+        guard desiredRunning, session.isInterrupted else { return }
+        switch reason {
+        case .videoDeviceInUseByAnotherClient:
+            publishInterruption("相机正被其他应用占用")
+        case .videoDeviceNotAvailableInBackground:
+            publishInterruption("相机在后台暂停")
+        case .videoDeviceNotAvailableDueToSystemPressure:
+            publishInterruption("系统负载过高，相机已暂停")
+        default:
+            publishInterruption("取景已暂停，等待相机恢复")
+        }
+    }
+
+    private func publishInterruption(_ description: String?) {
+        DispatchQueue.main.async { [weak self] in self?.onInterruption?(description) }
     }
 
     deinit { observations.forEach { NotificationCenter.default.removeObserver($0) } }
@@ -89,12 +113,14 @@ final class CameraSession: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     func stop() {
         queue.async {
             self.desiredRunning = false
+            self.publishInterruption(nil)
             if self.session.isRunning { self.session.stopRunning() }
         }
     }
 
     private func resume() {
-        guard desiredRunning else { return }
+        guard desiredRunning, !session.isInterrupted else { return }
+        publishInterruption(nil)
         do {
             if input == nil { try configure(.wide) }
             if !session.isRunning {
@@ -515,6 +541,10 @@ final class CameraSession: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
 
     func shoot() {
         queue.async {
+            guard !self.session.isInterrupted else {
+                self.deliver(.failure(CameraError.interrupted))
+                return
+            }
             guard self.session.isRunning, self.desiredRunning,
                   self.photo.connection(with: .video)?.isActive == true else {
                 let error: CameraError = AVCaptureDevice.authorizationStatus(for: .video) == .denied ? .denied : .notReady

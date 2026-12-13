@@ -71,6 +71,7 @@ struct Look {
     var name = "原片"
     var cube: Cube?
     var settings = LookSettings()
+    var protectLUTHighlights = false
 }
 
 struct LUTEntry: Identifiable, Codable {
