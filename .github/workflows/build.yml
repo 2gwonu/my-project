@@ -68,8 +68,8 @@ jobs:
           set -o pipefail
           mkdir -p "$RUNNER_TEMP/render-tool"
           xcrun -sdk macosx metal -fcikernel -c Sources/PhotoKernels.metal -o "$RUNNER_TEMP/render-tool/PhotoKernels.air"
-          xcrun -sdk macosx metallib -fcikernel "$RUNNER_TEMP/render-tool/PhotoKernels.air" -o "$RUNNER_TEMP/render-tool/default.metallib"
-          xcrun -sdk macosx swiftc -O Sources/CameraTypes.swift Sources/LUT.swift Sources/Imaging.swift \
+          xcrun -sdk macosx metal -fcikernel "$RUNNER_TEMP/render-tool/PhotoKernels.air" -o "$RUNNER_TEMP/render-tool/default.metallib"
+          xcrun -sdk macosx swiftc -target "$(uname -m)-apple-macosx15.0" -O Sources/CameraTypes.swift Sources/LUT.swift Sources/Imaging.swift \
             Tools/imaging-tests/RenderFixtures.swift -o "$RUNNER_TEMP/render-tool/render"
           "$RUNNER_TEMP/render-tool/render" "$RUNNER_TEMP/imaging" "LUTs/Early iPhone.cube" \
             2>&1 | tee "$RUNNER_TEMP/imaging/macos-render.log"
